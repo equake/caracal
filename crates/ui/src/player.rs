@@ -57,6 +57,7 @@ impl Player {
 
     /// Enlarges a channel, or none.
     pub fn select(&mut self, window: &Main, index: Option<usize>) {
+        let index = index.filter(|_| !self.single());
         // The tile starts with the small picture, until the main stream delivers.
         let chosen = index.and_then(|i| Some((i, self.tiles.row_data(i)?)));
         self.focused =
@@ -91,9 +92,14 @@ impl Player {
         self.start_grid();
     }
 
+    /// The only channel of a device already fills the window, in full resolution.
+    pub fn single(&self) -> bool {
+        self.tiles.row_count() == 1
+    }
+
     fn start_grid(&mut self) {
-        self.grid =
-            (0..self.tiles.row_count()).filter_map(|i| self.watch(i, StreamKind::Sub)).collect();
+        let stream = if self.single() { StreamKind::Main } else { StreamKind::Sub };
+        self.grid = (0..self.tiles.row_count()).filter_map(|i| self.watch(i, stream)).collect();
     }
 
     fn watch(&self, index: usize, stream: StreamKind) -> Option<Watched> {
