@@ -1,0 +1,10 @@
+//! Message ids. A reply uses the request id + 1.
+
+pub const LOGIN: u16 = 1000;
+pub const KEEPALIVE: u16 = 1006;
+pub const SYSTEM_INFO: u16 = 1020;
+pub const CONFIG_GET: u16 = 1042;
+pub const CHANNEL_TITLE_GET: u16 = 1048;
+pub const MONITOR_START: u16 = 1410;
+pub const MONITOR_DATA: u16 = 1412;
+pub const MONITOR_CLAIM: u16 = 1413;

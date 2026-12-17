@@ -1,0 +1,35 @@
+[workspace]
+resolver = "3"
+members = ["crates/*", "apps/*", "tools/*"]
+default-members = ["apps/desktop"]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.95"
+license = "MIT"
+publish = false
+
+[workspace.dependencies]
+nvr-device = { path = "crates/device" }
+nvr-dvrip = { path = "crates/dvrip" }
+nvr-driver-xmeye = { path = "crates/driver-xmeye" }
+nvr-media = { path = "crates/media" }
+nvr-core = { path = "crates/core" }
+nvr-ui = { path = "crates/ui" }
+nvr-dvrip-sim = { path = "tools/dvrip-sim" }
+anyhow = "1"
+async-trait = "0.1"
+bytes = "1"
+log = "0.4"
+md-5 = "0.10"
+serde_json = "1"
+thiserror = "2"
+tokio = { version = "1", features = ["rt-multi-thread", "net", "io-util", "time", "sync", "macros"] }
+
+[profile.release]
+opt-level = "s"
+lto = "fat"
+codegen-units = 1
+panic = "abort"
+strip = true

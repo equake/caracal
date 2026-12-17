@@ -1,0 +1,59 @@
+use std::sync::Arc;
+
+use nvr_dvrip::{Codec, Connection, Error, Frame, StreamType};
+use nvr_dvrip_sim::{Clip, Sim};
+use tokio::net::{TcpListener, TcpStream};
+
+fn clip(aud: u8, sps: u8, size: usize) -> Clip {
+    let start = |nal: u8| [0, 0, 0, 1, nal];
+    let key = [&start(aud)[..], &start(sps), &vec![7; size]].concat();
+    let delta = [&start(aud)[..], &vec![8; size]].concat();
+    Clip::parse(&[key, delta].concat(), 100).unwrap()
+}
+
+async fn start() -> TcpStream {
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let sim = Sim {
+        channels: 9,
+        password_hash: "tlJwpbo6".into(),
+        // Larger than one message, so frames are split across several.
+        main: Arc::new(clip(0x46, 0x42, 50_000)),
+        sub: Arc::new(clip(0x09, 0x67, 300)),
+    };
+    tokio::spawn(sim.serve(listener));
+    TcpStream::connect(addr).await.unwrap()
+}
+
+#[tokio::test]
+async fn wrong_password_is_a_login_error() {
+    let r = Connection::login(start().await, "admin", "nope").await;
+    assert!(matches!(r, Err(Error::Login(203))));
+}
+
+#[tokio::test]
+async fn login_titles_and_errors() {
+    let mut c = Connection::login(start().await, "admin", "").await.unwrap();
+    assert_eq!((c.info().channels, c.info().device_type.as_str()), (9, "HVR"));
+    assert_eq!(c.channel_titles().await.unwrap()[8], "Cam 9");
+    assert!(matches!(c.request(1020, "Bogus", None).await, Err(Error::Ret(607))));
+}
+
+#[tokio::test]
+async fn live_video() {
+    for (stream, expected, size) in
+        [(StreamType::Main, Codec::H265, 50_005), (StreamType::Extra1, Codec::H264, 305)]
+    {
+        let c = Connection::login(start().await, "admin", "").await.unwrap();
+        let mut m = c.monitor(0, stream).await.unwrap();
+        let mut keys = vec![];
+        while keys.len() < 4 {
+            if let Frame::Video { codec, key, data } = m.next_frame().await.unwrap().unwrap() {
+                assert_eq!(codec, expected);
+                assert_eq!(data.len(), if key { size + 5 } else { size });
+                keys.push(key);
+            }
+        }
+        assert_eq!(keys, [true, false, true, false]);
+    }
+}

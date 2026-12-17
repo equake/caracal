@@ -1,0 +1,31 @@
+[package]
+name = "nvr-ui"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+log.workspace = true
+nvr-core.workspace = true
+nvr-device.workspace = true
+nvr-media.workspace = true
+tokio.workspace = true
+# The wgpu integration is marked unstable by Slint: keep both pinned together
+# and confined to src/video.rs.
+slint = { version = "~1.19", default-features = false, features = ["compat-1-2", "std", "unstable-wgpu-30"] }
+wgpu = { version = "30", default-features = false, features = ["wgsl"] }
+
+[build-dependencies]
+slint-build = "~1.19"
+
+[target.'cfg(target_os = "linux")'.dependencies]
+# Only for the feature: loads fontconfig at run time, so building does not need its -dev package.
+fontique = { version = "0.12", default-features = false, features = ["fontconfig-dlopen"] }
+
+[target.'cfg(target_os = "android")'.dependencies]
+slint = { version = "~1.19", default-features = false, features = ["backend-android-activity-06"] }
+
+[target.'cfg(not(target_os = "android"))'.dependencies]
+slint = { version = "~1.19", default-features = false, features = ["backend-winit", "accessibility", "renderer-femtovg-wgpu"] }

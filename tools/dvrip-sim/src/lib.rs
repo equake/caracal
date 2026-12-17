@@ -1,0 +1,169 @@
+//! Fake DVRIP recorder for tests and benchmarks.
+//!
+//! Deliberately implements its own framing instead of reusing `nvr-dvrip`, so a
+//! bug in the client's framing cannot cancel itself out.
+
+use std::sync::Arc;
+use std::time::Duration;
+
+use anyhow::{Result, ensure};
+use serde_json::{Value, json};
+use tokio::io::{AsyncReadExt, AsyncWriteExt};
+use tokio::net::{TcpListener, TcpStream};
+
+/// An encoded clip, one entry per frame, replayed in a loop.
+#[derive(Debug, Clone)]
+pub struct Clip {
+    pub frames: Vec<(bool, Vec<u8>)>,
+    pub codec: u8,
+    pub fps: u32,
+}
+
+impl Clip {
+    /// Splits an Annex-B stream encoded with access unit delimiters, or a
+    /// concatenation of JPEGs.
+    pub fn parse(data: &[u8], fps: u32) -> Result<Self> {
+        ensure!(data.len() > 8, "empty clip");
+        let mjpeg = data.starts_with(&[0xFF, 0xD8]);
+        let aud: &[u8] = match data {
+            _ if mjpeg => &[0xFF, 0xD8, 0xFF],
+            [0, 0, 0, 1, 0x46, ..] => &[0, 0, 0, 1, 0x46],
+            [0, 0, 0, 1, 0x09, ..] => &[0, 0, 0, 1, 0x09],
+            _ => anyhow::bail!("clip must start with an access unit delimiter"),
+        };
+        let mut starts: Vec<usize> = data
+            .windows(aud.len())
+            .enumerate()
+            .filter(|(_, w)| *w == aud)
+            .map(|(i, _)| i)
+            .collect();
+        starts.push(data.len());
+        let codec = if mjpeg {
+            0
+        } else if aud[4] == 0x46 {
+            3
+        } else {
+            2
+        };
+        let frames = starts
+            .windows(2)
+            .map(|w| {
+                let f = &data[w[0]..w[1]];
+                (mjpeg || has_parameter_sets(f, codec), f.to_vec())
+            })
+            .collect();
+        Ok(Self { frames, codec, fps })
+    }
+}
+
+fn has_parameter_sets(f: &[u8], codec: u8) -> bool {
+    f.windows(4)
+        .any(|w| w[..3] == [0, 0, 1] && if codec == 3 { w[3] >> 1 == 33 } else { w[3] & 0x1F == 7 })
+}
+
+#[derive(Debug, Clone)]
+pub struct Sim {
+    pub channels: u16,
+    /// Password hash the client must present.
+    pub password_hash: String,
+    pub main: Arc<Clip>,
+    pub sub: Arc<Clip>,
+}
+
+impl Sim {
+    pub async fn serve(self, listener: TcpListener) -> Result<()> {
+        loop {
+            let (tcp, _) = listener.accept().await?;
+            let sim = self.clone();
+            tokio::spawn(async move {
+                // A client hanging up is normal.
+                let _ = sim.session(tcp).await;
+            });
+        }
+    }
+
+    async fn session(&self, mut tcp: TcpStream) -> Result<()> {
+        tcp.set_nodelay(true)?;
+        loop {
+            let (id, req) = read(&mut tcp).await?;
+            match id {
+                1000 => {
+                    let ok = req["PassWord"] == self.password_hash.as_str();
+                    let body = if ok {
+                        json!({"Ret": 100, "SessionID": "0x0000002A", "AliveInterval": 20,
+                               "ChannelNum": self.channels, "DeviceType ": "HVR"})
+                    } else {
+                        json!({"Ret": 203, "SessionID": "0x00000000"})
+                    };
+                    write(&mut tcp, 1001, &text(&body)).await?;
+                }
+                1048 => {
+                    let names: Vec<_> = (1..=self.channels).map(|i| format!("Cam {i}")).collect();
+                    write(&mut tcp, 1049, &text(&json!({"Ret": 100, "ChannelTitle": names})))
+                        .await?;
+                }
+                1413 => {
+                    write(&mut tcp, 1414, &text(&json!({"Ret": 100, "Name": "OPMonitor"}))).await?
+                }
+                1410 => {
+                    let p = &req["OPMonitor"]["Parameter"];
+                    let clip = if p["StreamType"] == "Main" { &self.main } else { &self.sub };
+                    let offset = p["Channel"].as_u64().unwrap_or(0);
+                    return self.play(tcp, clip, offset).await;
+                }
+                other => write(&mut tcp, other + 1, &text(&json!({"Ret": 607}))).await?,
+            }
+        }
+    }
+
+    async fn play(&self, mut tcp: TcpStream, clip: &Clip, channel: u64) -> Result<()> {
+        // Channels are not in phase on real devices.
+        tokio::time::sleep(Duration::from_millis(channel * 7)).await;
+        let mut tick = tokio::time::interval(Duration::from_secs(1) / clip.fps);
+        for (key, data) in clip.frames.iter().cycle() {
+            tick.tick().await;
+            let len = (data.len() as u32).to_le_bytes();
+            let mut wire = vec![0, 0, 1];
+            if *key {
+                wire.extend([0xFC, clip.codec, clip.fps as u8, 0, 0, 0, 0, 0, 0]);
+            } else {
+                wire.push(0xFD);
+            }
+            wire.extend(len);
+            wire.extend(data);
+            wire.extend([0, 0, 1, 0xFA, 14, 2, 64, 1]);
+            wire.extend([0xD5; 320]);
+            for part in wire.chunks(8192) {
+                write(&mut tcp, 1412, part).await?;
+            }
+        }
+        Ok(())
+    }
+}
+
+fn text(v: &Value) -> Vec<u8> {
+    format!("{v}\n\0").into_bytes()
+}
+
+async fn read(tcp: &mut TcpStream) -> Result<(u16, Value)> {
+    let mut h = [0u8; 20];
+    tcp.read_exact(&mut h).await?;
+    ensure!(h[0] == 0xFF, "bad magic");
+    let len = u32::from_le_bytes(h[16..20].try_into()?) as usize;
+    ensure!(len < 1 << 20, "too long");
+    let mut body = vec![0; len];
+    tcp.read_exact(&mut body).await?;
+    let json = String::from_utf8(body)?;
+    Ok((
+        u16::from_le_bytes([h[14], h[15]]),
+        serde_json::from_str(json.trim_end_matches(['\0', '\n']))?,
+    ))
+}
+
+async fn write(tcp: &mut TcpStream, id: u16, body: &[u8]) -> Result<()> {
+    let mut wire = vec![0xFF, 1, 0, 0, 0x2A, 0, 0, 0, 0, 0, 0, 0, 0, 0];
+    wire.extend(id.to_le_bytes());
+    wire.extend((body.len() as u32).to_le_bytes());
+    wire.extend(body);
+    Ok(tcp.write_all(&wire).await?)
+}

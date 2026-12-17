@@ -1,0 +1,134 @@
+//! Vendor-neutral contract between the app and the recorder drivers.
+//!
+//! Nothing here may mention a specific protocol. A device exposes each feature
+//! through an optional accessor; `None` means the UI must not offer it.
+//!
+//! The contract is shaped by its first driver (XMEye) and is expected to change
+//! when a second real protocol lands. It is not a stable API.
+
+use std::sync::Arc;
+
+use async_trait::async_trait;
+use bytes::Bytes;
+
+#[derive(Debug, thiserror::Error)]
+pub enum Error {
+    #[error("credentials rejected by the device")]
+    Auth,
+    #[error("timed out: {0}")]
+    Timeout(&'static str),
+    #[error("not supported by this device")]
+    Unsupported,
+    #[error("connection error: {0}")]
+    Io(#[from] std::io::Error),
+    #[error("{0}")]
+    Protocol(String),
+}
+
+pub type Result<T> = std::result::Result<T, Error>;
+
+/// Zero-based channel index.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub struct ChannelId(pub u16);
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum StreamKind {
+    /// Full resolution.
+    Main,
+    /// Low resolution, meant for grids.
+    Sub,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum VideoCodec {
+    H264,
+    H265,
+    Mjpeg,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum AudioCodec {
+    PcmAlaw,
+    PcmMulaw,
+}
+
+/// One encoded access unit (Annex-B for H.264/H.265, a whole JPEG for MJPEG).
+#[derive(Debug, Clone)]
+pub struct VideoPacket {
+    pub codec: VideoCodec,
+    pub keyframe: bool,
+    pub data: Bytes,
+}
+
+#[derive(Debug, Clone)]
+pub struct AudioPacket {
+    pub codec: AudioCodec,
+    pub sample_rate: u32,
+    pub data: Bytes,
+}
+
+#[derive(Debug, Clone)]
+pub enum MediaPacket {
+    Video(VideoPacket),
+    Audio(AudioPacket),
+}
+
+#[derive(Debug, Clone)]
+pub struct Channel {
+    pub id: ChannelId,
+    pub name: String,
+}
+
+#[derive(Debug, Clone)]
+pub struct DeviceInfo {
+    pub model: String,
+    pub channels: Vec<Channel>,
+}
+
+/// Dropping the stream closes it on the device.
+#[async_trait]
+pub trait MediaStream: Send {
+    /// `None` when the device ended the stream.
+    async fn next(&mut self) -> Result<Option<MediaPacket>>;
+}
+
+#[async_trait]
+pub trait Live: Send + Sync {
+    async fn open(&self, channel: ChannelId, stream: StreamKind) -> Result<Box<dyn MediaStream>>;
+}
+
+pub trait Device: Send + Sync {
+    fn info(&self) -> &DeviceInfo;
+
+    fn live(&self) -> Option<&dyn Live> {
+        None
+    }
+}
+
+#[derive(Clone)]
+pub struct Credentials {
+    pub username: String,
+    pub password: String,
+}
+
+// Keeps passwords out of logs.
+impl std::fmt::Debug for Credentials {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Credentials").finish_non_exhaustive()
+    }
+}
+
+#[derive(Debug, Clone)]
+pub struct Endpoint {
+    pub host: String,
+    /// `None` uses the driver's default port.
+    pub port: Option<u16>,
+    pub credentials: Credentials,
+}
+
+#[async_trait]
+pub trait Driver: Send + Sync {
+    /// Stable identifier, stored with saved devices.
+    fn id(&self) -> &'static str;
+    async fn connect(&self, endpoint: &Endpoint) -> Result<Arc<dyn Device>>;
+}

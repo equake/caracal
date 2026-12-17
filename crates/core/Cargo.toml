@@ -1,0 +1,13 @@
+[package]
+name = "nvr-core"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+log.workspace = true
+nvr-device.workspace = true
+nvr-media.workspace = true
+tokio.workspace = true

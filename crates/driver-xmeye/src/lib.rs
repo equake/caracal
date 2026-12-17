@@ -1,0 +1,123 @@
+//! XMEye/Sofia driver: maps the DVRIP protocol onto the neutral contract.
+
+use std::sync::Arc;
+use std::time::Duration;
+
+use async_trait::async_trait;
+use nvr_device as dev;
+use nvr_dvrip as dvrip;
+use tokio::net::TcpStream;
+
+const CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
+
+pub struct XmeyeDriver;
+
+#[async_trait]
+impl dev::Driver for XmeyeDriver {
+    fn id(&self) -> &'static str {
+        "xmeye"
+    }
+
+    async fn connect(&self, endpoint: &dev::Endpoint) -> dev::Result<Arc<dyn dev::Device>> {
+        let mut conn = login(endpoint).await?;
+        // Names are cosmetic: a firmware without them still works.
+        let titles = conn.channel_titles().await.unwrap_or_else(|e| {
+            log::warn!("channel titles unavailable: {e}");
+            Vec::new()
+        });
+        let channels = (0..conn.info().channels)
+            .map(|i| dev::Channel {
+                id: dev::ChannelId(i),
+                name: titles
+                    .get(i as usize)
+                    .filter(|t| !t.trim().is_empty())
+                    .cloned()
+                    .unwrap_or_else(|| format!("CH{}", i + 1)),
+            })
+            .collect();
+        Ok(Arc::new(XmeyeDevice {
+            info: dev::DeviceInfo { model: conn.info().device_type.clone(), channels },
+            endpoint: endpoint.clone(),
+        }))
+    }
+}
+
+struct XmeyeDevice {
+    endpoint: dev::Endpoint,
+    info: dev::DeviceInfo,
+}
+
+impl dev::Device for XmeyeDevice {
+    fn info(&self) -> &dev::DeviceInfo {
+        &self.info
+    }
+
+    fn live(&self) -> Option<&dyn dev::Live> {
+        Some(self)
+    }
+}
+
+#[async_trait]
+impl dev::Live for XmeyeDevice {
+    async fn open(
+        &self,
+        channel: dev::ChannelId,
+        stream: dev::StreamKind,
+    ) -> dev::Result<Box<dyn dev::MediaStream>> {
+        // One connection carries a single channel.
+        let stream = match stream {
+            dev::StreamKind::Main => dvrip::StreamType::Main,
+            dev::StreamKind::Sub => dvrip::StreamType::Extra1,
+        };
+        let conn = login(&self.endpoint).await?;
+        Ok(Box::new(LiveStream(conn.monitor(channel.0, stream).await.map_err(convert)?)))
+    }
+}
+
+struct LiveStream(dvrip::Monitor<TcpStream>);
+
+#[async_trait]
+impl dev::MediaStream for LiveStream {
+    async fn next(&mut self) -> dev::Result<Option<dev::MediaPacket>> {
+        Ok(self.0.next_frame().await.map_err(convert)?.map(|f| match f {
+            dvrip::Frame::Video { codec, key, data } => dev::MediaPacket::Video(dev::VideoPacket {
+                codec: match codec {
+                    dvrip::Codec::H264 => dev::VideoCodec::H264,
+                    dvrip::Codec::H265 => dev::VideoCodec::H265,
+                    dvrip::Codec::Mjpeg => dev::VideoCodec::Mjpeg,
+                },
+                keyframe: key,
+                data,
+            }),
+            dvrip::Frame::Audio { codec, sample_rate, data } => {
+                dev::MediaPacket::Audio(dev::AudioPacket {
+                    codec: match codec {
+                        dvrip::Audio::Alaw => dev::AudioCodec::PcmAlaw,
+                        dvrip::Audio::Mulaw => dev::AudioCodec::PcmMulaw,
+                    },
+                    sample_rate,
+                    data,
+                })
+            }
+        }))
+    }
+}
+
+async fn login(ep: &dev::Endpoint) -> dev::Result<dvrip::Connection<TcpStream>> {
+    let addr = (ep.host.as_str(), ep.port.unwrap_or(dvrip::DEFAULT_PORT));
+    let tcp = tokio::time::timeout(CONNECT_TIMEOUT, TcpStream::connect(addr))
+        .await
+        .map_err(|_| dev::Error::Timeout("connecting to device"))??;
+    tcp.set_nodelay(true)?;
+    let cred = &ep.credentials;
+    dvrip::Connection::login(tcp, &cred.username, &cred.password).await.map_err(convert)
+}
+
+fn convert(e: dvrip::Error) -> dev::Error {
+    match e {
+        dvrip::Error::Login(101 | 106 | 203) => dev::Error::Auth,
+        dvrip::Error::Timeout(what) => dev::Error::Timeout(what),
+        dvrip::Error::Io(e) => dev::Error::Io(e),
+        other => dev::Error::Protocol(other.to_string()),
+    }
+}

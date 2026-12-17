@@ -1,0 +1,177 @@
+import { Button, LineEdit, Palette, VerticalBox } from "std-widgets.slint";
+
+export struct Tile {
+    name: string,
+    status: string,
+    video: image,
+}
+
+component TileView inherits Rectangle {
+    in property <Tile> tile;
+    in property <bool> selected;
+    callback clicked <=> touch.clicked;
+    background: #101214;
+    border-width: root.selected ? 2px : 1px;
+    border-color: root.selected ? #3d8bfd : #24282c;
+    clip: true;
+
+    Image {
+        x: parent.border-width;
+        y: parent.border-width;
+        width: parent.width - 2 * parent.border-width;
+        height: parent.height - 2 * parent.border-width;
+        source: root.tile.video;
+        image-fit: contain;
+    }
+    if root.tile.status != "": Text {
+        text: root.tile.status;
+        color: #9aa4ad;
+        width: 90%;
+        horizontal-alignment: center;
+        wrap: word-wrap;
+    }
+    Rectangle {
+        x: 6px;
+        y: 6px;
+        width: label.preferred-width + 10px;
+        height: label.preferred-height + 4px;
+        border-radius: 3px;
+        background: #000000a0;
+        label := Text {
+            text: root.tile.name;
+            color: white;
+            font-size: 12px;
+        }
+    }
+    touch := TouchArea { }
+}
+
+component Connect inherits VerticalBox {
+    in property <string> error;
+    in property <bool> busy;
+    in-out property <string> host <=> host-edit.text;
+    in-out property <string> username <=> username-edit.text;
+    callback connect(string, string, string);
+
+    function submit() {
+        if (!root.busy && host-edit.text != "") {
+            root.connect(host-edit.text, username-edit.text, password-edit.text);
+        }
+    }
+
+    alignment: center;
+    host-edit := LineEdit {
+        placeholder-text: "Address";
+        enabled: !root.busy;
+        accepted => { username-edit.focus(); }
+    }
+    username-edit := LineEdit {
+        placeholder-text: "User";
+        enabled: !root.busy;
+        accepted => { password-edit.focus(); }
+    }
+    password-edit := LineEdit {
+        placeholder-text: "Password";
+        input-type: password;
+        enabled: !root.busy;
+        accepted => { root.submit(); }
+    }
+    Button {
+        text: root.busy ? "Connecting…" : "Connect";
+        primary: true;
+        enabled: !root.busy;
+        clicked => { root.submit(); }
+    }
+    Text {
+        text: root.error;
+        color: #ff7b72;
+        wrap: word-wrap;
+    }
+}
+
+component Viewer inherits Rectangle {
+    in property <[Tile]> tiles;
+    in property <Tile> focused;
+    in property <int> enlarged: -1;
+    callback select(int);
+
+    property <int> count: root.tiles.length;
+    property <bool> portrait: root.height > root.width;
+    property <bool> split: root.enlarged >= 0;
+    // Landscape: small pictures in a column on the left. Portrait: below the large one.
+    property <int> columns: max(1, root.split ? (root.portrait ? 3 : 1)
+        : root.portrait ? round(sqrt(root.count) * 0.6) : ceil(sqrt(root.count)));
+    property <int> rows: max(1, ceil(root.count / root.columns));
+    property <length> side: root.split && !root.portrait
+        ? min(root.width * 0.2, root.height / root.rows * 16 / 9) : 0px;
+    property <length> top: root.split && root.portrait
+        ? min(root.width * 9 / 16, root.height * 0.6) : 0px;
+    property <length> cell-width: (root.side > 0px ? root.side : root.width) / root.columns;
+    property <length> cell-height: root.portrait
+        ? min((root.height - root.top) / root.rows, root.cell-width * 9 / 16)
+        : root.height / root.rows;
+
+    for tile[i] in root.tiles: TileView {
+        x: mod(i, root.columns) * root.cell-width;
+        y: root.top + floor(i / root.columns) * root.cell-height;
+        width: root.cell-width;
+        height: root.cell-height;
+        tile: tile;
+        selected: i == root.enlarged;
+        clicked => { root.select(i == root.enlarged ? -1 : i); }
+    }
+    if root.split: TileView {
+        x: root.side;
+        y: 0;
+        width: root.width - root.side;
+        height: root.portrait ? root.top : root.height;
+        tile: root.focused;
+        clicked => { root.select(-1); }
+    }
+}
+
+export component Main inherits Window {
+    in property <[Tile]> tiles;
+    in property <Tile> focused;
+    // Index of the enlarged channel, or -1 for the plain grid.
+    in property <int> enlarged: -1;
+    callback select(int);
+
+    in property <bool> connected;
+    in property <bool> connecting;
+    in property <string> connect-error;
+    in-out property <string> host;
+    in-out property <string> username: "admin";
+    callback connect(/* host */ string, /* user */ string, /* password */ string);
+
+    title: "Caracal";
+    background: black;
+    preferred-width: 1280px;
+    preferred-height: 720px;
+    min-width: 300px;
+    min-height: 270px;
+    init => { Palette.color-scheme = ColorScheme.dark; }
+
+    // Keeps clear of the status bar, camera cutout and on-screen keyboard.
+    Rectangle {
+        x: root.safe-area-insets.left;
+        y: root.safe-area-insets.top;
+        width: root.width - root.safe-area-insets.left - root.safe-area-insets.right;
+        height: root.height - root.safe-area-insets.top - root.safe-area-insets.bottom;
+
+        if root.connected: Viewer {
+            tiles: root.tiles;
+            focused: root.focused;
+            enlarged: root.enlarged;
+            select(i) => { root.select(i); }
+        }
+        if !root.connected: Connect {
+            width: min(parent.width, 360px);
+            error: root.connect-error;
+            busy: root.connecting;
+            host <=> root.host;
+            username <=> root.username;
+            connect(h, u, p) => { root.connect(h, u, p); }
+        }
+    }
+}
