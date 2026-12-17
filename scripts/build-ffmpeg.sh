@@ -72,11 +72,3 @@ cd "$BUILD"
   ${cflags:+--extra-cflags="$cflags"} "${hw[@]}"
 make -j"$(getconf _NPROCESSORS_ONLN)"
 make install
-
-case "$TARGET" in
-  MINGW*|MSYS*) # The names the MSVC linker looks for.
-    for lib in "$PREFIX"/lib/lib*.a; do
-      name="$(basename "$lib" .a)"
-      cp "$lib" "$PREFIX/lib/${name#lib}.lib"
-    done ;;
-esac
