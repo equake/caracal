@@ -8,6 +8,7 @@ publish.workspace = true
 
 [dependencies]
 ffmpeg-sys-next = { version = "9.1", default-features = false, features = ["avcodec", "static"] }
+jpeg-encoder = "0.7"
 log.workspace = true
 nvr-device.workspace = true
 thiserror.workspace = true

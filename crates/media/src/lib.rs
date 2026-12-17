@@ -1,7 +1,8 @@
-//! Video decoding on top of FFmpeg. The only crate that contains `unsafe` FFI.
+//! Video decoding on top of FFmpeg, and still pictures. The only crate that contains `unsafe` FFI.
 
 mod decoder;
 mod frame;
+mod jpeg;
 
 pub use decoder::{Decoder, FEW_HW_DECODERS, HwDevice};
 pub use frame::{Chroma, Frame, Plane};
@@ -18,6 +19,8 @@ pub enum Error {
     Alloc,
     #[error("unsupported pixel format {0}")]
     PixelFormat(i32),
+    #[error("picture file: {0}")]
+    Jpeg(String),
 }
 
 pub type Result<T> = std::result::Result<T, Error>;

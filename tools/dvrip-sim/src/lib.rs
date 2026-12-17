@@ -121,6 +121,10 @@ impl Sim {
         // Channels are not in phase on real devices.
         tokio::time::sleep(Duration::from_millis(channel * 7)).await;
         let mut tick = tokio::time::interval(Duration::from_secs(1) / clip.fps);
+        // A tone, higher for each channel, at 8000 samples per second.
+        let pitch = 220.0 + 55.0 * channel as f32;
+        let mut samples = 0..;
+        let mut due = 0;
         for (key, data) in clip.frames.iter().cycle() {
             tick.tick().await;
             let len = (data.len() as u32).to_le_bytes();
@@ -132,8 +136,15 @@ impl Sim {
             }
             wire.extend(len);
             wire.extend(data);
-            wire.extend([0, 0, 1, 0xFA, 14, 2, 64, 1]);
-            wire.extend([0xD5; 320]);
+            due += 8000 / clip.fps;
+            while due >= 320 {
+                due -= 320;
+                wire.extend([0, 0, 1, 0xFA, 14, 2, 64, 1]);
+                wire.extend(samples.by_ref().take(320).map(|i: u32| {
+                    let t = (i % 8000) as f32 / 8000.0;
+                    alaw((t * pitch * std::f32::consts::TAU).sin() * 0.25)
+                }));
+            }
             for part in wire.chunks(8192) {
                 write(&mut tcp, 1412, part).await?;
             }
@@ -165,6 +176,15 @@ pub async fn answer_searches(
             socket.send_to(&packet(1531, &body), answer_to.unwrap_or(from)).await?;
         }
     }
+}
+
+/// Encodes a sample from -1 to 1 as G.711 A-law, by its formula.
+fn alaw(sample: f32) -> u8 {
+    const A: f32 = 87.6;
+    let x = sample.abs();
+    let compressed = if x < 1.0 / A { A * x } else { 1.0 + (A * x).ln() } / (1.0 + A.ln());
+    let sign = if sample >= 0.0 { 0x80 } else { 0 };
+    (sign | (compressed * 127.0) as u8) ^ 0x55
 }
 
 fn text(v: &Value) -> Vec<u8> {

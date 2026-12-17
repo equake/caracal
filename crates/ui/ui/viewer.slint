@@ -113,6 +113,8 @@ component ZoomView inherits Rectangle {
     in property <Tile> tile;
     // Changing it shows the whole picture again.
     in property <int> channel;
+    // Moves the name out of the way of a button in the corner.
+    in property <bool> button-room;
     callback pointer-moved;
     out property <float> zoom: 1;
     // The point of the picture, from 0 to 1, at the center of the view.
@@ -241,8 +243,8 @@ component ZoomView inherits Rectangle {
         }
     }
     Caption {
-        x: 6px;
-        y: 6px;
+        x: root.button-room ? 56px : 6px;
+        y: root.button-room ? 8px + (40px - self.height) / 2 : 6px;
         text: root.tile.name + (root.zoom > 1 ? "  " + round(root.zoom * 10) / 10 + "×" : "");
     }
 }
@@ -254,6 +256,7 @@ component Pictures inherits Rectangle {
     in property <int> channel;
     in property <int> per-page;
     in property <bool> immersive;
+    in property <bool> button-room;
     callback select(int);
     callback pointer-moved;
 
@@ -292,6 +295,7 @@ component Pictures inherits Rectangle {
         height: root.top > 0px ? root.top : root.height;
         tile: root.focused;
         channel: root.channel;
+        button-room: root.button-room;
         pointer-moved => { root.pointer-moved(); }
     }
 }
@@ -384,6 +388,29 @@ component StepButtons inherits HorizontalLayout {
     }
 }
 
+// For the enlarged camera.
+component CameraButtons inherits HorizontalLayout {
+    in property <bool> sound;
+    in property <bool> has-sound;
+    callback set-sound(bool);
+    callback take-picture;
+    spacing: 4px;
+    width: self.preferred-width;
+    IconButton {
+        label: !root.has-sound ? "This camera sends no sound" : root.sound ? "Mute" : "Listen";
+        icon: "M 3 9 L 7 9 L 12 5 L 12 19 L 7 15 L 3 15 Z " + (root.sound && root.has-sound
+            ? "M 15 9 A 4 4 0 0 1 15 15 M 17.5 6.5 A 7.5 7.5 0 0 1 17.5 17.5"
+            : "M 16 9.5 L 21 14.5 M 21 9.5 L 16 14.5");
+        enabled: root.has-sound;
+        clicked => { root.set-sound(!root.sound); }
+    }
+    IconButton {
+        label: "Take a picture";
+        icon: "M 3 8 L 7 8 L 9 5 L 15 5 L 17 8 L 21 8 L 21 19 L 3 19 Z M 12 9.5 A 3.5 3.5 0 0 1 12 16.5 A 3.5 3.5 0 0 1 12 9.5";
+        clicked => { root.take-picture(); }
+    }
+}
+
 export component Viewer inherits Rectangle {
     in property <string> device-name;
     in property <[Tile]> tiles;
@@ -400,6 +427,10 @@ export component Viewer inherits Rectangle {
     in property <[ChannelEntry]> channels;
     in-out property <bool> arranging;
     in property <string> message;
+    in property <bool> sound;
+    in property <bool> has-sound;
+    callback set-sound(bool);
+    callback take-picture;
     callback back;
     callback select(int);
     callback step(/* forward */ bool);
@@ -412,6 +443,8 @@ export component Viewer inherits Rectangle {
     property <int> step-position: root.enlarged >= 0 ? root.position : root.page-number;
     // In immersive mode, the buttons show up for a moment when the pointer is used.
     property <bool> hint;
+    // Back to all the cameras, without leaving full screen.
+    property <bool> back-button: root.immersive && root.hint && root.enlarged >= 0 && root.shown > 1;
     function show-hint() {
         root.hint = true;
         hide.restart();
@@ -446,7 +479,15 @@ export component Viewer inherits Rectangle {
                 count: root.step-count;
                 step(forward) => { root.step(forward); }
             }
-            if root.channels.length > 1: IconButton {
+            if root.enlarged >= 0 && !root.arranging: CameraButtons {
+                sound: root.sound;
+                has-sound: root.has-sound;
+                set-sound(on) => { root.set-sound(on); }
+                take-picture => { root.take-picture(); }
+            }
+            // Little room on a phone, where it can wait for the list.
+            if root.channels.length > 1
+                && (root.enlarged < 0 || root.shown == 1 || root.width > 500px): IconButton {
                 label: "Choose cameras";
                 icon: "M 9 6 L 21 6 M 9 12 L 21 12 M 9 18 L 21 18 M 3 6 L 5 6 M 3 12 L 5 12 M 3 18 L 5 18";
                 checked: root.arranging;
@@ -472,6 +513,7 @@ export component Viewer inherits Rectangle {
                 channel: root.position;
                 per-page: root.per-page;
                 immersive: root.immersive;
+                button-room: root.back-button;
                 select(i) => { root.select(i); }
                 pointer-moved => { if (root.immersive) { root.show-hint(); } }
             }
@@ -487,6 +529,22 @@ export component Viewer inherits Rectangle {
         }
     }
     if root.shown == 0: Status { text: "No cameras to show."; }
+    if root.back-button: Rectangle {
+        x: 8px;
+        y: 8px;
+        width: 48px;
+        height: 40px;
+        border-radius: 6px;
+        background: #000000a0;
+        IconButton {
+            label: "Back to all cameras";
+            icon: "M 20 12 L 5 12 M 11 5 L 4 12 L 11 19";
+            clicked => {
+                root.show-hint();
+                root.select(-1);
+            }
+        }
+    }
     if root.immersive && root.hint: Rectangle {
         x: parent.width - self.width - 8px;
         y: 8px;
@@ -504,6 +562,12 @@ export component Viewer inherits Rectangle {
                     root.show-hint();
                     root.step(forward);
                 }
+            }
+            if root.enlarged >= 0: CameraButtons {
+                sound: root.sound;
+                has-sound: root.has-sound;
+                set-sound(on) => { root.show-hint(); root.set-sound(on); }
+                take-picture => { root.show-hint(); root.take-picture(); }
             }
             IconButton {
                 label: "Leave full screen";

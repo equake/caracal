@@ -1,10 +1,10 @@
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::mpsc::{Receiver, SyncSender, TrySendError, sync_channel};
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::{Duration, Instant};
 
 use nvr_device::{
-    ChannelId, Device, Error, MediaPacket, Result, StreamKind, VideoCodec, VideoPacket,
+    AudioPacket, ChannelId, Device, Error, MediaPacket, Result, StreamKind, VideoCodec, VideoPacket,
 };
 use nvr_media::{Decoder, Frame, HwDevice};
 use tokio::runtime::Handle;
@@ -32,10 +32,15 @@ pub enum State {
     Failed(String),
 }
 
+/// Receives the sound of a channel, on a worker thread.
+pub type AudioSink = Box<dyn Fn(&AudioPacket) + Send + Sync>;
+
 struct Shared {
     state: Mutex<State>,
     latest: Mutex<Option<Frame>>,
     decoded: AtomicU64,
+    has_audio: AtomicBool,
+    audio: Mutex<Option<AudioSink>>,
     changed: Box<dyn Fn() + Send + Sync>,
 }
 
@@ -66,6 +71,8 @@ impl LiveView {
             state: Mutex::new(State::Connecting),
             latest: Mutex::new(None),
             decoded: AtomicU64::new(0),
+            has_audio: AtomicBool::new(false),
+            audio: Mutex::new(None),
             changed: Box::new(changed),
         });
         let (tx, rx) = sync_channel(QUEUE);
@@ -86,6 +93,16 @@ impl LiveView {
 
     pub fn state(&self) -> State {
         lock(&self.shared.state).clone()
+    }
+
+    /// Whether the device has sent any sound so far.
+    pub fn has_audio(&self) -> bool {
+        self.shared.has_audio.load(Ordering::Relaxed)
+    }
+
+    /// Where to send the sound. Without it, sound is ignored.
+    pub fn set_audio(&self, sink: Option<AudioSink>) {
+        *lock(&self.shared.audio) = sink;
     }
 
     pub fn decoded(&self) -> u64 {
@@ -109,7 +126,7 @@ async fn network_loop(
     let mut delay = RETRY_MIN;
     loop {
         let started = Instant::now();
-        let reason = match receive(&*device, channel, stream, &tx).await {
+        let reason = match receive(&*device, channel, stream, &tx, &shared).await {
             Ok(()) => "stream ended by the device".to_owned(),
             Err(e @ (Error::Auth | Error::Unsupported)) => {
                 return shared.set_state(State::Failed(e.to_string()));
@@ -131,13 +148,23 @@ async fn receive(
     channel: ChannelId,
     stream: StreamKind,
     tx: &SyncSender<VideoPacket>,
+    shared: &Shared,
 ) -> Result<()> {
     let mut media = device.live().ok_or(Error::Unsupported)?.open(channel, stream).await?;
     // After any gap, decoding can only restart at a key frame.
     let mut need_key = true;
     while let Some(packet) = media.next().await? {
-        let MediaPacket::Video(video) = packet else {
-            continue;
+        let video = match packet {
+            MediaPacket::Video(video) => video,
+            MediaPacket::Audio(audio) => {
+                if !shared.has_audio.swap(true, Ordering::Relaxed) {
+                    (shared.changed)();
+                }
+                if let Some(play) = &*lock(&shared.audio) {
+                    play(&audio);
+                }
+                continue;
+            }
         };
         if need_key && !video.keyframe {
             continue;

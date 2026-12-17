@@ -1,5 +1,5 @@
 import { Button, LineEdit, Palette, ScrollView, VerticalBox } from "std-widgets.slint";
-import { Message } from "common.slint";
+import { Message, Notice } from "common.slint";
 import { ChannelEntry, Tile, Viewer } from "viewer.slint";
 
 export enum Page { devices, form, viewer }
@@ -311,6 +311,27 @@ export component Main inherits Window {
     in property <bool> immersive;
     callback set-immersive(bool);
     callback immersive-changed(bool);
+    // Sound of the enlarged camera.
+    in property <bool> sound;
+    // Whether that camera sends any.
+    in property <bool> has-sound;
+    callback set-sound(bool);
+    callback take-picture;
+    // Tells something for a moment.
+    in-out property <string> notice;
+    public function show-notice(text: string) {
+        root.notice = text;
+        notice-time.running = false;
+        notice-time.running = true;
+    }
+    notice-time := Timer {
+        interval: 5s;
+        running: false;
+        triggered => {
+            root.notice = "";
+            self.running = false;
+        }
+    }
     // The user left full screen by other means.
     changed full-screen => { if (!self.full-screen) { root.set-immersive(false); } }
 
@@ -356,6 +377,14 @@ export component Main inherits Window {
                     root.step(true);
                     return accept;
                 }
+                if (root.enlarged >= 0 && event.text == "m" && root.has-sound) {
+                    root.set-sound(!root.sound);
+                    return accept;
+                }
+                if (root.enlarged >= 0 && event.text == "s") {
+                    root.take-picture();
+                    return accept;
+                }
             }
             reject
         }
@@ -381,6 +410,10 @@ export component Main inherits Window {
                 channels: root.channels;
                 arranging <=> root.arranging;
                 message: root.message;
+                sound: root.sound;
+                has-sound: root.has-sound;
+                set-sound(on) => { root.set-sound(on); }
+                take-picture => { root.take-picture(); }
                 back => { root.back(); }
                 select(i) => { root.select(i); }
                 step(forward) => { root.step(forward); }
@@ -415,6 +448,7 @@ export component Main inherits Window {
                 remove => { root.remove-device(); }
                 cancel => { root.back(); }
             }
+            if root.notice != "": Notice { text: root.notice; }
         }
     }
 }

@@ -7,6 +7,8 @@
 // Windows: do not open a console next to the window.
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
+mod pictures;
+
 use std::env::var;
 use std::sync::Arc;
 
@@ -28,6 +30,7 @@ fn main() -> Result<()> {
             .join("caracal/devices.json"),
         secrets: Arc::new(Keychain::new("caracal")),
         search_permit: None,
+        save_picture: Arc::new(pictures::save),
         full_screen: None,
     };
     nvr_ui::run(platform, start)?;
