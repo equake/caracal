@@ -36,6 +36,9 @@ To skip the connection screen, set `CARACAL_HOST`, `CARACAL_USER` and `CARACAL_P
 argument (`caracal 1`) then starts with that channel enlarged. Click a camera to
 enlarge it. `RUST_LOG=nvr_ui=info` prints decoding statistics.
 
+On Windows use the MSVC toolchain, and run `build-ffmpeg.sh` from an MSYS2 shell that
+inherits the Visual Studio environment; `.github/workflows/ci.yml` shows how.
+
 ### Android
 
 Needs the Android SDK (platform 36, build-tools, **NDK r30 or newer**), JDK 17+ and
@@ -60,6 +63,7 @@ port 34567 to the internet.
 cargo test --workspace
 scripts/make-samples.sh      # needs a system ffmpeg with x264 and x265
 cargo build --release --workspace
+scripts/smoke.sh                       # opens the app and expects video
 scripts/bench.sh samples/sub.h265      # 9 cameras
 scripts/bench.sh samples/sub.h265 1    # 9 cameras plus one main stream
 ```

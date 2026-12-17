@@ -1,0 +1,4 @@
+* text=auto eol=lf
+*.h264 binary
+*.h265 binary
+*.mjpeg binary

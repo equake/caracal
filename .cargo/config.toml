@@ -1,2 +1,6 @@
 [env]
 FFMPEG_DIR = { value = ".deps/ffmpeg", relative = true }
+
+# No Visual C++ redistributable needed, and it matches how FFmpeg is built.
+[target.'cfg(all(windows, target_env = "msvc"))']
+rustflags = ["-Ctarget-feature=+crt-static"]
