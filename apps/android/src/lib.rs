@@ -1,8 +1,11 @@
 //! Android app. Build with scripts/build-android.sh.
 #![cfg(target_os = "android")]
 
+mod multicast;
+
 use std::sync::Arc;
 
+use multicast::MulticastLock;
 use nvr_driver_xmeye::XmeyeDriver;
 use nvr_secrets::Keychain;
 use nvr_ui::Platform;
@@ -27,13 +30,14 @@ fn android_main(app: AndroidApp) {
 
 fn run(app: AndroidApp) -> Result<(), Box<dyn std::error::Error>> {
     let registry = app.internal_data_path().ok_or("no data folder")?.join("devices.json");
-    android::init(app)?;
+    android::init(app.clone())?;
     let rt = tokio::runtime::Builder::new_multi_thread().worker_threads(2).enable_all().build()?;
     let platform = Platform {
         runtime: rt.handle().clone(),
         drivers: vec![Arc::new(XmeyeDriver)],
         registry,
         secrets: Arc::new(Keychain::new("caracal")),
+        search_permit: Some(Box::new(move || Box::new(MulticastLock::acquire(&app)))),
     };
     nvr_ui::run(platform, None)?;
     Ok(())

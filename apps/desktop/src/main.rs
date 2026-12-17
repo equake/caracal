@@ -27,6 +27,7 @@ fn main() -> Result<()> {
             .context("no configuration folder for this user")?
             .join("caracal/devices.json"),
         secrets: Arc::new(Keychain::new("caracal")),
+        search_permit: None,
     };
     nvr_ui::run(platform, start)?;
     Ok(())

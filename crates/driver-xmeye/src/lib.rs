@@ -9,6 +9,7 @@ use nvr_dvrip as dvrip;
 use tokio::net::TcpStream;
 
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
+const SEARCH_TIME: Duration = Duration::from_secs(4);
 
 pub struct XmeyeDriver;
 
@@ -39,6 +40,17 @@ impl dev::Driver for XmeyeDriver {
             info: dev::DeviceInfo { model: conn.info().device_type.clone(), channels },
             endpoint: endpoint.clone(),
         }))
+    }
+
+    async fn discover(&self, found: &(dyn Fn(dev::Found) + Send + Sync)) -> dev::Result<()> {
+        let report = |d: dvrip::Found| {
+            found(dev::Found {
+                name: d.name,
+                host: d.ip.to_string(),
+                port: Some(d.port).filter(|p| *p != dvrip::DEFAULT_PORT),
+            })
+        };
+        dvrip::search(SEARCH_TIME, report).await.map_err(convert)
     }
 }
 

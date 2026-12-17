@@ -4,6 +4,7 @@ mod devices;
 mod player;
 mod video;
 
+use std::any::Any;
 use std::cell::RefCell;
 use std::path::PathBuf;
 use std::rc::Rc;
@@ -39,6 +40,8 @@ pub struct Platform {
     /// File with the saved devices.
     pub registry: PathBuf,
     pub secrets: Arc<dyn Secrets>,
+    /// Whatever the system requires to receive broadcasts, held during a search.
+    pub search_permit: Option<Box<dyn Fn() -> Box<dyn Any>>>,
 }
 
 /// What to open without asking.
@@ -88,7 +91,7 @@ pub fn run(platform: Platform, start: Option<Start>) -> Result<(), slint::Platfo
         })
         .map_err(|e| slint::PlatformError::Other(e.to_string()))?;
 
-    let weak = window.as_weak();
+    let (weak, watched) = (window.as_weak(), player.clone());
     let repaint = Rc::new(slint::Timer::default());
     let timer = Rc::downgrade(&repaint);
     repaint.start(slint::TimerMode::Repeated, REPAINT_GRID, move || {
@@ -96,7 +99,8 @@ pub fn run(platform: Platform, start: Option<Start>) -> Result<(), slint::Platfo
             && let (Some(window), Some(timer)) = (weak.upgrade(), timer.upgrade())
         {
             window.window().request_redraw();
-            let interval = if window.get_enlarged() < 0 { REPAINT_GRID } else { REPAINT_FOCUSED };
+            let large = window.get_enlarged() >= 0 || watched.borrow().single();
+            let interval = if large { REPAINT_FOCUSED } else { REPAINT_GRID };
             if timer.interval() != interval {
                 timer.set_interval(interval);
             }

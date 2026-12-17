@@ -1,4 +1,5 @@
 use std::sync::Arc;
+use std::time::Duration;
 
 use nvr_dvrip::{Codec, Connection, Error, Frame, StreamType};
 use nvr_dvrip_sim::{Clip, Sim};
@@ -56,4 +57,22 @@ async fn live_video() {
         }
         assert_eq!(keys, [true, false, true, false]);
     }
+}
+
+#[tokio::test]
+async fn search() {
+    use nvr_dvrip::{Found, search_with};
+    use tokio::net::UdpSocket;
+
+    let device = UdpSocket::bind("127.0.0.1:0").await.unwrap();
+    let address = device.local_addr().unwrap();
+    tokio::spawn(nvr_dvrip_sim::answer_searches(device, None, "Garage", 8000));
+
+    let mut found = Vec::new();
+    let socket = UdpSocket::bind("127.0.0.1:0").await.unwrap();
+    // Long enough for a second request, whose answer must not count twice. An
+    // unreachable target must not spoil the search either.
+    let targets = ["[::1]:9".parse().unwrap(), address];
+    search_with(socket, &targets, Duration::from_millis(1500), |d| found.push(d)).await.unwrap();
+    assert_eq!(found, [Found { ip: address.ip(), port: 8000, name: "Garage".into() }]);
 }

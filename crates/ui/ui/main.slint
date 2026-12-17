@@ -14,9 +14,21 @@ export struct DeviceEntry {
     address: string,
 }
 
+// A device seen on the local network.
+export struct FoundEntry {
+    driver: string,
+    // May be empty.
+    name: string,
+    address: string,
+    // Already in the list of saved devices.
+    known: bool,
+}
+
 export struct Form {
     // Empty for a new device.
     id: string,
+    // Empty for the default one. Only for a new device.
+    driver: string,
     name: string,
     // May carry a port.
     host: string,
@@ -163,8 +175,48 @@ component DeviceList inherits VerticalBox {
     }
 }
 
+component FoundRow inherits Rectangle {
+    in property <FoundEntry> found;
+    in property <bool> enabled;
+    in property <bool> selected;
+    callback clicked <=> touch.clicked;
+    height: 44px;
+    border-radius: 6px;
+    border-width: root.selected ? 2px : 0px;
+    border-color: #3d8bfd;
+    background: touch.has-hover ? #24282c : #181b1e;
+    accessible-role: button;
+    accessible-label: root.found.name + " " + root.found.address;
+    accessible-action-default => { touch.clicked(); }
+
+    touch := TouchArea { enabled: root.enabled; }
+    HorizontalLayout {
+        padding-left: 10px;
+        padding-right: 10px;
+        spacing: 10px;
+        Text {
+            text: root.found.name != "" ? root.found.name : root.found.address;
+            color: white;
+            vertical-alignment: center;
+            overflow: elide;
+            horizontal-stretch: 1;
+        }
+        Text {
+            text: (root.found.name != "" ? root.found.address : "")
+                + (root.found.known ? "  Already added" : "");
+            color: #9aa4ad;
+            font-size: 12px;
+            vertical-alignment: center;
+        }
+    }
+}
+
 component DeviceForm inherits ScrollView {
     in-out property <Form> form;
+    in property <[FoundEntry]> found;
+    in property <bool> searching;
+    in property <string> search-error;
+    callback search;
     in property <string> message;
     in property <bool> busy;
     callback save(/* then connect */ bool);
@@ -179,6 +231,38 @@ component DeviceForm inherits ScrollView {
             text: root.form.id == "" ? "New device" : "Edit device";
             color: white;
             font-size: 20px;
+        }
+        if root.form.id == "": VerticalLayout {
+            spacing: 6px;
+            HorizontalLayout {
+                spacing: 10px;
+                Text {
+                    text: root.searching ? "Searching the local network…"
+                        : root.found.length > 0 ? "On the local network"
+                        : "No device answered on the local network. You can still type the address.";
+                    color: #9aa4ad;
+                    wrap: word-wrap;
+                    vertical-alignment: center;
+                    horizontal-stretch: 1;
+                }
+                Button {
+                    text: "Search again";
+                    enabled: !root.searching && !root.busy;
+                    clicked => { root.search(); }
+                }
+            }
+            if root.search-error != "": Message { text: root.search-error; }
+            for found in root.found: FoundRow {
+                found: found;
+                enabled: !root.busy;
+                selected: found.address == root.form.host;
+                clicked => {
+                    root.form.driver = found.driver;
+                    root.form.host = found.address;
+                    root.form.name = found.name;
+                    password-edit.focus();
+                }
+            }
         }
         host-edit := LineEdit {
             placeholder-text: "Address, or address:port";
@@ -289,6 +373,11 @@ export component Main inherits Window {
     // The saved device being opened, if any.
     in property <string> busy-id;
     callback add-device;
+    // Devices on the local network, for the form of a new device.
+    in property <[FoundEntry]> found;
+    in property <bool> searching;
+    in property <string> search-error;
+    callback search;
     callback edit-device(string);
     callback open-device(string);
     callback save-device(/* then connect */ bool);
@@ -371,6 +460,10 @@ export component Main inherits Window {
                 form <=> root.form;
                 message: root.message;
                 busy: root.busy;
+                found: root.found;
+                searching: root.searching;
+                search-error: root.search-error;
+                search => { root.search(); }
                 save(connect) => { root.save-device(connect); }
                 remove => { root.remove-device(); }
                 cancel => { root.back(); }

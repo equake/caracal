@@ -1,8 +1,8 @@
 # Caracal
 
 Light client for DVRs and NVRs, starting with XMEye/Sofia (Xiongmai,
-DVRIP protocol). **Status: early development.** It keeps a list of devices and shows
-live video; administration, playback and cloud access are not implemented.
+DVRIP protocol). **Status: early development.** It finds devices on the local
+network, keeps a list of them and shows live video; administration, playback and cloud access are not implemented.
 
 ## Layout
 
@@ -41,6 +41,12 @@ for the password once per session.
 To skip the device list, set `CARACAL_HOST`, `CARACAL_USER` and `CARACAL_PASSWORD`; an
 argument (`caracal 1`) then starts with that channel enlarged. Click a camera to
 enlarge it. `RUST_LOG=nvr_ui=info` prints decoding statistics.
+
+Adding a device also searches the local network for it. Recorders answer by broadcast to
+UDP port 34569, so a firewall must let that in: Windows asks the first time, while on
+Linux it may need a rule such as `sudo ufw allow 34569/udp`. The search does not cross
+routers or VLANs; type the address in that case. `cargo run -p nvr-dvrip --example search`
+shows the raw result.
 
 On Windows use the MSVC toolchain, and run `build-ffmpeg.sh` from an MSYS2 shell that
 inherits the Visual Studio environment; `.github/workflows/ci.yml` shows how.
