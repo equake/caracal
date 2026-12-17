@@ -2,7 +2,7 @@
 
 Light client for DVRs and NVRs, starting with XMEye/Sofia (Xiongmai,
 DVRIP protocol). **Status: early development.** It finds devices on the local
-network, keeps a list of them and shows live video; administration, playback and cloud access are not implemented.
+network, keeps a list of them and shows live video with sound; administration, playback and cloud access are not implemented.
 
 ## Layout
 
@@ -12,6 +12,7 @@ network, keeps a list of them and shows live video; administration, playback and
 | `crates/dvrip` | Xiongmai protocol |
 | `crates/driver-xmeye` | `device` on top of `dvrip` |
 | `crates/media` | FFmpeg decoding, GPU with software fallback |
+| `crates/audio` | Plays the sound of a camera |
 | `crates/core` | Saved devices, sessions and reconnection, shared by every front end |
 | `crates/secrets` | Passwords in the operating system's vault |
 | `crates/ui` | Slint interface |
@@ -25,7 +26,7 @@ may depend on Slint.
 ## Build
 
 Needs Rust 1.95+, `nasm`, `clang`/`libclang`, `pkg-config` and, on Linux,
-`libva-dev` and `libdrm-dev`.
+`libva-dev`, `libdrm-dev` and `libasound2-dev`.
 
 ```sh
 scripts/build-ffmpeg.sh      # once: trimmed, static, LGPL-only FFmpeg
@@ -42,7 +43,13 @@ To skip the device list, set `CARACAL_HOST`, `CARACAL_USER` and `CARACAL_PASSWOR
 argument (`caracal 1`) then starts with that channel enlarged. Click a camera to
 enlarge it; then the wheel or a pinch zooms, dragging moves the picture and a double
 click toggles the zoom. The arrow keys change page or camera, F11 is full screen and Esc
-goes back. The list button chooses, orders and pages the cameras of each device. `RUST_LOG=nvr_ui=info` prints decoding statistics.
+goes back. The list button chooses, orders and pages the cameras of each device.
+
+The enlarged camera can also be heard (speaker button or M) and photographed in full
+resolution (camera button or S). Pictures go to `Caracal` in the pictures folder or, on
+Android 10 and newer, to the gallery.
+
+`RUST_LOG=nvr_ui=info` prints decoding statistics.
 
 Adding a device also searches the local network for it. Recorders answer by broadcast to
 UDP port 34569, so a firewall must let that in: Windows asks the first time, while on

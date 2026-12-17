@@ -2,3 +2,23 @@ export component Message inherits Text {
     color: #ff7b72;
     wrap: word-wrap;
 }
+
+// Near the bottom of its parent, over everything else.
+export component Notice inherits Rectangle {
+    in property <string> text;
+    Rectangle {
+        y: root.height - self.height - 24px;
+        width: min(root.width - 32px, label.preferred-width + 28px);
+        height: label.preferred-height + 20px;
+        border-radius: 8px;
+        background: #24282cf0;
+        label := Text {
+            width: parent.width - 28px;
+            text: root.text;
+            color: white;
+            wrap: word-wrap;
+            horizontal-alignment: center;
+            vertical-alignment: center;
+        }
+    }
+}

@@ -7,7 +7,9 @@ license.workspace = true
 publish.workspace = true
 
 [dependencies]
+chrono = { version = "0.4", default-features = false, features = ["clock"] }
 log.workspace = true
+nvr-audio.workspace = true
 nvr-core.workspace = true
 nvr-device.workspace = true
 nvr-media.workspace = true

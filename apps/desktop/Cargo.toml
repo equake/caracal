@@ -15,3 +15,6 @@ nvr-driver-xmeye.workspace = true
 nvr-secrets.workspace = true
 nvr-ui.workspace = true
 tokio.workspace = true
+
+[dev-dependencies]
+tempfile = "3"

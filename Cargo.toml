@@ -14,6 +14,7 @@ publish = false
 nvr-device = { path = "crates/device" }
 nvr-dvrip = { path = "crates/dvrip" }
 nvr-driver-xmeye = { path = "crates/driver-xmeye" }
+nvr-audio = { path = "crates/audio" }
 nvr-media = { path = "crates/media" }
 nvr-core = { path = "crates/core" }
 nvr-secrets = { path = "crates/secrets" }

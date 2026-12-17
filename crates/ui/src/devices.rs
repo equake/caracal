@@ -609,10 +609,11 @@ mod tests {
             registry: file.into(),
             secrets: vault.clone(),
             search_permit: None,
+            save_picture: Arc::new(|_, _| Err("no pictures here".into())),
             full_screen: None,
         };
         let player = Rc::new(RefCell::new(player));
-        crate::connect_viewer(&window, &player);
+        crate::connect_viewer(&window, &player, platform.save_picture.clone());
         Devices::new(platform, &window, player);
         window
     }
@@ -698,6 +699,19 @@ mod tests {
         w.set_arranging(true);
         press(Key::F11);
         assert!(w.get_immersive() && !w.get_arranging());
+        // The arrow goes back to all the cameras, still in full screen.
+        let arrow = || {
+            i_slint_backend_testing::ElementHandle::find_by_accessible_label(
+                w,
+                "Back to all cameras",
+            )
+            .next()
+        };
+        assert!(arrow().is_none());
+        w.invoke_select(0);
+        until("arrow", || arrow().is_some()).await;
+        arrow().unwrap().invoke_accessible_default_action();
+        assert!(w.get_enlarged() < 0 && w.get_immersive());
         press(Key::F11);
         assert!(!w.get_immersive());
     }

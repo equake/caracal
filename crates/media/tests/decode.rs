@@ -25,6 +25,26 @@ fn every_codec_decodes_without_delay() {
     }
 }
 
+/// Encoding a picture and reading it back keeps its size and colours.
+#[test]
+fn still_pictures() {
+    for (codec, data) in CLIPS {
+        let mut dec = Decoder::new(codec, None).unwrap();
+        let frame = dec.decode(&Clip::parse(data, 10).unwrap().frames[0].1).unwrap().unwrap();
+        let file = frame.to_jpeg(90).unwrap();
+        let read = Decoder::new(VideoCodec::Mjpeg, None).unwrap().decode(&file).unwrap().unwrap();
+        assert_eq!((read.width(), read.height()), (320, 180));
+        assert!(read.full_range());
+        // Pure red in full range BT.601, whatever the stream used.
+        let middle =
+            |p: &nvr_media::Plane| p.data[(p.stride * p.height / 2 + p.width / 2) as usize] as i32;
+        let yuv: Vec<_> = read.planes().iter().map(middle).collect();
+        for (got, want) in yuv.iter().zip([76, 85, 255]) {
+            assert!((got - want).abs() <= 4, "{codec:?}: {yuv:?}");
+        }
+    }
+}
+
 #[test]
 fn damaged_input_is_survivable() {
     for (codec, data) in CLIPS {

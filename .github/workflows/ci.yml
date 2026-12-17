@@ -27,7 +27,7 @@ jobs:
         run: |
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends nasm clang libclang-dev libva-dev \
-            libdrm-dev pkg-config xvfb mesa-vulkan-drivers libxkbcommon-x11-0 libxcursor1 libxi6
+            libdrm-dev libasound2-dev pkg-config xvfb mesa-vulkan-drivers libxkbcommon-x11-0 libxcursor1 libxi6
       - if: runner.os == 'macOS'
         run: brew install nasm pkg-config
 

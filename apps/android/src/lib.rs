@@ -3,6 +3,7 @@
 
 mod full_screen;
 mod multicast;
+mod pictures;
 
 use std::sync::Arc;
 
@@ -42,6 +43,10 @@ fn run(app: AndroidApp) -> Result<(), Box<dyn std::error::Error>> {
             let app = app.clone();
             move || Box::new(MulticastLock::acquire(&app))
         })),
+        save_picture: Arc::new({
+            let app = app.clone();
+            move |name, jpeg| pictures::save(&app, name, jpeg)
+        }),
         full_screen: Some(Box::new(move |on| full_screen::set(&app, on))),
     };
     nvr_ui::run(platform, None)?;

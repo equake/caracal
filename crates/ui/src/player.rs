@@ -4,15 +4,18 @@ use std::rc::Rc;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
+use nvr_audio::Speaker;
 use nvr_core::{Layout, LiveView, State, page};
 use nvr_device::{Device, StreamKind, VideoCodec};
-use nvr_media::{FEW_HW_DECODERS, HwDevice};
+use nvr_media::{FEW_HW_DECODERS, Frame, HwDevice};
 use slint::wgpu_30::wgpu;
-use slint::{Model, ModelRc, VecModel};
+use slint::{ComponentHandle, Model, ModelRc, VecModel};
 use tokio::runtime::Handle;
 
 use crate::video::{Converter, Surface};
-use crate::{ChannelEntry, Main, Tile};
+use crate::{ChannelEntry, Main, SavePicture, Tile};
+
+const JPEG_QUALITY: u8 = 92;
 
 pub struct Player {
     rt: Handle,
@@ -37,6 +40,10 @@ pub struct Player {
     main: Option<Watched>,
     /// Nothing but pictures: the others are hidden while one is enlarged.
     immersive: bool,
+    /// Whether the user wants to hear the enlarged channel.
+    sound: bool,
+    /// Open only while there is something to hear.
+    speaker: Option<Speaker>,
 }
 
 impl Player {
@@ -62,6 +69,8 @@ impl Player {
             enlarged: None,
             main: None,
             immersive: false,
+            sound: false,
+            speaker: None,
         }
     }
 
@@ -124,6 +133,76 @@ impl Player {
     pub fn set_immersive(&mut self, window: &Main, immersive: bool) {
         self.immersive = immersive;
         self.sync(window);
+    }
+
+    pub fn set_sound(&mut self, window: &Main, on: bool) {
+        self.sound = on;
+        self.sync_sound(window);
+    }
+
+    /// Opens or closes the speaker and connects it to the enlarged channel.
+    fn sync_sound(&mut self, window: &Main) {
+        let audible = self.main.as_mut().filter(|m| m.view.has_audio());
+        window.set_has_sound(audible.is_some());
+        window.set_sound(self.sound);
+        if self.speaker.as_ref().is_some_and(Speaker::broken) {
+            let stable = self.speaker.take().is_some_and(|s| s.was_stable());
+            if !stable {
+                self.sound = false;
+                window.set_sound(false);
+                window.invoke_show_notice("The sound device stopped working.".into());
+            }
+        }
+        let Some(main) = audible else {
+            self.speaker = None;
+            return;
+        };
+        if !self.sound {
+            main.view.set_audio(None);
+            main.heard = false;
+            self.speaker = None;
+            return;
+        }
+        if self.speaker.is_none() {
+            main.heard = false;
+            let dirty = self.dirty.clone();
+            match Speaker::open(move || dirty.store(true, Ordering::Release)) {
+                Ok(speaker) => self.speaker = Some(speaker),
+                Err(e) => {
+                    self.sound = false;
+                    window.set_sound(false);
+                    window.invoke_show_notice(format!("Cannot play sound: {e}").into());
+                }
+            }
+        }
+        if let Some(speaker) = self.speaker.as_ref().filter(|_| !main.heard) {
+            main.view.set_audio(Some(Box::new(speaker.feed())));
+            main.heard = true;
+        }
+    }
+
+    /// Saves the next frame of the enlarged channel, in full resolution.
+    pub fn take_picture(&mut self, window: &Main, save: SavePicture) {
+        let Some(main) = &mut self.main else { return };
+        if !matches!(main.view.state(), State::Playing { .. }) {
+            return window.invoke_show_notice("There is no picture to save yet.".into());
+        }
+        let camera = window.get_focused().name;
+        let name = picture_name(&window.get_device_name(), &camera, chrono::Local::now());
+        let (rt, window) = (self.rt.clone(), window.as_weak());
+        main.grab = Some(Box::new(move |frame| {
+            rt.spawn_blocking(move || {
+                let saved = frame
+                    .to_jpeg(JPEG_QUALITY)
+                    .map_err(|e| e.to_string())
+                    .and_then(|file| save(&name, &file));
+                let notice = match saved {
+                    Ok(place) => format!("Picture saved: {place}"),
+                    Err(e) => format!("Cannot save the picture: {e}"),
+                };
+                let _ = window.upgrade_in_event_loop(move |w| w.invoke_show_notice(notice.into()));
+            });
+        }));
     }
 
     /// Enlarges a tile, or goes back to all of them.
@@ -221,6 +300,7 @@ impl Player {
                 self.grid[i] = self.watch(self.first + i, StreamKind::Sub);
             }
         }
+        self.sync_sound(window);
     }
 
     fn watch(&self, slot: usize, stream: StreamKind) -> Option<Watched> {
@@ -229,13 +309,20 @@ impl Player {
         let dirty = self.dirty.clone();
         let changed = move || dirty.store(true, Ordering::Release);
         let view = LiveView::start(&self.rt, device, channel, stream, self.hw.clone(), changed);
-        Some(Watched { view, surface: Surface::default(), status: String::new() })
+        Some(Watched {
+            view,
+            surface: Surface::default(),
+            status: String::new(),
+            grab: None,
+            heard: false,
+        })
     }
 
     /// Stops every stream and frees what belongs to the window's GPU context.
     pub fn suspend(&mut self, window: &Main) {
         self.gpu = None;
         self.main = None;
+        self.sync_sound(window);
         self.grid.iter_mut().for_each(|w| *w = None);
         // Painting an image of a lost context would panic.
         for i in 0..self.tiles.row_count() {
@@ -281,6 +368,10 @@ impl Player {
         let Some(main) = &self.main else { return };
         if main.settled() != settled || main.surface.is_empty() == delivered {
             self.sync(window);
+        } else if main.view.has_audio() != window.get_has_sound()
+            || self.speaker.as_ref().is_some_and(Speaker::broken)
+        {
+            self.sync_sound(window);
         }
     }
 
@@ -294,6 +385,22 @@ struct Watched {
     view: LiveView,
     surface: Surface,
     status: String,
+    /// What to do with the next frame, besides showing it.
+    grab: Option<Box<dyn FnOnce(Frame)>>,
+    /// Whether its sound goes to the speaker.
+    heard: bool,
+}
+
+/// A file name, without extension. Devices choose the names of their cameras, so they
+/// must not be able to choose a folder.
+fn picture_name(device: &str, camera: &str, at: chrono::DateTime<chrono::Local>) -> String {
+    let clean = |name: &str| -> String {
+        let safe = |c: char| if c.is_alphanumeric() || " -_".contains(c) { c } else { '_' };
+        name.trim().chars().take(40).map(safe).collect()
+    };
+    format!("{} {} {}", clean(device), clean(camera), at.format("%Y-%m-%d %H-%M-%S"))
+        .trim_start()
+        .to_owned()
 }
 
 impl Watched {
@@ -310,11 +417,14 @@ impl Watched {
         tile: &mut Tile,
     ) -> bool {
         let mut changed = false;
-        if let Some(image) =
-            self.view.take_frame().and_then(|f| self.surface.draw(gpu, encoder, &f))
-        {
-            tile.video = image;
-            changed = true;
+        if let Some(frame) = self.view.take_frame() {
+            if let Some(image) = self.surface.draw(gpu, encoder, &frame) {
+                tile.video = image;
+                changed = true;
+            }
+            if let Some(grab) = self.grab.take() {
+                grab(frame);
+            }
         }
         let status = match self.view.state() {
             // There is something better to look at.
@@ -344,5 +454,19 @@ impl Watched {
             }
             other => format!("{other:?}"),
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::picture_name;
+
+    #[test]
+    fn picture_names_are_safe() {
+        use chrono::TimeZone;
+        let at = chrono::Local.with_ymd_and_hms(2026, 12, 17, 9, 5, 3).unwrap();
+        assert_eq!(picture_name("Casa", "Portão 1", at), "Casa Portão 1 2026-12-17 09-05-03");
+        let name = picture_name("../..\\a", &"x/".repeat(500), at);
+        assert!(name.len() < 120 && !name.contains(['/', '\\', '.']), "{name}");
     }
 }

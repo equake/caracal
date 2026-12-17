@@ -32,6 +32,10 @@ const REPAINT_GRID: Duration = Duration::from_millis(50);
 /// Main streams go up to 30 fps.
 const REPAINT_FOCUSED: Duration = Duration::from_millis(33);
 
+/// Keeps a JPEG file where the user finds it, given a name without extension. Returns
+/// where that is. Runs on a worker thread.
+pub type SavePicture = Arc<dyn Fn(&str, &[u8]) -> Result<String, String> + Send + Sync>;
+
 /// What the interface needs from the platform.
 pub struct Platform {
     pub runtime: Handle,
@@ -42,6 +46,7 @@ pub struct Platform {
     pub secrets: Arc<dyn Secrets>,
     /// Whatever the system requires to receive broadcasts, held during a search.
     pub search_permit: Option<Box<dyn Fn() -> Box<dyn Any>>>,
+    pub save_picture: SavePicture,
     /// Called on entering and leaving full screen, if that takes more than the window.
     pub full_screen: Option<Box<dyn Fn(bool)>>,
 }
@@ -54,7 +59,23 @@ pub struct Start {
 }
 
 /// Handles what the user does with the pictures.
-fn connect_viewer(window: &Main, player: &Rc<RefCell<Player>>) {
+fn connect_viewer(window: &Main, player: &Rc<RefCell<Player>>, save_picture: SavePicture) {
+    window.on_set_sound({
+        let (player, window) = (player.clone(), window.as_weak());
+        move |on| {
+            if let Some(window) = window.upgrade() {
+                player.borrow_mut().set_sound(&window, on);
+            }
+        }
+    });
+    window.on_take_picture({
+        let (player, window) = (player.clone(), window.as_weak());
+        move || {
+            if let Some(window) = window.upgrade() {
+                player.borrow_mut().take_picture(&window, save_picture.clone());
+            }
+        }
+    });
     window.on_select({
         let (player, window) = (player.clone(), window.as_weak());
         move |index| {
@@ -100,7 +121,7 @@ pub fn run(mut platform: Platform, start: Option<Start>) -> Result<(), slint::Pl
     let player = Player::new(platform.runtime.clone(), dirty.clone(), &window);
     let player = Rc::new(RefCell::new(player));
 
-    connect_viewer(&window, &player);
+    connect_viewer(&window, &player, platform.save_picture.clone());
     if let Some(full_screen) = platform.full_screen.take() {
         window.on_immersive_changed(full_screen);
     }
