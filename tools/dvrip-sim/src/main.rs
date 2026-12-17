@@ -2,6 +2,7 @@
 
 use std::net::SocketAddr;
 use std::sync::Arc;
+use std::time::Duration;
 
 use anyhow::{Context, Result};
 use nvr_dvrip_sim::{Clip, Sim, answer_searches};
@@ -31,6 +32,15 @@ async fn main() -> Result<()> {
         sub: Arc::new(load(sub)?),
         motor: channels == 1,
         ptz: Some(ptz),
+        events: vec![
+            (0, "VideoMotion", true),
+            (4, "appEventHumanDetectAlarm", true),
+            (0, "VideoMotion", false),
+            (2, "VideoLoss", true),
+            (4, "appEventHumanDetectAlarm", false),
+            (2, "VideoLoss", false),
+        ],
+        event_interval: Duration::from_secs(6),
     };
     let listener = tokio::net::TcpListener::bind(("127.0.0.1", PORT)).await?;
     println!("listening on {}", listener.local_addr()?);

@@ -1,6 +1,6 @@
 import { Button, LineEdit, Palette, ScrollView, VerticalBox } from "std-widgets.slint";
 import { Message, Notice } from "common.slint";
-import { ChannelEntry, Direction, Setup, Tile, Viewer } from "viewer.slint";
+import { AlarmEntry, ChannelEntry, Direction, Setup, Tile, Viewer } from "viewer.slint";
 
 export enum Page { devices, form, viewer }
 
@@ -361,6 +361,21 @@ export component Main inherits Window {
     // The user left full screen by other means.
     changed full-screen => { if (!self.full-screen) { root.set-immersive(false); } }
 
+    // Events, if the device tells about them.
+    in property <bool> has-alarms;
+    in property <[AlarmEntry]> alarms;
+    // Why none are coming, if so.
+    in property <string> alarm-problem;
+    in property <bool> unseen-alarms;
+    in-out property <bool> showing-alarms;
+    callback open-alarm(/* channel */ int);
+    // Also when the list is opened.
+    callback alarms-changed;
+    changed showing-alarms => {
+        root.alarms-changed();
+        if (root.showing-alarms) { root.stop-all-moves(); }
+    }
+
     // Choosing and ordering cameras.
     in-out property <bool> arranging;
     in property <[ChannelEntry]> channels;
@@ -393,6 +408,7 @@ export component Main inherits Window {
             }
             if (root.page == Page.viewer && event.text == Key.F11) {
                 root.arranging = false;
+                root.showing-alarms = false;
                 root.set-immersive(!root.immersive);
                 return accept;
             }
@@ -438,6 +454,12 @@ export component Main inherits Window {
                 immersive: root.immersive;
                 channels: root.channels;
                 arranging <=> root.arranging;
+                has-alarms: root.has-alarms;
+                alarms: root.alarms;
+                alarm-problem: root.alarm-problem;
+                unseen-alarms: root.unseen-alarms;
+                showing-alarms <=> root.showing-alarms;
+                open-alarm(channel) => { root.open-alarm(channel); }
                 message: root.message;
                 sound: root.sound;
                 has-sound: root.has-sound;

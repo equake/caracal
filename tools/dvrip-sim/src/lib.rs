@@ -9,7 +9,7 @@ use std::time::Duration;
 
 use anyhow::{Result, ensure};
 use serde_json::{Value, json};
-use tokio::io::{AsyncReadExt, AsyncWriteExt};
+use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
 use tokio::net::{TcpListener, TcpStream, UdpSocket};
 use tokio::sync::mpsc::UnboundedSender;
 
@@ -74,7 +74,13 @@ pub struct Sim {
     pub motor: bool,
     /// Gets the PTZ commands. As with real recorders, all are accepted.
     pub ptz: Option<UnboundedSender<PtzCommand>>,
+    /// Sent one at a time, in a loop. Without any, it refuses to send events.
+    pub events: Vec<SimEvent>,
+    pub event_interval: Duration,
 }
+
+/// Channel, name and whether it starts.
+pub type SimEvent = (u16, &'static str, bool);
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PtzCommand {
@@ -141,6 +147,7 @@ impl Sim {
                     }
                     write(&mut tcp, 1401, &text(&json!({"Ret": 100}))).await?;
                 }
+                1500 if !self.events.is_empty() => return self.tell(tcp).await,
                 1413 => {
                     write(&mut tcp, 1414, &text(&json!({"Ret": 100, "Name": "OPMonitor"}))).await?
                 }
@@ -151,6 +158,36 @@ impl Sim {
                     return self.play(tcp, clip, offset).await;
                 }
                 other => write(&mut tcp, other + 1, &text(&json!({"Ret": 607}))).await?,
+            }
+        }
+    }
+
+    /// Sends events while answering keepalives.
+    async fn tell(&self, tcp: TcpStream) -> Result<()> {
+        let (mut reader, mut writer) = tcp.into_split();
+        write(&mut writer, 1501, &text(&json!({"Ret": 100, "Name": ""}))).await?;
+        let (sender, mut requests) = tokio::sync::mpsc::unbounded_channel();
+        tokio::spawn(async move {
+            while let Ok((id, _)) = read(&mut reader).await {
+                let _ = sender.send(id);
+            }
+        });
+        let mut tick = tokio::time::interval(self.event_interval);
+        let mut events = self.events.iter().cycle();
+        loop {
+            tokio::select! {
+                request = requests.recv() => {
+                    let Some(id) = request else { return Ok(()) };
+                    write(&mut writer, id + 1, &text(&json!({"Ret": 100}))).await?;
+                }
+                _ = tick.tick() => {
+                    let Some((channel, event, start)) = events.next() else { return Ok(()) };
+                    let status = if *start { "Start" } else { "Stop" };
+                    let info = json!({"Channel": channel, "Event": event, "Status": status,
+                                      "StartTime": "2026-01-01 00:00:00"});
+                    let body = json!({"Name": "AlarmInfo", "AlarmInfo": info});
+                    write(&mut writer, 1504, &text(&body)).await?;
+                }
             }
         }
     }
@@ -229,7 +266,7 @@ fn text(v: &Value) -> Vec<u8> {
     format!("{v}\n\0").into_bytes()
 }
 
-async fn read(tcp: &mut TcpStream) -> Result<(u16, Value)> {
+async fn read(tcp: &mut (impl AsyncRead + Unpin)) -> Result<(u16, Value)> {
     let mut h = [0u8; 20];
     tcp.read_exact(&mut h).await?;
     ensure!(h[0] == 0xFF, "bad magic");
@@ -244,7 +281,7 @@ async fn read(tcp: &mut TcpStream) -> Result<(u16, Value)> {
     ))
 }
 
-async fn write(tcp: &mut TcpStream, id: u16, body: &[u8]) -> Result<()> {
+async fn write(tcp: &mut (impl AsyncWrite + Unpin), id: u16, body: &[u8]) -> Result<()> {
     Ok(tcp.write_all(&packet(id, body)).await?)
 }
 

@@ -2,8 +2,8 @@
 
 Light client for DVRs and NVRs, starting with XMEye/Sofia (Xiongmai,
 DVRIP protocol). **Status: early development.** It finds devices on the local
-network, keeps a list of them, shows live video with sound and moves the cameras that
-have a motor; administration, playback and cloud access are not implemented.
+network, keeps a list of them, shows live video with sound, moves the cameras that have a
+motor and tells about events such as motion; administration, playback and cloud access are not implemented.
 
 ## Layout
 
@@ -59,6 +59,13 @@ and diagonal movement, which many cameras ignore. Cameras of the same model shar
 settings, also across devices, except for those set to be different. If a camera is not
 recognized, `cargo run -p nvr-dvrip --example ask` shows what it tells about itself.
 
+While a device is open, a camera with something going on gets an orange outline that says
+what it is, and the bell lists the latest events; click one to see its camera. The device
+does the detecting, so it has to be set up there. Hidden cameras do not count, and nothing
+is received while the app is closed or, on Android, in the background.
+`cargo run -p nvr-dvrip --example events` prints the events by the names the firmware gives
+them.
+
 `RUST_LOG=nvr_ui=info` prints decoding statistics.
 
 Adding a device also searches the local network for it. Recorders answer by broadcast to
@@ -99,6 +106,13 @@ scripts/smoke.sh                       # opens the app and expects video
 scripts/bench.sh samples/sub.h265      # 9 cameras
 scripts/bench.sh samples/sub.h265 1    # 9 cameras plus one main stream
 ```
+
+## To do later
+
+- System notifications of events on the desktop, with the window minimized. Optional: the
+  user turns them on.
+- Notifications on Android, also optional. They need a service that stays connected in the
+  background, with its permanent notice and battery use.
 
 ## Licence
 

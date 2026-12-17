@@ -203,6 +203,7 @@ impl Devices {
         match window.get_page() {
             Page::Viewer if window.get_configuring() => window.set_configuring(false),
             Page::Viewer if window.get_arranging() => window.set_arranging(false),
+            Page::Viewer if window.get_showing_alarms() => window.set_showing_alarms(false),
             Page::Viewer if window.get_immersive() => {
                 crate::set_immersive(window, &self.player, false);
             }
@@ -599,7 +600,10 @@ mod tests {
     use std::sync::atomic::AtomicBool;
     use std::time::Duration;
 
-    use nvr_device::{Channel, ChannelId, DeviceInfo, Move, Ptz, PtzAction, PtzSession};
+    use nvr_device::{
+        Channel, ChannelId, DeviceInfo, Event, EventKind, EventStream, Events, Move, Ptz,
+        PtzAction, PtzSession,
+    };
     use slint::Model;
 
     use crate::Setup;
@@ -637,6 +641,32 @@ mod tests {
 
         fn ptz(&self) -> Option<&dyn Ptz> {
             Some(self)
+        }
+
+        fn events(&self) -> Option<&dyn Events> {
+            Some(self)
+        }
+    }
+
+    /// Motion in camera 4, and no video in 1.
+    struct FakeEvents(Vec<(u16, EventKind)>);
+
+    #[async_trait::async_trait]
+    impl Events for FakeDevice {
+        async fn open(&self) -> Result<Box<dyn EventStream>, Error> {
+            Ok(Box::new(FakeEvents(vec![(1, EventKind::VideoLost), (4, EventKind::Motion)])))
+        }
+    }
+
+    #[async_trait::async_trait]
+    impl EventStream for FakeEvents {
+        async fn next(&mut self) -> Result<Option<Event>, Error> {
+            match self.0.pop() {
+                Some((i, kind)) => {
+                    Ok(Some(Event { channel: Some(ChannelId(i)), kind, active: true }))
+                }
+                None => std::future::pending().await,
+            }
         }
     }
 
@@ -891,6 +921,28 @@ mod tests {
         assert!(w.get_moving(), "each camera remembers whether its controls are open");
     }
 
+    /// Camera 1 is hidden, and 4 is in the second page. Leaves all the cameras on screen.
+    async fn alarms(w: &Main) {
+        use i_slint_backend_testing::ElementHandle;
+        let find = |label: &str| ElementHandle::find_by_accessible_label(w, label).next();
+        until("events", || w.get_unseen_alarms()).await;
+        until("the bell", || find("New events").is_some()).await;
+        find("New events").unwrap().invoke_accessible_default_action();
+        until("list", || find("Cam 4 Motion").is_some()).await;
+        until("seen", || w.get_showing_alarms() && !w.get_unseen_alarms()).await;
+        assert_eq!(w.get_alarms().row_count(), 1, "the other camera is hidden");
+        assert_eq!(w.get_alarm_problem(), "");
+        find("Cam 4 Motion").unwrap().invoke_accessible_default_action();
+        let focused = w.get_focused();
+        assert_eq!((focused.name.as_str(), focused.alarm.as_str()), ("Cam 4", "Motion"));
+        w.set_showing_alarms(true);
+        assert!(w.invoke_back_key() && !w.get_showing_alarms());
+        w.invoke_select(-1);
+        assert_eq!(w.get_tiles().row_data(0).unwrap().alarm, "Motion");
+        w.invoke_step(false);
+        assert!(w.get_tiles().iter().all(|t| t.alarm.is_empty()));
+    }
+
     async fn scenario(rt: &tokio::runtime::Runtime, dir: &Path) {
         let file = dir.join("devices.json");
         let vault = Arc::new(FakeVault::default());
@@ -979,6 +1031,7 @@ mod tests {
         w.invoke_save_device(true);
         until("viewer", || w.get_page() == Page::Viewer).await;
         assert_eq!(names(&w), ["Cam 0", "Cam 2", "Cam 3", "Cam 5"]);
+        alarms(&w).await;
         w.invoke_configure(3);
         assert!(w.get_setup().moves && w.get_setup().model == "Dome" && w.get_setup().zoom);
         w.invoke_back();
