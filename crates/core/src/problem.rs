@@ -9,6 +9,12 @@ pub enum Problem {
     /// The device closed the connection.
     Ended,
     Connection(String),
+    /// Someone else changed it in the meantime.
+    Outdated,
+    /// The device did not apply a change.
+    Ignored,
+    /// There is no copy of the old settings, so nothing was changed.
+    NotKept(String),
     Other(String),
 }
 
@@ -19,6 +25,9 @@ impl From<&Error> for Problem {
             Error::Timeout(_) => Self::Timeout,
             Error::Unsupported => Self::Unsupported,
             Error::Io(e) => Self::Connection(e.to_string()),
+            Error::Outdated => Self::Outdated,
+            Error::Ignored => Self::Ignored,
+            Error::NotKept(e) => Self::NotKept(e.to_string()),
             Error::Protocol(e) => Self::Other(e.clone()),
         }
     }

@@ -96,6 +96,16 @@ impl<S: AsyncRead + AsyncWrite + Unpin + Send + 'static> Connection<S> {
         Ok(resp)
     }
 
+    /// Changes a setting. Returns whether the device has to be restarted for it to count.
+    pub async fn change(&mut self, id: u16, name: &str, value: Value) -> Result<bool> {
+        match self.request(id, name, Some(value)).await {
+            Ok(_) => Ok(false),
+            // Saved, until the next start.
+            Err(Error::Ret(602 | 603)) => Ok(true),
+            Err(e) => Err(e),
+        }
+    }
+
     pub async fn channel_titles(&mut self) -> Result<Vec<String>> {
         let resp = self.request(msg::CHANNEL_TITLE_GET, "ChannelTitle", None).await?;
         let titles = resp.get("ChannelTitle").and_then(Value::as_array);

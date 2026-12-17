@@ -13,7 +13,9 @@ use std::sync::Arc;
 use async_trait::async_trait;
 use bytes::Bytes;
 
-pub use details::{DateTime, Details, Field, Group, Span, Topic, Value, Word};
+pub use details::{
+    Change, Changed, DateTime, Details, Edit, Field, Group, Item, Keep, Span, Topic, Value, Word,
+};
 
 #[derive(Debug, thiserror::Error)]
 pub enum Error {
@@ -25,6 +27,13 @@ pub enum Error {
     Unsupported,
     #[error("Connection error: {0}")]
     Io(#[from] std::io::Error),
+    #[error("It was changed by someone else in the meantime")]
+    Outdated,
+    #[error("The device accepted the change but did not apply it")]
+    Ignored,
+    /// Nothing was changed.
+    #[error("Could not keep a copy of the old settings: {0}")]
+    NotKept(std::io::Error),
     #[error("{0}")]
     Protocol(String),
 }

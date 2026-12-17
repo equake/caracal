@@ -2,17 +2,21 @@
 //! `docs/protocols`, from vms-next and python-dvr (both MIT) and from real devices.
 
 use async_trait::async_trait;
-use dev::{DateTime, Field, Group, Span, Topic, Value, Word};
+use dev::{Change, Changed, DateTime, Edit, Field, Group, Item, Span, Topic, Value, Word};
 use dvrip::msg;
 use nvr_device as dev;
 use nvr_dvrip as dvrip;
-use serde_json::Value as Json;
+use serde_json::{Value as Json, json};
 use tokio::net::TcpStream;
 
 use crate::{XmeyeDevice, convert, login};
 
 /// Each one that does not answer takes a long time.
 const MAX_FAILURES: u8 = 2;
+/// Nobody documents the limit. Reading it again tells if the device cut it.
+const MAX_NAME: usize = 32;
+/// Between setting the clock and reading it, in seconds.
+const CLOCK_TOLERANCE: i64 = 30;
 
 #[async_trait]
 impl dev::Details for XmeyeDevice {
@@ -40,20 +44,24 @@ impl dev::Details for XmeyeDevice {
             group(
                 Topic::Clock,
                 [(Field::Time, time.as_str().and_then(date_time).map(Value::Time))],
-            ),
+            )
+            .with(Field::Time, Edit::Clock),
         ];
         groups.extend(self::disks(&disks));
-        let full = general["OverWrite"].as_str().and_then(|w| match w {
-            "OverWrite" => Some(Value::Word(Word::Overwrite)),
-            "StopRecord" => Some(Value::Word(Word::StopRecording)),
-            _ => text(&general["OverWrite"]),
-        });
-        groups.push(group(Topic::Recordings, [(Field::WhenFull, full)]));
+        let mut recordings =
+            group(Topic::Recordings, [(Field::WhenFull, when_full(&general["OverWrite"]))]);
+        if recordings.items.iter().any(|i| matches!(i.value, Value::Word(_))) {
+            let words = WHEN_FULL.map(|(_, word)| word).to_vec();
+            recordings = recordings.with(Field::WhenFull, Edit::Words(words));
+        }
+        groups.push(recordings);
         Ok(filled(groups))
     }
 
     async fn channel(&self, channel: dev::ChannelId) -> dev::Result<Vec<Group>> {
         let mut reader = Reader::new(&self.endpoint).await?;
+        let titles = reader.get(msg::CHANNEL_TITLE_GET, "ChannelTitle").await?;
+        let title = titles[channel.0 as usize].as_str().map(|t| Value::Text(t.to_owned()));
         // Unlike the others, it does not exist for a single channel.
         let encode = reader.get(msg::CONFIG_GET, "Simplify.Encode").await?;
         let encode = &encode[channel.0 as usize];
@@ -65,6 +73,7 @@ impl dev::Details for XmeyeDevice {
         }
         let record = reader.of_channel("Record", channel.0).await?;
         Ok(filled(vec![
+            group(Topic::Camera, [(Field::Name, title)]).with(Field::Name, Edit::Text(MAX_NAME)),
             stream(Topic::MainStream, &encode["MainFormat"]),
             stream(Topic::SubStream, &encode["ExtraFormat"]),
             group(
@@ -84,6 +93,108 @@ impl dev::Details for XmeyeDevice {
             recording(&record),
         ]))
     }
+
+    async fn change(&self, change: &Change, keep: &dev::Keep<'_>) -> dev::Result<Changed> {
+        let mut writer = Writer { conn: login(&self.endpoint).await?, keep };
+        let restart = match (change.channel, change.topic, change.field, &change.to) {
+            (Some(channel), Topic::Camera, Field::Name, Value::Text(name)) => {
+                // The device only takes all the names at once.
+                let (get, set) = (msg::CHANNEL_TITLE_GET, msg::CHANNEL_TITLE_SET);
+                let at = format!("/{}", channel.0);
+                let Value::Text(from) = &change.from else { return Err(dev::Error::Unsupported) };
+                let (from, to) = (json!(from), json!(name));
+                writer.replace(get, set, "ChannelTitle", |v| v.pointer_mut(&at), &from, to).await?
+            }
+            (None, Topic::Recordings, Field::WhenFull, Value::Word(to)) => {
+                let name = |word: &Value| {
+                    let found = WHEN_FULL.iter().find(|(_, w)| Value::Word(*w) == *word);
+                    found.map(|(name, _)| json!(name)).ok_or(dev::Error::Unsupported)
+                };
+                let (from, to) = (name(&change.from)?, name(&Value::Word(*to))?);
+                let (get, set) = (msg::CONFIG_GET, msg::CONFIG_SET);
+                writer
+                    .replace(get, set, "General.General", |v| v.get_mut("OverWrite"), &from, to)
+                    .await?
+            }
+            (None, Topic::Clock, Field::Time, Value::Time(to)) => writer.set_clock(to).await?,
+            _ => return Err(dev::Error::Unsupported),
+        };
+        Ok(if restart { Changed::AfterRestart } else { Changed::Now })
+    }
+}
+
+/// Unlike when reading for the user to see, here any doubt is an error.
+struct Writer<'a> {
+    conn: dvrip::Connection<TcpStream>,
+    keep: &'a dev::Keep<'a>,
+}
+
+impl Writer<'_> {
+    /// Replaces one value in what the device has under a name. `spot` finds it.
+    /// Returns whether the device has to be restarted.
+    async fn replace(
+        &mut self,
+        get: u16,
+        set: u16,
+        name: &str,
+        spot: impl Fn(&mut Json) -> Option<&mut Json>,
+        from: &Json,
+        to: Json,
+    ) -> dev::Result<bool> {
+        let mut settings = self.read(get, name).await?;
+        let old = serde_json::to_vec_pretty(&json!({ name: &settings }))
+            .map_err(|e| dev::Error::Protocol(e.to_string()))?;
+        let value = spot(&mut settings).ok_or(dev::Error::Unsupported)?;
+        if value != from {
+            return Err(dev::Error::Outdated);
+        }
+        *value = to.clone();
+        (self.keep)(name, &old).map_err(dev::Error::NotKept)?;
+        let restart = self.conn.change(set, name, settings).await.map_err(convert)?;
+        let mut settings = self.read(get, name).await?;
+        match spot(&mut settings) {
+            Some(value) if *value == to => Ok(restart),
+            // It may only show up then.
+            _ if restart => Ok(true),
+            _ => Err(dev::Error::Ignored),
+        }
+    }
+
+    async fn set_clock(&mut self, to: &DateTime) -> dev::Result<bool> {
+        let DateTime { year, month, day, hour, minute, second } = to;
+        let text = format!("{year}-{month:02}-{day:02} {hour:02}:{minute:02}:{second:02}");
+        let set = self.conn.change(msg::TIME_SET, "OPTimeSetting", text.into());
+        let restart = set.await.map_err(convert)?;
+        let now = self.read(msg::TIME_GET, "OPTimeQuery").await?;
+        let now = now.as_str().and_then(date_time).ok_or(dev::Error::Ignored)?;
+        let off = seconds(&now) - seconds(to);
+        if (-1..=CLOCK_TOLERANCE).contains(&off) { Ok(restart) } else { Err(dev::Error::Ignored) }
+    }
+
+    async fn read(&mut self, id: u16, name: &str) -> dev::Result<Json> {
+        let mut answer = self.conn.request(id, name, None).await.map_err(convert)?;
+        Ok(take(&mut answer, name))
+    }
+}
+
+const WHEN_FULL: [(&str, Word); 2] =
+    [("OverWrite", Word::Overwrite), ("StopRecord", Word::StopRecording)];
+
+fn when_full(v: &Json) -> Option<Value> {
+    let known = WHEN_FULL.iter().find(|(name, _)| v == name);
+    known.map(|(_, word)| Value::Word(*word)).or_else(|| text(v))
+}
+
+/// Only to compare: counts from an arbitrary day.
+fn seconds(t: &DateTime) -> i64 {
+    // The year starts in March, so that the leap day is the last one.
+    let (year, month) = match t.month {
+        1 | 2 => (i64::from(t.year) - 1, i64::from(t.month) + 9),
+        m => (i64::from(t.year), i64::from(m) - 3),
+    };
+    let days = year * 365 + year / 4 - year / 100 + year / 400 + (month * 153 + 2) / 5;
+    let hours = (days + i64::from(t.day)) * 24 + i64::from(t.hour);
+    (hours * 60 + i64::from(t.minute)) * 60 + i64::from(t.second)
 }
 
 struct Reader<'a> {
@@ -138,8 +249,21 @@ fn take(from: &mut Json, index: impl serde_json::value::Index) -> Json {
 }
 
 fn group<const N: usize>(topic: Topic, items: [(Field, Option<Value>); N]) -> Group {
-    let items = items.into_iter().filter_map(|(field, value)| Some((field, value?))).collect();
-    Group { topic, items }
+    let item = |(field, value): (_, Option<_>)| Some(Item::from((field, value?)));
+    Group { topic, items: items.into_iter().filter_map(item).collect() }
+}
+
+trait Editable {
+    fn with(self, field: Field, edit: Edit) -> Self;
+}
+
+impl Editable for Group {
+    fn with(mut self, field: Field, edit: Edit) -> Self {
+        if let Some(item) = self.items.iter_mut().find(|i| i.field == field) {
+            item.edit = Some(edit);
+        }
+        self
+    }
 }
 
 fn filled(mut groups: Vec<Group>) -> Vec<Group> {
@@ -299,6 +423,20 @@ mod tests {
     }
 
     #[test]
+    fn time_differences() {
+        let at = |s: &str| seconds(&date_time(s).unwrap());
+        for (from, to, off) in [
+            ("2026-12-31 23:59:59", "2027-01-01 00:00:00", 1),
+            ("2028-02-28 23:59:50", "2028-02-29 00:00:00", 10),
+            ("2028-02-29 00:00:00", "2028-03-01 00:00:00", 86400),
+            ("2026-02-28 00:00:00", "2026-03-01 00:00:00", 86400),
+            ("2026-01-01 00:00:00", "2027-01-01 00:00:00", 365 * 86400),
+        ] {
+            assert_eq!(at(to) - at(from), off, "{from}");
+        }
+    }
+
+    #[test]
     fn hostile_values() {
         for mut other in [json!(null), json!([]), json!("x"), json!({"b": 1}), json!(3)] {
             assert_eq!(take(&mut other, "a"), Json::Null);
@@ -319,7 +457,7 @@ mod tests {
         assert_eq!(text(&json!("a\u{0}b\n")), Some(Value::Text("ab".into())));
         assert_eq!(text(&json!("  ")), None);
         let huge = json!([{"Partition": [{"TotalSpace": u64::MAX, "RemainSpace": -1}]}]);
-        assert_eq!(disks(&huge)[0].items[1], (Field::Free, Value::Bytes(0)));
+        assert_eq!(disks(&huge)[0].items[1].value, Value::Bytes(0));
         assert!(disks(&json!([{"Partition": [{"TotalSpace": "0x00000000"}]}])).is_empty());
     }
 }

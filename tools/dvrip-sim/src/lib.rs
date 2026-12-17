@@ -3,8 +3,9 @@
 //! Deliberately implements its own framing instead of reusing `nvr-dvrip`, so a
 //! bug in the client's framing cannot cancel itself out.
 
+use std::collections::HashMap;
 use std::net::SocketAddr;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use anyhow::{Result, ensure};
@@ -77,6 +78,17 @@ pub struct Sim {
     /// Sent one at a time, in a loop. Without any, it refuses to send events.
     pub events: Vec<SimEvent>,
     pub event_interval: Duration,
+    pub settings: Settings,
+}
+
+/// What clients changed, and how the device behaves about it.
+#[derive(Debug, Clone, Default)]
+pub struct Settings {
+    pub changed: Arc<Mutex<HashMap<String, Value>>>,
+    /// Says that the change was made, but it was not.
+    pub ignores: bool,
+    /// Asks for a restart.
+    pub needs_restart: bool,
 }
 
 /// Channel, name and whether it starts.
@@ -118,9 +130,28 @@ impl Sim {
                     write(&mut tcp, 1001, &text(&body)).await?;
                 }
                 1048 => {
-                    let names: Vec<_> = (1..=self.channels).map(|i| format!("Cam {i}")).collect();
+                    let names = self.setting(&json!("ChannelTitle"));
                     write(&mut tcp, 1049, &text(&json!({"Ret": 100, "ChannelTitle": names})))
                         .await?;
+                }
+                1040 | 1046 | 1450 => {
+                    let name = req["Name"].as_str().unwrap_or_default();
+                    let known = match id {
+                        1040 => name != "ChannelTitle" && self.setting(&req["Name"]).is_some(),
+                        1046 => name == "ChannelTitle",
+                        _ => name == "OPTimeSetting",
+                    };
+                    let ret = match (known && !req[name].is_null(), self.settings.needs_restart) {
+                        (false, _) => 607,
+                        (true, restart) => {
+                            if !self.settings.ignores {
+                                let mut changed = self.settings.changed.lock().unwrap();
+                                changed.insert(name.to_owned(), req[name].clone());
+                            }
+                            if restart { 603 } else { 100 }
+                        }
+                    };
+                    write(&mut tcp, id + 1, &text(&json!({"Ret": ret, "Name": name}))).await?;
                 }
                 1020 if req["Name"] == "SystemInfo" => {
                     let info = json!({"HardWare": "SIM_CAMERA", "SoftWareVersion": "SIM",
@@ -143,7 +174,9 @@ impl Sim {
                         .await?;
                 }
                 1452 => {
-                    let body = json!({"Ret": 100, "OPTimeQuery": "2026-01-01 08:00:00"});
+                    let time = self.settings.changed.lock().unwrap().get("OPTimeSetting").cloned();
+                    let time = time.unwrap_or_else(|| "2026-01-01 08:00:00".into());
+                    let body = json!({"Ret": 100, "OPTimeQuery": time});
                     write(&mut tcp, 1453, &text(&body)).await?;
                 }
                 1400 => {
@@ -175,6 +208,9 @@ impl Sim {
 
     /// Shaped as in real devices.
     fn setting(&self, name: &Value) -> Option<Value> {
+        if let Some(value) = self.settings.changed.lock().unwrap().get(name.as_str()?) {
+            return Some(value.clone());
+        }
         let all = |one: Value| Value::Array(vec![one; self.channels.into()]);
         let video = |codec: &str, size: &str, rate: u32, quality: u32| {
             json!({"AudioEnable": true, "VideoEnable": true, "Video": {
@@ -185,6 +221,7 @@ impl Sim {
             {"Status": 0, "TotalSpace": "0x000e8e00", "RemainSpace": "0x00003a00"},
             {"Status": 0, "TotalSpace": "0x000e8e00", "RemainSpace": "0x00000000"}]});
         Some(match name.as_str()? {
+            "ChannelTitle" => (1..=self.channels).map(|i| format!("Cam {i}")).collect(),
             "StorageInfo" => json!([disk]),
             "NetWork.NetCommon" => json!({"HostName": "Simulator", "TCPPort": 34567}),
             "General.General" => json!({"MachineName": "SIM", "OverWrite": "OverWrite"}),

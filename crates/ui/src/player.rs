@@ -1,5 +1,7 @@
 //! The live pictures of the connected device.
 
+use std::cell::RefCell;
+use std::collections::HashMap;
 use std::rc::Rc;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -9,7 +11,10 @@ use nvr_core::{
     Alarm, Alarms, Camera, CameraSetup, Diagonals, Layout, LiveView, Models, Mover, Problem, State,
     page,
 };
-use nvr_device::{Channel, ChannelId, Device, Error, EventKind, Move, StreamKind, VideoCodec};
+use nvr_device::{
+    Change, Channel, ChannelId, Device, Error, EventKind, Field, Group, Move, StreamKind, Topic,
+    Value, VideoCodec,
+};
 use nvr_media::{FEW_HW_DECODERS, Frame, HwDevice};
 use slint::wgpu_30::wgpu;
 use slint::{ComponentHandle, JoinHandle, Model, ModelRc, VecModel};
@@ -17,7 +22,8 @@ use tokio::runtime::Handle;
 
 use crate::video::{Converter, Surface};
 use crate::{
-    AlarmEntry, ChannelEntry, Direction, Main, SavePicture, Setup, Texts, Tile, details, language,
+    AlarmEntry, Changes, ChannelEntry, Direction, Main, SavePicture, Setup, Texts, Tile, details,
+    language,
 };
 
 /// Of movements, as the user sees them.
@@ -36,6 +42,10 @@ pub struct Player {
     configured: usize,
     /// Waits for what the device tells about itself.
     details: Option<JoinHandle<()>>,
+    /// What it told, about a channel or else about itself.
+    told: Rc<RefCell<(Option<ChannelId>, Vec<Group>)>>,
+    /// The new names of channels, as the device only tells them when connecting.
+    renamed: HashMap<ChannelId, String>,
     /// Present only while there is a window to draw on.
     gpu: Option<Converter>,
 
@@ -81,6 +91,8 @@ impl Player {
             models: Models::default(),
             configured: 0,
             details: None,
+            told: Rc::default(),
+            renamed: HashMap::new(),
             gpu: None,
             shown: vec![],
             page: 0,
@@ -117,6 +129,7 @@ impl Player {
         }
         window.set_has_details(device.details().is_some());
         self.device = Some(device);
+        self.renamed.clear();
         self.page = 0;
         self.set_layout(window, layout);
         if let Some(slot) = self.shown.iter().position(|c| Some(*c) == focus) {
@@ -174,17 +187,79 @@ impl Player {
     pub fn configure(&mut self, window: &Main, i: usize) {
         self.configured = i;
         self.show_setup(window);
+        window.global::<Changes>().set_problem("".into());
         window.set_configuring(true);
         self.read_details(window, self.channel(i).map(|c| c.id));
     }
 
     /// Shows what the device tells about itself.
     pub fn open_details(&mut self, window: &Main) {
+        window.global::<Changes>().set_problem("".into());
         window.set_showing_details(true);
         self.read_details(window, None);
     }
 
+    /// What to ask of which device, for a change the user made to what is shown.
+    pub fn asked(
+        &self,
+        place: (i32, i32),
+        typed: &str,
+        chosen: i32,
+    ) -> Option<(Arc<dyn Device>, Change)> {
+        let told = self.told.borrow();
+        let change = details::change(&told.1, told.0, place, typed, chosen)?;
+        Some((self.device.clone()?, change))
+    }
+
+    /// Shows how things are after trying a change.
+    pub fn changed(
+        &mut self,
+        window: &Main,
+        device: &Arc<dyn Device>,
+        change: &Change,
+        done: bool,
+    ) {
+        if !self.device.as_ref().is_some_and(|d| Arc::ptr_eq(d, device)) {
+            return;
+        }
+        if let (true, Some(channel), Topic::Camera, Field::Name, Value::Text(name)) =
+            (done, change.channel, change.topic, change.field, &change.to)
+        {
+            self.renamed.insert(channel, name.clone());
+            self.show_names(window);
+        }
+        let open = match change.channel {
+            None => window.get_showing_details(),
+            Some(id) => {
+                window.get_configuring()
+                    && self.channel(self.configured).is_some_and(|c| c.id == id)
+            }
+        };
+        if open {
+            // The old ones stay on screen until then, so that nothing jumps.
+            let old = window.get_details();
+            self.read_details(window, change.channel);
+            window.set_details(old);
+        }
+    }
+
+    fn show_names(&mut self, window: &Main) {
+        self.list_channels(window);
+        for (i, channel) in self.shown[self.first..].iter().enumerate() {
+            if let Some(tile) = self.tiles.row_data(i) {
+                self.tiles.set_row_data(i, Tile { name: self.name(*channel).into(), ..tile });
+            }
+        }
+        if let Some(slot) = self.enlarged {
+            let name = self.name(self.shown[slot]).into();
+            window.set_focused(Tile { name, ..window.get_focused() });
+        }
+        self.sync_alarms(window);
+        self.show_setup(window);
+    }
+
     fn forget_details(&mut self, window: &Main) {
+        self.told.take();
         if let Some(task) = self.details.take() {
             task.abort();
         }
@@ -205,15 +280,26 @@ impl Player {
                 None => details.device().await,
             }
         });
-        let weak = window.as_weak();
+        let (weak, told) = (window.as_weak(), self.told.clone());
         let show = async move {
             let result = read.await.unwrap_or_else(|e| Err(Error::Protocol(e.to_string())));
             let Some(window) = weak.upgrade() else { return };
             let texts = window.global::<Texts>();
             let now = chrono::Local::now().naive_local();
             match result {
-                Ok(groups) => window.set_details(details::show(&texts, &groups, now)),
-                Err(e) => window.set_details_problem(language::problem(&texts, &e)),
+                Ok(groups) => {
+                    let new = details::show(&texts, &groups, now);
+                    if !details::refresh(&window.get_details(), &new) {
+                        window.set_details(new);
+                    }
+                    let changes = window.global::<Changes>();
+                    changes.set_told(changes.get_told().wrapping_add(1));
+                    *told.borrow_mut() = (channel, groups);
+                }
+                Err(e) => {
+                    window.set_details(ModelRc::default());
+                    window.set_details_problem(language::problem(&texts, &e));
+                }
             }
             window.set_reading_details(false);
         };
@@ -236,7 +322,7 @@ impl Player {
         window.set_models(ModelRc::new(VecModel::from_iter(names)));
         window.set_setup(Setup {
             index: self.configured as i32,
-            name: channel.name.as_str().into(),
+            name: self.name(self.configured).into(),
             model: model.unwrap_or_default().into(),
             model_index: model_index.map_or(0, |i| i as i32 + 1),
             own: camera.own.is_some(),
@@ -562,7 +648,7 @@ impl Player {
 
     fn name(&self, channel: usize) -> &str {
         let channels = self.device.as_ref().map(|d| &d.info().channels[..]).unwrap_or_default();
-        channels.get(channel).map_or("", |c| &c.name)
+        channels.get(channel).map_or("", |c| self.renamed.get(&c.id).unwrap_or(&c.name))
     }
 
     /// Starts and stops streams so that only what is on screen is received.

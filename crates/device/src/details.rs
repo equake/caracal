@@ -2,9 +2,13 @@
 
 use async_trait::async_trait;
 
-use crate::{ChannelId, Result};
+use crate::{ChannelId, Error, Result};
 
-/// Reads what the device knows. Nothing here changes it.
+/// Keeps what a setting was before a change: its name, for people, and all that the device
+/// had under it.
+pub type Keep<'a> = dyn Fn(&str, &[u8]) -> std::io::Result<()> + Send + Sync + 'a;
+
+/// Reads what the device knows, and changes part of it.
 ///
 /// Firmware differs a lot, so drivers leave out what they cannot read or understand
 /// instead of failing or guessing.
@@ -14,17 +18,70 @@ pub trait Details: Send + Sync {
     async fn device(&self) -> Result<Vec<Group>>;
     /// About one channel.
     async fn channel(&self, channel: ChannelId) -> Result<Vec<Group>>;
+
+    /// Changes one value, if it is still what the user saw. Drivers must:
+    /// - give the old settings to `keep` first, and change nothing if that fails;
+    /// - send back everything they do not understand as it was;
+    /// - read it again afterwards, as devices may accept a change and ignore it.
+    ///
+    /// Cancelling it may leave the change done or not.
+    async fn change(&self, _change: &Change, _keep: &Keep<'_>) -> Result<Changed> {
+        Err(Error::Unsupported)
+    }
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct Change {
+    /// `None` for the device itself.
+    pub channel: Option<ChannelId>,
+    pub topic: Topic,
+    pub field: Field,
+    /// As the user saw it.
+    pub from: Value,
+    pub to: Value,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Changed {
+    Now,
+    /// Once the device is restarted.
+    AfterRestart,
 }
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct Group {
     pub topic: Topic,
-    pub items: Vec<(Field, Value)>,
+    pub items: Vec<Item>,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct Item {
+    pub field: Field,
+    pub value: Value,
+    /// How it may be changed, if at all.
+    pub edit: Option<Edit>,
+}
+
+impl From<(Field, Value)> for Item {
+    fn from((field, value): (Field, Value)) -> Self {
+        Self { field, value, edit: None }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Edit {
+    /// Any text with up to so many characters.
+    Text(usize),
+    Words(Vec<Word>),
+    /// To the time of whoever asks.
+    Clock,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Topic {
     Device,
+    /// One channel.
+    Camera,
     Clock,
     /// One disk, numbered from 1.
     Disk(u8),

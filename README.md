@@ -60,8 +60,12 @@ settings, also across devices, except for those set to be different. If a camera
 recognized, `cargo run -p nvr-dvrip --example ask` shows what it tells about itself.
 
 "About the device", at the top of the list of cameras, and the settings of each camera show
-how the device is set up. Nothing there changes it yet. What the device does not tell, or
-tells in a way the app does not know, is left out.
+how the device is set up. What the device does not tell, or tells in a way the app does not
+know, is left out. What has a pencil can be changed in the device: for now the names of the
+cameras, the clock and what to do when the disk is full. Before a change, the app copies the
+old settings to the folder `backups`, next to its list of devices, and without that copy it
+changes nothing (the clock has none). Afterwards it reads them again, since some devices
+accept a change and ignore it.
 `cargo run -p nvr-driver-xmeye --example details [camera]` prints the same.
 
 While a device is open, a camera with something going on gets an orange outline that says
@@ -129,6 +133,9 @@ scripts/bench.sh samples/sub.h265 1    # 9 cameras plus one main stream
 
 ## To do later
 
+- An editor for the settings without a screen of their own, which vary with the firmware.
+  First as the text (JSON) the device keeps, for advanced users. The idea is for these
+  screens to be built dynamically, from what each device says it has.
 - Signed packages, which need an Apple Developer account and a Windows certificate, and a
   signing key for Android.
 - System notifications of events on the desktop, with the window minimized. Optional: the

@@ -40,6 +40,9 @@ pub fn problem(texts: &Texts, problem: impl Into<Problem>) -> SharedString {
         Problem::Unsupported => texts.invoke_error_unsupported(),
         Problem::Ended => texts.invoke_error_ended(),
         Problem::Connection(e) => texts.invoke_error_connection(e.into()),
+        Problem::Outdated => texts.invoke_error_outdated(),
+        Problem::Ignored => texts.invoke_error_ignored(),
+        Problem::NotKept(e) => texts.invoke_error_not_kept(e.into()),
         Problem::Other(e) => e.into(),
     }
 }

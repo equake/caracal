@@ -8,13 +8,13 @@ use std::sync::Arc;
 use nvr_core::{
     Camera, CameraSetup, Diagonals, Layout, Models, Registry, SavedDevice, Secrets, weak_password,
 };
-use nvr_device::{Credentials, Device, Driver, Endpoint, Error, Found};
+use nvr_device::{Changed, Credentials, Device, Driver, Endpoint, Error, Found};
 use slint::{ComponentHandle, JoinHandle, ModelRc, SharedString, VecModel, Weak};
 use tokio::sync::mpsc;
 use tokio::task::JoinSet;
 
 use crate::player::Player;
-use crate::{DeviceEntry, Form, FoundEntry, Main, Page, Platform, Texts, language};
+use crate::{Changes, DeviceEntry, Form, FoundEntry, Main, Page, Platform, Texts, language};
 
 const DEFAULT_USER: &str = "admin";
 
@@ -100,6 +100,10 @@ impl Devices {
             }
         });
         window.on_open_details(on(|this, window| this.player.borrow_mut().open_details(window)));
+        window.global::<Changes>().on_save({
+            let this = this.clone();
+            move |group, item, typed, chosen| this.change_device((group, item), &typed, chosen)
+        });
         window.on_change_setup({
             let this = this.clone();
             move |new| {
@@ -275,6 +279,55 @@ impl Devices {
         self.change(|layout, models| {
             change(layout.cameras.entry(id).or_default(), told.as_deref(), models);
         });
+    }
+
+    /// Changes a setting of the device itself. It goes on even if the user leaves, as
+    /// stopping halfway would be worse.
+    fn change_device(self: &Rc<Self>, place: (i32, i32), typed: &str, chosen: i32) {
+        let Some(window) = self.window.upgrade() else { return };
+        let changes = window.global::<Changes>();
+        let asked = self.player.borrow().asked(place, typed, chosen);
+        let Some((device, change)) = asked.filter(|_| !changes.get_saving()) else { return };
+        changes.set_problem("".into());
+        changes.set_saving(true);
+
+        let folder = self.platform.registry.with_file_name("backups");
+        let whose = self.current.borrow().clone();
+        let whose = whose.unwrap_or_else(|| format!("at {}", window.get_device_name()));
+        let run = self.platform.runtime.spawn({
+            let (device, change) = (device.clone(), change.clone());
+            async move {
+                let keep = |name: &str, data: &[u8]| {
+                    let at = chrono::Local::now().format("%Y-%m-%d %H-%M-%S%.3f").to_string();
+                    let path = nvr_core::keep(&folder, &whose, &at, name, data)?;
+                    log::info!("old settings kept in {}", path.display());
+                    Ok(())
+                };
+                let details = device.details().ok_or(Error::Unsupported)?;
+                details.change(&change, &keep).await
+            }
+        });
+        let this = self.clone();
+        let show = async move {
+            let result = run.await.unwrap_or_else(|e| Err(Error::Protocol(e.to_string())));
+            let Some(window) = this.window.upgrade() else { return };
+            let (changes, texts) = (window.global::<Changes>(), window.global::<Texts>());
+            changes.set_saving(false);
+            this.player.borrow_mut().changed(&window, &device, &change, result.is_ok());
+            let notice = match result {
+                Ok(Changed::Now) => texts.invoke_changed_now(),
+                Ok(Changed::AfterRestart) => texts.invoke_changed_later(),
+                Err(e) => {
+                    let problem = texts.invoke_cannot_change(language::problem(&texts, &e));
+                    changes.set_problem(problem.clone());
+                    problem
+                }
+            };
+            window.invoke_show_notice(notice);
+        };
+        if let Err(e) = slint::spawn_local(show) {
+            log::error!("{e}");
+        }
     }
 
     fn change(&self, change: impl FnOnce(&mut Layout, &mut Models)) {
@@ -646,8 +699,8 @@ mod tests {
     use std::time::Duration;
 
     use nvr_device::{
-        Channel, ChannelId, Details, DeviceInfo, Event, EventKind, EventStream, Events, Field,
-        Group, Move, Ptz, PtzAction, PtzSession, Span, Topic, Value,
+        Change, Channel, ChannelId, Details, DeviceInfo, Edit, Event, EventKind, EventStream,
+        Events, Field, Group, Item, Keep, Move, Ptz, PtzAction, PtzSession, Span, Topic, Value,
     };
     use slint::Model;
 
@@ -661,6 +714,9 @@ mod tests {
 
     /// What the cameras were told to do.
     static MOVES: Mutex<Vec<(u16, PtzAction)>> = Mutex::new(vec![]);
+
+    /// Of camera 4.
+    static NAME: Mutex<String> = Mutex::new(String::new());
 
     struct FakePtz(u16);
 
@@ -700,7 +756,7 @@ mod tests {
     #[async_trait::async_trait]
     impl Details for FakeDevice {
         async fn device(&self) -> Result<Vec<Group>, Error> {
-            let items = vec![(Field::Running, Value::Minutes(1500))];
+            let items = vec![(Field::Running, Value::Minutes(1500)).into()];
             Ok(vec![Group { topic: Topic::Device, items }])
         }
 
@@ -711,11 +767,28 @@ mod tests {
             match channel.0 {
                 0 => std::future::pending().await,
                 5 => Err(Error::Timeout("test")),
+                4 => {
+                    let value = Value::Text(NAME.lock().unwrap().clone());
+                    let edit = Some(Edit::Text(8));
+                    let items = vec![Item { field: Field::Name, value, edit }];
+                    Ok(vec![Group { topic: Topic::Camera, items }])
+                }
                 _ => Ok(vec![Group {
                     topic: Topic::Recordings,
-                    items: vec![(Field::Schedule, Value::Week(Box::new(week)))],
+                    items: vec![(Field::Schedule, Value::Week(Box::new(week))).into()],
                 }]),
             }
+        }
+
+        async fn change(&self, change: &Change, keep: &Keep<'_>) -> Result<Changed, Error> {
+            let Value::Text(name) = &change.to else { panic!() };
+            assert_eq!((change.channel, change.topic), (Some(ChannelId(4)), Topic::Camera));
+            if name == "bad" {
+                return Err(Error::Ignored);
+            }
+            keep("Names", b"old").map_err(Error::NotKept)?;
+            *NAME.lock().unwrap() = name.clone();
+            Ok(Changed::Now)
         }
     }
 
@@ -1013,6 +1086,53 @@ mod tests {
         w.set_arranging(false);
     }
 
+    /// Changes the name of a camera in the device.
+    async fn changes(w: &Main, dir: &Path) {
+        use i_slint_backend_testing::ElementHandle;
+        let find = |label: &str| ElementHandle::find_by_accessible_label(w, label).next();
+        let press = |label: &str| find(label).unwrap().invoke_accessible_default_action();
+        let changes = w.global::<Changes>();
+        let finished = || !changes.get_saving() && !w.get_reading_details();
+        *NAME.lock().unwrap() = "Cam 4".into();
+        w.set_arranging(true);
+        w.invoke_configure(4);
+        until("the pencil", || find("Change Name").is_some()).await;
+        press("Change Name");
+        until("the editor", || find("Change on the device").is_some()).await;
+        let button = || find("Change on the device").unwrap();
+        assert_eq!(button().accessible_enabled(), Some(false), "nothing to change yet");
+        find("Name").unwrap().set_accessible_value("Too long a name");
+        press("Change on the device");
+        assert!(!changes.get_saving());
+        // Neither does the device get it if the screen lets it through.
+        changes.invoke_save(0, 0, "Too long a name".into(), 0);
+        changes.invoke_save(0, 1, "x".into(), 0);
+        changes.invoke_save(-1, 0, "x".into(), 0);
+        assert!(!changes.get_saving());
+
+        changes.invoke_save(0, 0, "bad".into(), 0);
+        assert!(changes.get_saving());
+        until("the refusal", finished).await;
+        assert!(changes.get_problem().contains("now has something else"));
+        assert_eq!(w.get_setup().name, "Cam 4");
+
+        changes.invoke_save(0, 0, " Gate ".into(), 0);
+        until("the new name", finished).await;
+        assert_eq!((changes.get_problem().as_str(), w.get_setup().name.as_str()), ("", "Gate"));
+        assert_eq!(w.get_details().row_data(0).unwrap().rows.row_data(0).unwrap().value, "Gate");
+        assert!(w.get_channels().iter().any(|c| c.name == "Gate"));
+        let copies: Vec<_> = walk(&dir.join("backups"));
+        assert_eq!(copies.len(), 1);
+        assert_eq!(std::fs::read(&copies[0]).unwrap(), b"old");
+        w.set_arranging(false);
+        w.set_notice("".into());
+    }
+
+    fn walk(dir: &Path) -> Vec<std::path::PathBuf> {
+        let entries = std::fs::read_dir(dir).unwrap().map(|e| e.unwrap().path());
+        entries.flat_map(|p| if p.is_dir() { walk(&p) } else { vec![p] }).collect()
+    }
+
     /// Camera 1 is hidden, and 4 is in the second page. Leaves all the cameras on screen.
     async fn alarms(w: &Main) {
         use i_slint_backend_testing::ElementHandle;
@@ -1135,6 +1255,7 @@ mod tests {
         assert_eq!(names(&w), ["Cam 0", "Cam 2", "Cam 3", "Cam 5"]);
         alarms(&w).await;
         details(&w).await;
+        changes(&w, dir).await;
         w.invoke_configure(3);
         assert!(w.get_setup().moves && w.get_setup().model == "Dome" && w.get_setup().zoom);
         w.invoke_back();
