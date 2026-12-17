@@ -107,6 +107,13 @@ scripts/bench.sh samples/sub.h265      # 9 cameras
 scripts/bench.sh samples/sub.h265 1    # 9 cameras plus one main stream
 ```
 
+## To do later
+
+- System notifications of events on the desktop, with the window minimized. Optional: the
+  user turns them on.
+- Notifications on Android, also optional. They need a service that stays connected in the
+  background, with its permanent notice and battery use.
+
 ## Licence
 
 MIT. Binaries include FFmpeg (LGPL 2.1 or later) and Slint (royalty-free licence,
