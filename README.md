@@ -66,6 +66,13 @@ is received while the app is closed or, on Android, in the background.
 `cargo run -p nvr-dvrip --example events` prints the events by the names the firmware gives
 them.
 
+The interface is in English and Portuguese, after the system or as chosen in the settings
+(the sliders above the list of devices). To add a language, copy
+`crates/ui/lang/pt/LC_MESSAGES/nvr-ui.po`, translate it and add its name to
+`crates/ui/ui/settings.slint` and `crates/ui/src/language.rs`; a test finds missing texts.
+
+Without a GPU the app draws on the CPU, which takes far more of it.
+
 `RUST_LOG=nvr_ui=info` prints decoding statistics.
 
 Adding a device also searches the local network for it. Recorders answer by broadcast to
@@ -117,4 +124,4 @@ scripts/bench.sh samples/sub.h265 1    # 9 cameras plus one main stream
 ## Licence
 
 MIT. Binaries include FFmpeg (LGPL 2.1 or later) and Slint (royalty-free licence,
-which requires attribution). Both need to be credited in the app before release.
+which requires attribution). The settings page credits them.

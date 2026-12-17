@@ -1,8 +1,12 @@
 import { Button, LineEdit, Palette, ScrollView, VerticalBox } from "std-widgets.slint";
-import { Message, Notice } from "common.slint";
+import { IconButton, Message, Notice } from "common.slint";
+import { Settings } from "settings.slint";
+import { Texts } from "texts.slint";
 import { AlarmEntry, ChannelEntry, Direction, Setup, Tile, Viewer } from "viewer.slint";
 
-export enum Page { devices, form, viewer }
+export { Texts }
+
+export enum Page { devices, form, viewer, settings }
 
 export struct DeviceEntry {
     id: string,
@@ -65,14 +69,14 @@ component DeviceRow inherits Rectangle {
                 overflow: elide;
             }
             Text {
-                text: root.busy ? "Connecting…" : root.device.address;
+                text: root.busy ? @tr("Connecting…") : root.device.address;
                 color: #9aa4ad;
                 font-size: 12px;
                 overflow: elide;
             }
         }
         Button {
-            text: "Edit";
+            text: @tr("Edit");
             enabled: root.enabled;
             clicked => { root.edit(); }
         }
@@ -88,25 +92,32 @@ component DeviceList inherits VerticalBox {
     callback edit(string);
     callback add;
     callback cancel;
+    callback settings;
 
     HorizontalLayout {
         spacing: 10px;
         Text {
-            text: "Devices";
+            text: @tr("Devices");
             color: white;
             font-size: 20px;
             vertical-alignment: center;
             horizontal-stretch: 1;
         }
+        IconButton {
+            label: @tr("Settings");
+            icon: "M 3 6 L 13 6 M 17 6 L 21 6 M 15 4 A 2 2 0 0 1 15 8 A 2 2 0 0 1 15 4 M 3 12 L 6 12 M 10 12 L 21 12 M 8 10 A 2 2 0 0 1 8 14 A 2 2 0 0 1 8 10 M 3 18 L 13 18 M 17 18 L 21 18 M 15 16 A 2 2 0 0 1 15 20 A 2 2 0 0 1 15 16";
+            enabled: !root.busy;
+            clicked => { root.settings(); }
+        }
         Button {
-            text: root.busy ? "Cancel" : "Add";
+            text: root.busy ? @tr("Cancel") : @tr("Add");
             primary: !root.busy;
             clicked => { if (root.busy) { root.cancel(); } else { root.add(); } }
         }
     }
     if root.message != "": Message { text: root.message; }
     if root.devices.length == 0: Text {
-        text: "No devices yet. Add your recorder to see its cameras.";
+        text: @tr("No devices yet. Add your recorder to see its cameras.");
         color: #9aa4ad;
         wrap: word-wrap;
     }
@@ -154,7 +165,7 @@ component FoundRow inherits Rectangle {
         }
         Text {
             text: (root.found.name != "" ? root.found.address : "")
-                + (root.found.known ? "  Already added" : "");
+                + (root.found.known ? "  " + @tr("Already added") : "");
             color: #9aa4ad;
             font-size: 12px;
             vertical-alignment: center;
@@ -179,7 +190,7 @@ component DeviceForm inherits ScrollView {
     VerticalBox {
         alignment: start;
         Text {
-            text: root.form.id == "" ? "New device" : "Edit device";
+            text: root.form.id == "" ? @tr("New device") : @tr("Edit device");
             color: white;
             font-size: 20px;
         }
@@ -188,16 +199,16 @@ component DeviceForm inherits ScrollView {
             HorizontalLayout {
                 spacing: 10px;
                 Text {
-                    text: root.searching ? "Searching the local network…"
-                        : root.found.length > 0 ? "On the local network"
-                        : "No device answered on the local network. You can still type the address.";
+                    text: root.searching ? @tr("Searching the local network…")
+                        : root.found.length > 0 ? @tr("On the local network")
+                        : @tr("No device answered on the local network. You can still type the address.");
                     color: #9aa4ad;
                     wrap: word-wrap;
                     vertical-alignment: center;
                     horizontal-stretch: 1;
                 }
                 Button {
-                    text: "Search again";
+                    text: @tr("Search again");
                     enabled: !root.searching && !root.busy;
                     clicked => { root.search(); }
                 }
@@ -216,26 +227,26 @@ component DeviceForm inherits ScrollView {
             }
         }
         host-edit := LineEdit {
-            placeholder-text: "Address, or address:port";
+            placeholder-text: @tr("Address, or address:port");
             enabled: !root.busy;
             text <=> root.form.host;
             accepted => { name-edit.focus(); }
         }
         name-edit := LineEdit {
-            placeholder-text: "Name (optional)";
+            placeholder-text: @tr("Name (optional)");
             enabled: !root.busy;
             text <=> root.form.name;
             accepted => { username-edit.focus(); }
         }
         username-edit := LineEdit {
-            placeholder-text: "User";
+            placeholder-text: @tr("User");
             enabled: !root.busy;
             text <=> root.form.username;
             accepted => { password-edit.focus(); }
         }
         password-edit := LineEdit {
             placeholder-text: root.form.has-password && !root.form.password-edited
-                ? "Password (unchanged)" : "Password";
+                ? @tr("Password (unchanged)") : @tr("Password");
             input-type: password;
             enabled: !root.busy;
             text <=> root.form.password;
@@ -244,7 +255,7 @@ component DeviceForm inherits ScrollView {
         }
         if root.message != "": Message { text: root.message; }
         Button {
-            text: root.busy ? "Connecting…" : "Save and connect";
+            text: root.busy ? @tr("Connecting…") : @tr("Save and connect");
             primary: true;
             enabled: !root.busy && root.valid;
             clicked => { root.save(true); }
@@ -252,17 +263,17 @@ component DeviceForm inherits ScrollView {
         HorizontalLayout {
             spacing: 8px;
             Button {
-                text: "Save";
+                text: @tr("Save");
                 enabled: !root.busy && root.valid;
                 clicked => { root.save(false); }
             }
             Button {
-                text: "Cancel";
+                text: @tr("Cancel");
                 clicked => { root.cancel(); }
             }
         }
         if root.form.id != "": Button {
-            text: root.confirming ? "Remove it and its password?" : "Remove";
+            text: root.confirming ? @tr("Remove it and its password?") : @tr("Remove");
             enabled: !root.busy;
             clicked => {
                 if (root.confirming) { root.remove(); } else { root.confirming = true; }
@@ -283,6 +294,12 @@ export component Main inherits Window {
     // The saved device being opened, if any.
     in property <string> busy-id;
     callback add-device;
+    // Of the app.
+    callback open-settings;
+    in property <string> version;
+    // Position in the list of languages, where the first is the system's.
+    in property <int> language;
+    callback set-language(int);
     // Devices on the local network, for the form of a new device.
     in property <[FoundEntry]> found;
     in property <bool> searching;
@@ -503,6 +520,16 @@ export component Main inherits Window {
                 edit(id) => { root.edit-device(id); }
                 add => { root.add-device(); }
                 cancel => { root.back(); }
+                settings => { root.open-settings(); }
+            }
+            if root.page == Page.settings: Settings {
+                width: min(parent.width, 560px);
+                height: parent.height;
+                version: root.version;
+                message: root.message;
+                language: root.language;
+                set-language(i) => { root.set-language(i); }
+                back => { root.back(); }
             }
             if root.page == Page.form: DeviceForm {
                 width: min(parent.width, 400px);

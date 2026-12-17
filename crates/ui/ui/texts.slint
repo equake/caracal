@@ -1,0 +1,36 @@
+// Texts shown from the Rust side, so that all of them are translated in the same way.
+export global Texts {
+    public pure function error-auth() -> string { @tr("Wrong user or password") }
+    public pure function error-timeout() -> string { @tr("The device takes too long to answer") }
+    public pure function error-unsupported() -> string { @tr("Not supported by this device") }
+    public pure function error-ended() -> string { @tr("The device closed the connection") }
+    public pure function error-connection(e: string) -> string { @tr("Connection error: {}", e) }
+    public pure function connecting() -> string { @tr("Connecting…") }
+    public pure function reconnecting(e: string) -> string { @tr("Reconnecting: {}", e) }
+    public pure function cannot-read(e: string) -> string { @tr("Cannot read the saved devices: {}", e) }
+    public pure function cannot-save(e: string) -> string { @tr("Could not save: {}", e) }
+    public pure function cannot-remove(e: string) -> string { @tr("Could not remove: {}", e) }
+    public pure function cannot-search(e: string) -> string { @tr("Could not search the network. {}", e) }
+    public pure function password-needed() -> string { @tr("Enter the password to connect.") }
+    public pure function password-without-vault(e: string) -> string { @tr("Enter the password: the system vault is unavailable ({}).", e) }
+    public pure function vault-unavailable(e: string) -> string { @tr("The system password vault is unavailable: {}", e) }
+    public pure function password-not-kept(e: string) -> string { @tr("The password will be asked again next time: {}", e) }
+    public pure function password-may-remain(e: string) -> string { @tr("The password may still be in the system vault: {}", e) }
+    public pure function address-needed() -> string { @tr("Enter the address of the device.") }
+    public pure function unknown-driver() -> string { @tr("This version of the app does not support this device.") }
+    public pure function cannot-move(e: string) -> string { @tr("Cannot move the camera: {}", e) }
+    public pure function sound-stopped() -> string { @tr("The sound device stopped working.") }
+    public pure function cannot-play(e: string) -> string { @tr("Cannot play sound: {}", e) }
+    public pure function no-picture() -> string { @tr("There is no picture to save yet.") }
+    public pure function picture-saved(place: string) -> string { @tr("Picture saved: {}", place) }
+    public pure function cannot-save-picture(e: string) -> string { @tr("Cannot save the picture: {}", e) }
+    public pure function no-model() -> string { @tr("No model") }
+    public pure function motion() -> string { @tr("Motion") }
+    public pure function person() -> string { @tr("Person") }
+    public pure function intrusion() -> string { @tr("Intrusion") }
+    public pure function video-lost() -> string { @tr("No video") }
+    public pure function covered() -> string { @tr("View blocked") }
+    public pure function sensor() -> string { @tr("Sensor") }
+    public pure function storage() -> string { @tr("Storage problem") }
+    public pure function now() -> string { @tr("now") }
+}

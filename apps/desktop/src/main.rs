@@ -19,6 +19,12 @@ use nvr_secrets::Keychain;
 use nvr_ui::{Platform, Start};
 
 fn main() -> Result<()> {
+    // Without a GPU, such as in a virtual machine, drawing on the CPU is better than
+    // nothing, which is Slint's choice.
+    if std::env::var_os("SLINT_WGPU_CPU").is_none() {
+        // SAFETY: there are no other threads yet.
+        unsafe { std::env::set_var("SLINT_WGPU_CPU", "1") };
+    }
     env_logger::init();
     let start = var("CARACAL_HOST").ok().map(start).transpose()?;
     let rt = tokio::runtime::Builder::new_multi_thread().worker_threads(2).enable_all().build()?;

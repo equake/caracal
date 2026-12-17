@@ -1,0 +1,78 @@
+//! The language of the interface, and what to say in it.
+
+use nvr_core::Problem;
+use slint::SharedString;
+
+use crate::Texts;
+
+/// Those the user can choose, in the order of the list in `settings.slint`.
+const CHOICES: [&str; 2] = ["en", "pt"];
+
+/// Uses a language, or that of the system. Needs a window to exist.
+pub fn select(language: Option<&str>) {
+    let language = language.map_or_else(system, str::to_owned);
+    let base = language.split(['-', '_', '.', '@']).next().unwrap_or_default();
+    // English is what the interface is written in.
+    if slint::select_bundled_translation(base).is_err() {
+        let _ = slint::select_bundled_translation("");
+    }
+}
+
+fn system() -> String {
+    // The tests look for texts in English.
+    if cfg!(test) { String::new() } else { sys_locale::get_locale().unwrap_or_default() }
+}
+
+/// Position in the list of choices, where the first is the system's.
+pub fn position(language: Option<&str>) -> i32 {
+    CHOICES.iter().position(|c| Some(*c) == language).map_or(0, |i| i as i32 + 1)
+}
+
+pub fn at(position: i32) -> Option<String> {
+    let i = usize::try_from(position).ok()?.checked_sub(1)?;
+    CHOICES.get(i).map(|c| (*c).to_owned())
+}
+
+pub fn problem(texts: &Texts, problem: impl Into<Problem>) -> SharedString {
+    match problem.into() {
+        Problem::Auth => texts.invoke_error_auth(),
+        Problem::Timeout => texts.invoke_error_timeout(),
+        Problem::Unsupported => texts.invoke_error_unsupported(),
+        Problem::Ended => texts.invoke_error_ended(),
+        Problem::Connection(e) => texts.invoke_error_connection(e.into()),
+        Problem::Other(e) => e.into(),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::collections::BTreeSet;
+    use std::path::Path;
+
+    /// The quoted text after each of the markers.
+    fn after(text: &str, marker: &str) -> BTreeSet<String> {
+        let quoted = |rest: &str| rest.split('"').next().unwrap_or_default().to_owned();
+        text.split(marker).skip(1).map(quoted).filter(|t| !t.is_empty()).collect()
+    }
+
+    #[test]
+    fn everything_is_translated() {
+        let root = Path::new(env!("CARGO_MANIFEST_DIR"));
+        let mut used = BTreeSet::new();
+        for file in std::fs::read_dir(root.join("ui")).unwrap() {
+            let text = std::fs::read_to_string(file.unwrap().path()).unwrap();
+            used.extend(after(&text, "@tr(\""));
+        }
+        assert!(used.len() > 50);
+        for language in std::fs::read_dir(root.join("lang")).unwrap() {
+            let file = language.unwrap().path().join("LC_MESSAGES/nvr-ui.po");
+            let text = std::fs::read_to_string(file).unwrap().replace("\r\n", "\n");
+            assert_eq!(after(&text, "\nmsgid \""), used);
+            for entry in text.split("\n\n").skip(1) {
+                let (id, translated) = entry.split_once("\nmsgstr ").unwrap();
+                assert!(translated.trim() != "\"\"", "{id}");
+                assert_eq!(id.matches("{}").count(), translated.matches("{}").count(), "{id}");
+            }
+        }
+    }
+}

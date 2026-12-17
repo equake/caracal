@@ -3,6 +3,7 @@ use std::sync::mpsc::{Receiver, SyncSender, TrySendError, sync_channel};
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::{Duration, Instant};
 
+use crate::Problem;
 use nvr_device::{
     AudioPacket, ChannelId, Device, Error, MediaPacket, Result, StreamKind, VideoCodec, VideoPacket,
 };
@@ -27,9 +28,9 @@ pub enum State {
         codec: VideoCodec,
         on_gpu: bool,
     },
-    Retrying(String),
+    Retrying(Problem),
     /// Retrying cannot help, e.g. wrong password (and could lock the account).
-    Failed(String),
+    Failed(Problem),
 }
 
 /// Receives the sound of a channel, on a worker thread.
@@ -127,13 +128,15 @@ async fn network_loop(
     loop {
         let started = Instant::now();
         let reason = match receive(&*device, channel, stream, &tx, &shared).await {
-            Ok(()) => "stream ended by the device".to_owned(),
+            Ok(()) => Problem::Ended,
             Err(e @ (Error::Auth | Error::Unsupported)) => {
-                return shared.set_state(State::Failed(e.to_string()));
+                return shared.set_state(State::Failed(Problem::from(&e)));
             }
-            Err(e) => e.to_string(),
+            Err(e) => {
+                log::warn!("channel {}: {e}", channel.0);
+                Problem::from(&e)
+            }
         };
-        log::warn!("channel {}: {reason}", channel.0);
         shared.set_state(State::Retrying(reason));
         if started.elapsed() > STABLE {
             delay = RETRY_MIN;
@@ -196,7 +199,7 @@ fn decode_loop(rx: &Receiver<VideoPacket>, shared: &Shared, hw: Option<&HwDevice
             current = match Decoder::new(packet.codec, hw) {
                 Ok(d) => Some((packet.codec, d)),
                 Err(e) => {
-                    shared.set_state(State::Failed(e.to_string()));
+                    shared.set_state(State::Failed(Problem::Other(e.to_string())));
                     continue;
                 }
             };

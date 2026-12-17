@@ -3514,6 +3514,7 @@ dependencies = [
  "nvr-media",
  "slint",
  "slint-build",
+ "sys-locale",
  "tempfile",
  "tokio",
  "wgpu",

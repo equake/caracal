@@ -12,7 +12,7 @@ use tokio::sync::mpsc;
 use tokio::task::JoinSet;
 
 use crate::player::Player;
-use crate::{DeviceEntry, Form, FoundEntry, Main, Page, Platform};
+use crate::{DeviceEntry, Form, FoundEntry, Main, Page, Platform, Texts, language};
 
 const DEFAULT_USER: &str = "admin";
 
@@ -34,8 +34,15 @@ pub struct Devices {
 
 impl Devices {
     pub fn new(platform: Platform, window: &Main, player: Rc<RefCell<Player>>) -> Rc<Self> {
-        let registry = Registry::open(&platform.registry)
-            .map_err(|e| format!("Cannot read {}: {e}", platform.registry.display()));
+        let registry = Registry::open(&platform.registry);
+        let chosen = registry.as_ref().ok().and_then(Registry::language);
+        language::select(chosen);
+        window.set_language(language::position(chosen));
+        window.set_version(env!("CARGO_PKG_VERSION").into());
+        let registry = registry.map_err(|e| {
+            let e = format!("{}: {e}", platform.registry.display());
+            window.global::<Texts>().invoke_cannot_read(e.into()).to_string()
+        });
         if let Err(e) = &registry {
             window.set_message(e.into());
         }
@@ -70,6 +77,14 @@ impl Devices {
             this.search(window);
         }));
         window.on_search(on(Self::search));
+        window.on_open_settings(on(|_, window| {
+            window.set_message("".into());
+            window.set_page(Page::Settings);
+        }));
+        window.on_set_language({
+            let this = this.clone();
+            move |i| this.set_language(i)
+        });
         window.on_toggle_channel({
             let this = this.clone();
             move |i| this.arrange(|layout, ids| layout.toggle(ids[i as usize]))
@@ -156,7 +171,7 @@ impl Devices {
             window.set_busy(true);
             match this.connect(driver, endpoint, epoch).await? {
                 Ok(device) => this.show_device(&window, device, None, &name, focus),
-                Err(e) => this.fail(&window, &e.to_string()),
+                Err(e) => this.fail(&window, &language::problem(&window.global::<Texts>(), &e)),
             }
             Some(())
         });
@@ -221,8 +236,26 @@ impl Devices {
                 window.set_message("".into());
                 self.show_list(window);
             }
+            Page::Settings => {
+                window.set_message("".into());
+                self.show_list(window);
+            }
             Page::Devices => {}
         }
+    }
+
+    fn set_language(&self, position: i32) {
+        let Some(window) = self.window.upgrade() else { return };
+        let chosen = language::at(position);
+        language::select(chosen.as_deref());
+        window.set_language(position);
+        let result = match self.registry.borrow_mut().as_mut() {
+            Ok(registry) => registry.save_language(chosen).map_err(|e| {
+                window.global::<Texts>().invoke_cannot_save(e.to_string().into()).to_string()
+            }),
+            Err(e) => Err(e.clone()),
+        };
+        window.set_message(result.err().unwrap_or_default().into());
     }
 
     /// Changes which channels are shown, and saves it.
@@ -256,8 +289,9 @@ impl Devices {
         if let Some(device) = saved.filter(|d| d.layout != layout) {
             result = result.and(registry.save(SavedDevice { layout, ..device }).map(drop));
         }
-        let message = result.err().map(|e| format!("Could not save: {e}"));
-        window.set_message(message.unwrap_or_default().into());
+        let cannot_save =
+            |e: std::io::Error| window.global::<Texts>().invoke_cannot_save(e.to_string().into());
+        window.set_message(result.err().map(cannot_save).unwrap_or_default());
     }
 
     /// Lists the devices on the local network that the user can add.
@@ -291,7 +325,9 @@ impl Devices {
             while let Some(result) = searches.join_next().await {
                 if let Err(e) = result.unwrap_or_else(|e| Err(Error::Protocol(e.to_string()))) {
                     log::warn!("search: {e}");
-                    window.set_search_error(format!("Could not search the network. {e}").into());
+                    let texts = window.global::<Texts>();
+                    let e = language::problem(&texts, &e);
+                    window.set_search_error(texts.invoke_cannot_search(e));
                 }
             }
             window.set_searching(false);
@@ -329,11 +365,12 @@ impl Devices {
         let password = match self.password(&device.id, epoch).await? {
             Ok(Some(password)) => password,
             Ok(None) => {
-                self.show_form(&window, form(&device, false), "Enter the password to connect.");
+                let message = window.global::<Texts>().invoke_password_needed();
+                self.show_form(&window, form(&device, false), &message);
                 return None;
             }
             Err(e) => {
-                let message = format!("Enter the password: the system vault is unavailable ({e}).");
+                let message = window.global::<Texts>().invoke_password_without_vault(e.into());
                 self.show_form(&window, form(&device, false), &message);
                 return None;
             }
@@ -345,9 +382,9 @@ impl Devices {
         let stored = self.password(&device.id, epoch).await?;
         let window = self.window.upgrade()?;
         let (has_password, message) = match stored {
-            Ok(password) => (password.is_some(), String::new()),
+            Ok(password) => (password.is_some(), SharedString::new()),
             // Assume there is one: an untouched field must not overwrite it.
-            Err(e) => (true, format!("The system password vault is unavailable: {e}")),
+            Err(e) => (true, window.global::<Texts>().invoke_vault_unavailable(e.into())),
         };
         self.show_form(&window, form(&device, has_password), &message);
         Some(())
@@ -356,7 +393,7 @@ impl Devices {
     async fn save(self: Rc<Self>, connect: bool, epoch: u64) -> Option<()> {
         let window = self.window.upgrade()?;
         let form = window.get_form();
-        let device = match self.store(&form) {
+        let device = match self.store(&form, &window.global::<Texts>()) {
             Ok(device) => device,
             Err(e) => {
                 window.set_message(e.into());
@@ -369,14 +406,14 @@ impl Devices {
         window.set_message("".into());
 
         // Nothing stored and nothing typed means a device without a password.
-        let mut warning = String::new();
+        let mut warning = SharedString::new();
         let password = if form.password_edited || !form.has_password {
             let password = String::from(form.password);
             self.typed.borrow_mut().insert(device.id.clone(), password.clone());
             window.set_busy(true);
             let (id, secret) = (device.id.clone(), password.clone());
             if let Err(e) = self.vault(epoch, move |v| v.set(&id, &secret)).await? {
-                warning = format!("The password will be asked again next time: {e}");
+                warning = window.global::<Texts>().invoke_password_not_kept(e.into());
             }
             password
         } else {
@@ -384,8 +421,7 @@ impl Devices {
                 Ok(password) => password.unwrap_or_default(),
                 Err(_) if !connect => String::new(),
                 Err(e) => {
-                    let message =
-                        format!("Type the password: the system vault is unavailable ({e}).");
+                    let message = window.global::<Texts>().invoke_password_without_vault(e.into());
                     self.fail(&window, &message);
                     return None;
                 }
@@ -395,12 +431,12 @@ impl Devices {
             return self.connect_saved(&window, device, password, epoch).await;
         }
         window.set_busy(false);
-        window.set_message(warning.into());
+        window.set_message(warning);
         self.show_list(&window);
         Some(())
     }
 
-    fn store(&self, form: &Form) -> Result<SavedDevice, String> {
+    fn store(&self, form: &Form, texts: &Texts) -> Result<SavedDevice, String> {
         let mut registry = self.registry.borrow_mut();
         let registry = registry.as_mut().map_err(|e| e.clone())?;
         let old = registry.devices().iter().find(|d| d.id == form.id.as_str());
@@ -411,7 +447,7 @@ impl Devices {
         };
         let (host, port) = split_port(form.host.trim());
         if host.is_empty() {
-            return Err("Enter the address of the device.".into());
+            return Err(texts.invoke_address_needed().into());
         }
         let name = match form.name.trim() {
             "" => host.clone(),
@@ -421,7 +457,9 @@ impl Devices {
         let layout = old.map(|old| old.layout.clone()).unwrap_or_default();
         let mut device =
             SavedDevice { id: form.id.as_str().into(), name, driver, host, port, username, layout };
-        device.id = registry.save(device.clone()).map_err(|e| format!("Could not save: {e}"))?;
+        device.id = registry
+            .save(device.clone())
+            .map_err(|e| texts.invoke_cannot_save(e.to_string().into()))?;
         Ok(device)
     }
 
@@ -430,15 +468,16 @@ impl Devices {
         if let Ok(registry) = self.registry.borrow_mut().as_mut()
             && let Err(e) = registry.remove(&id)
         {
-            return window.set_message(format!("Could not remove: {e}").into());
+            let e = e.to_string().into();
+            return window.set_message(window.global::<Texts>().invoke_cannot_remove(e));
         }
         self.typed.borrow_mut().remove(&id);
         window.set_message("".into());
         self.show_list(window);
         self.spawn(|this, epoch| async move {
             if let Err(e) = this.vault(epoch, move |v| v.delete(&id)).await? {
-                let message = format!("The password may still be in the system vault: {e}");
-                this.window.upgrade()?.set_message(message.into());
+                let window = this.window.upgrade()?;
+                window.set_message(window.global::<Texts>().invoke_password_may_remain(e.into()));
             }
             Some(())
         });
@@ -453,7 +492,7 @@ impl Devices {
     ) -> Option<()> {
         let driver = self.platform.drivers.iter().find(|d| d.id() == device.driver).cloned();
         let Some(driver) = driver else {
-            self.fail(window, "This version of the app does not support this device.");
+            self.fail(window, &window.global::<Texts>().invoke_unknown_driver());
             return None;
         };
         window.set_busy(true);
@@ -469,7 +508,7 @@ impl Devices {
             Err(e @ Error::Auth) if window.get_page() == Page::Devices => {
                 self.show_form(window, form(&device, true), &e.to_string());
             }
-            Err(e) => self.fail(window, &e.to_string()),
+            Err(e) => self.fail(window, &language::problem(&window.global::<Texts>(), &e)),
         }
         Some(())
     }
@@ -964,6 +1003,16 @@ mod tests {
         assert!(w.get_page() == Page::Devices);
         assert_eq!(w.get_devices().row_count(), 1);
         assert!(!w.invoke_back_key(), "nowhere to go");
+
+        // The language changes at once, and is remembered.
+        w.invoke_open_settings();
+        assert!(w.get_page() == Page::Settings && w.get_language() == 0);
+        w.invoke_set_language(2);
+        assert_eq!(w.global::<Texts>().invoke_motion(), "Movimento");
+        assert_eq!(start(rt, &file, &vault).get_language(), 2);
+        w.invoke_set_language(0);
+        assert_eq!(w.global::<Texts>().invoke_motion(), "Motion");
+        assert!(w.invoke_back_key() && w.get_page() == Page::Devices);
 
         // The form for a new device lists those on the network, saved or not.
         w.invoke_add_device();

@@ -36,18 +36,20 @@ pub struct SavedDevice {
     pub layout: Layout,
 }
 
-#[derive(Serialize, Deserialize)]
+#[derive(Clone, Serialize, Deserialize)]
 struct File {
     version: u32,
     devices: Vec<SavedDevice>,
     #[serde(default, skip_serializing_if = "Models::is_empty")]
     models: Models,
+    /// `None` for the system's.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    language: Option<String>,
 }
 
 pub struct Registry {
     path: PathBuf,
-    devices: Vec<SavedDevice>,
-    models: Models,
+    file: File,
 }
 
 impl Registry {
@@ -55,30 +57,44 @@ impl Registry {
     /// error, and is left alone.
     pub fn open(path: impl Into<PathBuf>) -> io::Result<Self> {
         let path = path.into();
-        let (devices, models) = match std::fs::read(&path) {
+        let file = match std::fs::read(&path) {
             Ok(data) => parse(&data)?,
-            Err(e) if e.kind() == ErrorKind::NotFound => Default::default(),
+            Err(e) if e.kind() == ErrorKind::NotFound => File {
+                version: VERSION,
+                devices: vec![],
+                models: Models::default(),
+                language: None,
+            },
             Err(e) => return Err(e),
         };
-        Ok(Self { path, devices, models })
+        Ok(Self { path, file })
     }
 
     pub fn devices(&self) -> &[SavedDevice] {
-        &self.devices
+        &self.file.devices
     }
 
     /// What each model of camera can do.
     pub fn models(&self) -> &Models {
-        &self.models
+        &self.file.models
     }
 
     pub fn save_models(&mut self, models: Models) -> io::Result<()> {
-        self.write(self.devices.clone(), models)
+        self.write(File { models, ..self.file.clone() })
+    }
+
+    /// The one the user chose, or `None` for the system's.
+    pub fn language(&self) -> Option<&str> {
+        self.file.language.as_deref()
+    }
+
+    pub fn save_language(&mut self, language: Option<String>) -> io::Result<()> {
+        self.write(File { language, ..self.file.clone() })
     }
 
     /// Adds the device, or replaces the one with the same id. Returns the id.
     pub fn save(&mut self, mut device: SavedDevice) -> io::Result<String> {
-        let mut devices = self.devices.clone();
+        let mut devices = self.file.devices.clone();
         if device.id.is_empty() {
             device.id = new_id(&devices);
         }
@@ -87,18 +103,17 @@ impl Registry {
             Some(old) => *old = device,
             None => devices.push(device),
         }
-        self.write(devices, self.models.clone())?;
+        self.write(File { devices, ..self.file.clone() })?;
         Ok(id)
     }
 
     pub fn remove(&mut self, id: &str) -> io::Result<()> {
-        let devices = self.devices.iter().filter(|d| d.id != id).cloned().collect();
-        self.write(devices, self.models.clone())
+        let devices = self.file.devices.iter().filter(|d| d.id != id).cloned().collect();
+        self.write(File { devices, ..self.file.clone() })
     }
 
     /// Replaces the file in one step, so a crash leaves the old or the new one.
-    fn write(&mut self, devices: Vec<SavedDevice>, models: Models) -> io::Result<()> {
-        let file = File { version: VERSION, devices, models };
+    fn write(&mut self, file: File) -> io::Result<()> {
         if let Some(dir) = self.path.parent() {
             std::fs::create_dir_all(dir)?;
         }
@@ -108,8 +123,7 @@ impl Registry {
         out.sync_all()?;
         drop(out);
         std::fs::rename(&temp, &self.path)?;
-        self.devices = file.devices;
-        self.models = file.models;
+        self.file = file;
         Ok(())
     }
 
@@ -118,13 +132,13 @@ impl Registry {
     }
 }
 
-fn parse(data: &[u8]) -> io::Result<(Vec<SavedDevice>, Models)> {
+fn parse(data: &[u8]) -> io::Result<File> {
     let file: File = serde_json::from_slice(data)?;
     if file.version != VERSION {
         let message = format!("saved by another version of the app (format {})", file.version);
         return Err(io::Error::new(ErrorKind::InvalidData, message));
     }
-    Ok((file.devices, file.models))
+    Ok(file)
 }
 
 fn new_id(devices: &[SavedDevice]) -> String {
@@ -153,6 +167,7 @@ mod tests {
 
         let models = Models::from([("Dome".to_owned(), Default::default())]);
         reg.save_models(models.clone()).unwrap();
+        reg.save_language(Some("pt".into())).unwrap();
 
         let mut reg = Registry::open(&path).unwrap();
         assert_eq!(reg.models(), &models);
@@ -160,6 +175,7 @@ mod tests {
         assert_eq!((reg.devices()[0].name.as_str(), reg.devices()[0].port), ("a2", Some(8000)));
         assert_eq!((reg.devices()[0].layout.per_page, reg.devices()[1].layout.per_page), (4, 0));
         reg.remove(&a).unwrap();
+        assert_eq!(reg.language(), Some("pt"));
         let reg = Registry::open(&path).unwrap();
         assert_eq!(reg.models(), &models);
         assert_eq!(reg.devices().iter().map(|d| &d.id).collect::<Vec<_>>(), [&b]);
