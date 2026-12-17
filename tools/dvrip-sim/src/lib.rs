@@ -3,13 +3,14 @@
 //! Deliberately implements its own framing instead of reusing `nvr-dvrip`, so a
 //! bug in the client's framing cannot cancel itself out.
 
+use std::net::SocketAddr;
 use std::sync::Arc;
 use std::time::Duration;
 
 use anyhow::{Result, ensure};
 use serde_json::{Value, json};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
-use tokio::net::{TcpListener, TcpStream};
+use tokio::net::{TcpListener, TcpStream, UdpSocket};
 
 /// An encoded clip, one entry per frame, replayed in a loop.
 #[derive(Debug, Clone)]
@@ -141,6 +142,31 @@ impl Sim {
     }
 }
 
+/// Answers searches of the local network. Real devices answer to everyone on the
+/// search port; `answer_to` replaces that address, and `None` answers the sender.
+pub async fn answer_searches(
+    socket: UdpSocket,
+    answer_to: Option<SocketAddr>,
+    name: &str,
+    port: u16,
+) -> Result<()> {
+    let body = text(&json!({
+        "NetWork.NetCommon": {
+            "ChannelNum": 9, "DeviceType": 1, "HostIP": "0x0100007F", "HostName": name,
+            "HttpPort": 80, "MAC": "00:00:00:00:00:01", "SN": "0000000000000001",
+            "TCPPort": port, "UDPPort": 34568, "Version": "SIM"
+        },
+        "Ret": 100, "SessionID": "0x00000000"
+    }));
+    let mut buf = [0; 2048];
+    loop {
+        let (len, from) = socket.recv_from(&mut buf).await?;
+        if len >= 20 && buf[0] == 0xFF && u16::from_le_bytes([buf[14], buf[15]]) == 1530 {
+            socket.send_to(&packet(1531, &body), answer_to.unwrap_or(from)).await?;
+        }
+    }
+}
+
 fn text(v: &Value) -> Vec<u8> {
     format!("{v}\n\0").into_bytes()
 }
@@ -161,9 +187,13 @@ async fn read(tcp: &mut TcpStream) -> Result<(u16, Value)> {
 }
 
 async fn write(tcp: &mut TcpStream, id: u16, body: &[u8]) -> Result<()> {
+    Ok(tcp.write_all(&packet(id, body)).await?)
+}
+
+fn packet(id: u16, body: &[u8]) -> Vec<u8> {
     let mut wire = vec![0xFF, 1, 0, 0, 0x2A, 0, 0, 0, 0, 0, 0, 0, 0, 0];
     wire.extend(id.to_le_bytes());
     wire.extend((body.len() as u32).to_le_bytes());
     wire.extend(body);
-    Ok(tcp.write_all(&wire).await?)
+    wire
 }

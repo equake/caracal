@@ -5,6 +5,8 @@
     android:versionName="0.1.0">
     <uses-sdk android:minSdkVersion="26" android:targetSdkVersion="36" />
     <uses-permission android:name="android.permission.INTERNET" />
+    <!-- To receive the answers when searching the local network for devices. -->
+    <uses-permission android:name="android.permission.CHANGE_WIFI_MULTICAST_STATE" />
     <!-- With the back callback on, Slint reports the Back key twice: as a key and as a callback. -->
     <application
         android:enableOnBackInvokedCallback="false"

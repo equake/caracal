@@ -8,3 +8,5 @@ pub const CHANNEL_TITLE_GET: u16 = 1048;
 pub const MONITOR_START: u16 = 1410;
 pub const MONITOR_DATA: u16 = 1412;
 pub const MONITOR_CLAIM: u16 = 1413;
+/// Over UDP.
+pub const SEARCH: u16 = 1530;

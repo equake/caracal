@@ -12,6 +12,7 @@ crate-type = ["cdylib"]
 
 [target.'cfg(target_os = "android")'.dependencies]
 android_logger = { version = "0.15", default-features = false }
+jni = "0.22"
 libc = "0.2"
 log.workspace = true
 nvr-driver-xmeye.workspace = true

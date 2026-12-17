@@ -1,9 +1,13 @@
 //! nvr-dvrip-sim <main clip> <sub clip> [channels] [fps]   (empty password)
 
+use std::net::SocketAddr;
 use std::sync::Arc;
 
 use anyhow::{Context, Result};
-use nvr_dvrip_sim::{Clip, Sim};
+use nvr_dvrip_sim::{Clip, Sim, answer_searches};
+
+const PORT: u16 = 34567;
+const SEARCH_PORT: u16 = 34569;
 
 #[tokio::main]
 async fn main() -> Result<()> {
@@ -20,7 +24,31 @@ async fn main() -> Result<()> {
         main: Arc::new(load(main)?),
         sub: Arc::new(load(sub)?),
     };
-    let listener = tokio::net::TcpListener::bind("127.0.0.1:34567").await?;
+    let listener = tokio::net::TcpListener::bind(("127.0.0.1", PORT)).await?;
     println!("listening on {}", listener.local_addr()?);
+    match search_socket() {
+        Ok(socket) => {
+            // Only programs on this machine get the answer, as only they can connect.
+            let everyone_here = ([127, 255, 255, 255], SEARCH_PORT).into();
+            tokio::spawn(async move {
+                let result = answer_searches(socket, Some(everyone_here), "Simulator", PORT).await;
+                eprintln!("no longer answering searches: {result:?}");
+            });
+        }
+        Err(e) => eprintln!("not answering searches: {e}"),
+    }
     sim.serve(listener).await
+}
+
+/// Shares the port with the app searching from this same machine.
+fn search_socket() -> std::io::Result<tokio::net::UdpSocket> {
+    use socket2::{Domain, Protocol, Socket, Type};
+    let socket = Socket::new(Domain::IPV4, Type::DGRAM, Some(Protocol::UDP))?;
+    socket.set_reuse_address(true)?;
+    #[cfg(target_vendor = "apple")]
+    socket.set_reuse_port(true)?;
+    socket.set_broadcast(true)?;
+    socket.set_nonblocking(true)?;
+    socket.bind(&SocketAddr::from(([0, 0, 0, 0], SEARCH_PORT)).into())?;
+    tokio::net::UdpSocket::from_std(socket.into())
 }

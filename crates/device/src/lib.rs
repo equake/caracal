@@ -126,9 +126,25 @@ pub struct Endpoint {
     pub credentials: Credentials,
 }
 
+/// A device that answered a search of the local network. Nothing in it is verified.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Found {
+    /// May be empty.
+    pub name: String,
+    pub host: String,
+    /// `None` for the driver's default port.
+    pub port: Option<u16>,
+}
+
 #[async_trait]
 pub trait Driver: Send + Sync {
     /// Stable identifier, stored with saved devices.
     fn id(&self) -> &'static str;
     async fn connect(&self, endpoint: &Endpoint) -> Result<Arc<dyn Device>>;
+
+    /// Searches the local network for a few seconds, reporting each device once, as
+    /// soon as it answers. Must not log in to anything.
+    async fn discover(&self, _found: &(dyn Fn(Found) + Send + Sync)) -> Result<()> {
+        Ok(())
+    }
 }

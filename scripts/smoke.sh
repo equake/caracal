@@ -9,6 +9,7 @@ target/release/nvr-dvrip-sim "$clip" "$clip" 4 10 &
 sim=$!
 trap 'kill $sim ${app:-} 2>/dev/null || true' EXIT
 sleep 2
+kill -0 $sim 2>/dev/null || { echo "the fake recorder did not start" >&2; exit 1; }
 # CI machines may have no GPU.
 export SLINT_WGPU_CPU=1
 CARACAL_HOST=127.0.0.1 RUST_LOG=info target/release/caracal 1 >"$log" 2>&1 &

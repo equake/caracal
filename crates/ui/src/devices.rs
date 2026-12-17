@@ -6,11 +6,13 @@ use std::rc::Rc;
 use std::sync::Arc;
 
 use nvr_core::{Registry, SavedDevice, Secrets};
-use nvr_device::{Credentials, Device, Driver, Endpoint, Error};
-use slint::{ComponentHandle, ModelRc, SharedString, VecModel, Weak};
+use nvr_device::{Credentials, Device, Driver, Endpoint, Error, Found};
+use slint::{ComponentHandle, JoinHandle, ModelRc, SharedString, VecModel, Weak};
+use tokio::sync::mpsc;
+use tokio::task::JoinSet;
 
 use crate::player::Player;
-use crate::{DeviceEntry, Form, Main, Page, Platform};
+use crate::{DeviceEntry, Form, FoundEntry, Main, Page, Platform};
 
 const DEFAULT_USER: &str = "admin";
 
@@ -24,6 +26,8 @@ pub struct Devices {
     typed: RefCell<HashMap<String, String>>,
     /// Counts user actions: whatever was waiting for an older one is discarded.
     epoch: Cell<u64>,
+    /// The search of the local network, while the form for a new device is open.
+    search: RefCell<Option<JoinHandle<()>>>,
 }
 
 impl Devices {
@@ -40,6 +44,7 @@ impl Devices {
             registry: RefCell::new(registry),
             typed: RefCell::default(),
             epoch: Cell::new(0),
+            search: RefCell::default(),
         });
         this.show_list(window);
 
@@ -59,7 +64,9 @@ impl Devices {
         window.on_add_device(on(|this, window| {
             let form = Form { username: DEFAULT_USER.into(), ..Default::default() };
             this.show_form(window, form, "");
+            this.search(window);
         }));
+        window.on_search(on(Self::search));
         window.on_remove_device(on(Self::remove));
         let on_id = |action: fn(Rc<Self>, SavedDevice)| {
             let this = this.clone();
@@ -149,6 +156,67 @@ impl Devices {
         }
     }
 
+    /// Lists the devices on the local network that the user can add.
+    fn search(self: &Rc<Self>, window: &Main) {
+        self.stop_search();
+        let entries = Rc::new(VecModel::default());
+        window.set_found(entries.clone().into());
+        window.set_search_error("".into());
+        window.set_searching(true);
+
+        let this = self.clone();
+        let search = slint::spawn_local(async move {
+            let _permit = this.platform.search_permit.as_ref().map(|permit| permit());
+            let (sender, mut receiver) = mpsc::unbounded_channel();
+            // Dropped, and so cancelled, along with this future.
+            let mut searches = JoinSet::new();
+            for driver in &this.platform.drivers {
+                let (driver, sender) = (driver.clone(), sender.clone());
+                let run = async move {
+                    // Nobody listens any more if the search was cancelled.
+                    let report = |found| drop(sender.send((driver.id(), found)));
+                    driver.discover(&report).await
+                };
+                searches.spawn_on(run, &this.platform.runtime);
+            }
+            drop(sender);
+            while let Some((driver, found)) = receiver.recv().await {
+                entries.push(this.found_entry(driver, found));
+            }
+            let Some(window) = this.window.upgrade() else { return };
+            while let Some(result) = searches.join_next().await {
+                if let Err(e) = result.unwrap_or_else(|e| Err(Error::Protocol(e.to_string()))) {
+                    log::warn!("search: {e}");
+                    window.set_search_error(format!("Could not search the network. {e}").into());
+                }
+            }
+            window.set_searching(false);
+        });
+        match search {
+            Ok(search) => *self.search.borrow_mut() = Some(search),
+            Err(e) => log::error!("{e}"),
+        }
+    }
+
+    fn stop_search(&self) {
+        if let Some(search) = self.search.take() {
+            search.abort();
+        }
+    }
+
+    fn found_entry(&self, driver: &str, found: Found) -> FoundEntry {
+        let registry = self.registry.borrow();
+        let saved = registry.as_ref().map(Registry::devices).unwrap_or_default();
+        FoundEntry {
+            known: saved
+                .iter()
+                .any(|d| d.driver == driver && d.host == found.host && d.port == found.port),
+            driver: driver.into(),
+            name: found.name.into(),
+            address: join_port(&found.host, found.port).into(),
+        }
+    }
+
     async fn open_saved(self: Rc<Self>, device: SavedDevice, epoch: u64) -> Option<()> {
         let window = self.window.upgrade()?;
         window.set_message("".into());
@@ -234,6 +302,7 @@ impl Devices {
         let old = registry.devices().iter().find(|d| d.id == form.id.as_str());
         let driver = match old {
             Some(old) => old.driver.clone(),
+            None if !form.driver.is_empty() => form.driver.to_string(),
             None => self.platform.drivers.first().ok_or("no driver")?.id().to_owned(),
         };
         let (host, port) = split_port(form.host.trim());
@@ -346,6 +415,7 @@ impl Devices {
     ) {
         self.player.borrow_mut().open(window, device, focus);
         window.set_device_name(name.into());
+        self.stop_search();
         window.set_form(Form::default());
         window.set_busy(false);
         window.set_page(Page::Viewer);
@@ -360,6 +430,7 @@ impl Devices {
 
     /// Leaves the message alone, for the caller to choose.
     fn show_list(&self, window: &Main) {
+        self.stop_search();
         // Also drops a typed password.
         window.set_form(Form::default());
         window.set_busy_id("".into());
@@ -446,6 +517,13 @@ mod tests {
                 _ => Err(Error::Auth),
             }
         }
+
+        async fn discover(&self, found: &(dyn Fn(Found) + Send + Sync)) -> Result<(), Error> {
+            found(Found { name: "Garage".into(), host: "10.0.0.1".into(), port: Some(8000) });
+            found(Found { name: "".into(), host: "10.0.0.3".into(), port: None });
+            tokio::time::sleep(Duration::from_millis(100)).await;
+            Err(Error::Timeout("the end"))
+        }
     }
 
     #[derive(Default)]
@@ -483,6 +561,7 @@ mod tests {
             drivers: vec![Arc::new(FakeDriver)],
             registry: file.into(),
             secrets: vault.clone(),
+            search_permit: None,
         };
         Devices::new(platform, &window, Rc::new(RefCell::new(player)));
         window
@@ -528,6 +607,20 @@ mod tests {
         assert!(w.get_page() == Page::Devices);
         assert_eq!(w.get_devices().row_count(), 1);
         assert!(!w.invoke_back_key(), "nowhere to go");
+
+        // The form for a new device lists those on the network, saved or not.
+        w.invoke_add_device();
+        assert!(w.get_searching());
+        until("found", || w.get_found().row_count() == 2).await;
+        let found: Vec<_> = w.get_found().iter().collect();
+        assert!(found[0].known && found[0].address == "10.0.0.1:8000");
+        assert!(!found[1].known && found[1].driver == "fake");
+        until("end of search", || !w.get_searching()).await;
+        assert_ne!(w.get_search_error(), "");
+        w.invoke_search();
+        assert!(w.get_searching() && w.get_found().row_count() == 0);
+        assert_eq!(w.get_search_error(), "");
+        w.invoke_back();
 
         let saved = std::fs::read_to_string(&file).unwrap();
         assert!(saved.contains("10.0.0.1") && !saved.contains("right"), "{saved}");

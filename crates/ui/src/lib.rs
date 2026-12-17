@@ -4,6 +4,7 @@ mod devices;
 mod player;
 mod video;
 
+use std::any::Any;
 use std::cell::RefCell;
 use std::path::PathBuf;
 use std::rc::Rc;
@@ -39,6 +40,8 @@ pub struct Platform {
     /// File with the saved devices.
     pub registry: PathBuf,
     pub secrets: Arc<dyn Secrets>,
+    /// Whatever the system requires to receive broadcasts, held during a search.
+    pub search_permit: Option<Box<dyn Fn() -> Box<dyn Any>>>,
 }
 
 /// What to open without asking.
