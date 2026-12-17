@@ -1,9 +1,10 @@
 use std::sync::Arc;
 use std::time::Duration;
 
-use nvr_dvrip::{Codec, Connection, Error, Frame, StreamType};
-use nvr_dvrip_sim::{Clip, Sim};
+use nvr_dvrip::{Codec, Connection, Error, Frame, Move, StreamType};
+use nvr_dvrip_sim::{Clip, PtzCommand, Sim};
 use tokio::net::{TcpListener, TcpStream};
+use tokio::sync::mpsc::{UnboundedSender, unbounded_channel};
 
 fn clip(aud: u8, sps: u8, size: usize) -> Clip {
     let start = |nal: u8| [0, 0, 0, 1, nal];
@@ -13,6 +14,10 @@ fn clip(aud: u8, sps: u8, size: usize) -> Clip {
 }
 
 async fn start() -> TcpStream {
+    start_with(false, None).await
+}
+
+async fn start_with(motor: bool, ptz: Option<UnboundedSender<PtzCommand>>) -> TcpStream {
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let addr = listener.local_addr().unwrap();
     let sim = Sim {
@@ -21,6 +26,8 @@ async fn start() -> TcpStream {
         // Larger than one message, so frames are split across several.
         main: Arc::new(clip(0x46, 0x42, 50_000)),
         sub: Arc::new(clip(0x09, 0x67, 300)),
+        motor,
+        ptz,
     };
     tokio::spawn(sim.serve(listener));
     TcpStream::connect(addr).await.unwrap()
@@ -75,4 +82,24 @@ async fn search() {
     let targets = ["[::1]:9".parse().unwrap(), address];
     search_with(socket, &targets, Duration::from_millis(1500), |d| found.push(d)).await.unwrap();
     assert_eq!(found, [Found { ip: address.ip(), port: 8000, name: "Garage".into() }]);
+}
+
+#[tokio::test]
+async fn ptz() {
+    let mut c = Connection::login(start().await, "admin", "").await.unwrap();
+    assert_eq!(c.motor().await.unwrap(), (false, vec![]));
+
+    let (sender, mut commands) = unbounded_channel();
+    let mut c = Connection::login(start_with(true, Some(sender)).await, "admin", "").await.unwrap();
+    assert_eq!(c.motor().await.unwrap(), (true, vec![1, 3]));
+    let mut ptz = c.ptz(4);
+    ptz.start(Move::LeftUp, 20).await.unwrap();
+    ptz.stop(Move::LeftUp).await.unwrap();
+    ptz.go_to(3).await.unwrap();
+    for (command, preset, step) in
+        [("DirectionLeftUp", 65535, 8), ("DirectionLeftUp", -1, 5), ("GotoPreset", 3, 5)]
+    {
+        let expected = PtzCommand { channel: 4, command: command.into(), preset, step };
+        assert_eq!(commands.recv().await, Some(expected));
+    }
 }

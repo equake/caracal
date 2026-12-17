@@ -74,6 +74,23 @@ impl Devices {
             let this = this.clone();
             move |i| this.arrange(|layout, ids| layout.toggle(ids[i as usize]))
         });
+        window.on_toggle_motor({
+            let this = this.clone();
+            move |i| {
+                let mut motors = this.player.borrow().layout().clone();
+                this.player.borrow().toggle_motor(&mut motors, i as usize);
+                this.arrange(|layout, _| *layout = motors);
+            }
+        });
+        window.on_toggle_lens({
+            let this = this.clone();
+            move |i| {
+                this.arrange(|layout, ids| {
+                    let motor = layout.motors.entry(ids[i as usize]).or_default();
+                    motor.zooms = !motor.zooms;
+                });
+            }
+        });
         window.on_move_channel({
             let this = this.clone();
             move |i, later| this.arrange(|layout, ids| layout.shift(ids, ids[i as usize], later))
@@ -532,7 +549,7 @@ mod tests {
     use std::sync::atomic::AtomicBool;
     use std::time::Duration;
 
-    use nvr_device::{Channel, ChannelId, DeviceInfo};
+    use nvr_device::{Channel, ChannelId, DeviceInfo, Move, Ptz, PtzAction, PtzSession};
     use slint::Model;
 
     use super::*;
@@ -541,9 +558,33 @@ mod tests {
     struct FakeDriver;
     struct FakeDevice(DeviceInfo);
 
+    /// What the cameras were told to do.
+    static MOVES: Mutex<Vec<(u16, PtzAction)>> = Mutex::new(vec![]);
+
+    struct FakePtz(u16);
+
+    #[async_trait::async_trait]
+    impl PtzSession for FakePtz {
+        async fn act(&mut self, action: PtzAction) -> Result<(), Error> {
+            MOVES.lock().unwrap().push((self.0, action));
+            Ok(())
+        }
+    }
+
+    #[async_trait::async_trait]
+    impl Ptz for FakeDevice {
+        async fn open(&self, channel: ChannelId) -> Result<Box<dyn PtzSession>, Error> {
+            Ok(Box::new(FakePtz(channel.0)))
+        }
+    }
+
     impl Device for FakeDevice {
         fn info(&self) -> &DeviceInfo {
             &self.0
+        }
+
+        fn ptz(&self) -> Option<&dyn Ptz> {
+            Some(self)
         }
     }
 
@@ -557,7 +598,13 @@ mod tests {
             match endpoint.credentials.password.as_str() {
                 "slow" => std::future::pending().await,
                 "right" => {
-                    let channel = |i| Channel { id: ChannelId(i), name: format!("Cam {i}") };
+                    // Only the last one tells that it moves, and the others nothing.
+                    let channel = |i| Channel {
+                        id: ChannelId(i),
+                        name: format!("Cam {i}"),
+                        moves: (i == 5).then_some(true),
+                        presets: if i == 5 { vec![1, 4] } else { vec![] },
+                    };
                     let channels = (0..6).map(channel).collect();
                     Ok(Arc::new(FakeDevice(DeviceInfo { model: "".into(), channels })))
                 }
@@ -716,6 +763,59 @@ mod tests {
         assert!(!w.get_immersive());
     }
 
+    /// With "Cam 5" enlarged. Leaves it so.
+    async fn motors(w: &Main) {
+        use i_slint_backend_testing::ElementHandle;
+        use slint::platform::{PointerEventButton, WindowEvent};
+        let find = |label: &str| ElementHandle::find_by_accessible_label(w, label).next();
+        let press = |label: &str| find(label).unwrap().invoke_accessible_default_action();
+        let done = || MOVES.lock().unwrap().clone();
+
+        assert!(w.get_can_move() && !w.get_moving());
+        assert!(find("Move camera up").is_none());
+        press("Move the camera");
+        until("buttons", || find("Move camera up").is_some()).await;
+        assert!(find("Zoom the lens in").is_none(), "nobody said it has one");
+        press("Go to position 4");
+        until("position", || done() == [(5, PtzAction::GoTo(4))]).await;
+
+        // Moves while the button is held.
+        let up = find("Move camera up").unwrap();
+        let (at, size) = (up.absolute_position(), up.size());
+        let position =
+            slint::LogicalPosition::new(at.x + size.width / 2.0, at.y + size.height / 2.0);
+        let button = PointerEventButton::Left;
+        let hold = || w.window().dispatch_event(WindowEvent::PointerPressed { position, button });
+        let release =
+            || w.window().dispatch_event(WindowEvent::PointerReleased { position, button });
+        hold();
+        until("start", || done().last() == Some(&(5, PtzAction::Start(Move::Up, 5)))).await;
+        release();
+        until("stop", || done().last() == Some(&(5, PtzAction::Stop(Move::Up)))).await;
+        assert_eq!(done().len(), 3);
+
+        // Another camera takes the place of the one moving.
+        hold();
+        until("start", || done().len() == 4).await;
+        w.invoke_step(false);
+        until("stop", || done().last() == Some(&(5, PtzAction::Stop(Move::Up)))).await;
+        release();
+        assert!(!w.get_can_move(), "nobody knows, so there are no buttons");
+        until("no buttons", || find("Move camera up").is_none()).await;
+        assert!(find("Move the camera").is_none());
+        // Until the user says so.
+        let last = || w.get_channels().iter().find(|c| c.name == w.get_focused().name).unwrap();
+        w.invoke_toggle_motor(last().index);
+        assert!(w.get_can_move() && last().moves && !w.get_can_zoom());
+        w.invoke_toggle_lens(last().index);
+        assert!(w.get_can_zoom());
+        w.invoke_toggle_motor(last().index);
+        assert!(!w.get_can_move());
+        w.invoke_toggle_motor(last().index);
+        w.invoke_step(true);
+        assert_eq!((w.get_focused().name.as_str(), done().len()), ("Cam 5", 5));
+    }
+
     async fn scenario(rt: &tokio::runtime::Runtime, dir: &Path) {
         let file = dir.join("devices.json");
         let vault = Arc::new(FakeVault::default());
@@ -792,6 +892,7 @@ mod tests {
         w.invoke_step(false);
         assert_eq!((w.get_enlarged(), w.get_position(), w.get_page_number()), (3, 3, 0));
         assert_eq!(w.get_focused().name, "Cam 5");
+        motors(&w).await;
         zoom(&w);
         w.invoke_back();
         assert_eq!(w.get_enlarged(), -1);
@@ -803,6 +904,8 @@ mod tests {
         w.invoke_save_device(true);
         until("viewer", || w.get_page() == Page::Viewer).await;
         assert_eq!(names(&w), ["Cam 0", "Cam 2", "Cam 3", "Cam 5"]);
+        let moving: Vec<_> = w.get_channels().iter().filter(|c| c.moves).map(|c| c.index).collect();
+        assert_eq!(moving, [3, 5]);
         // A single camera is always enlarged, and going back leaves the device.
         for i in [0, 2, 3, 5] {
             w.invoke_toggle_channel(i);

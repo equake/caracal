@@ -5,16 +5,18 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
 use nvr_audio::Speaker;
-use nvr_core::{Layout, LiveView, State, page};
-use nvr_device::{Device, StreamKind, VideoCodec};
+use nvr_core::{Layout, LiveView, Mover, State, page};
+use nvr_device::{Channel, Device, Move, StreamKind, VideoCodec};
 use nvr_media::{FEW_HW_DECODERS, Frame, HwDevice};
 use slint::wgpu_30::wgpu;
 use slint::{ComponentHandle, Model, ModelRc, VecModel};
 use tokio::runtime::Handle;
 
 use crate::video::{Converter, Surface};
-use crate::{ChannelEntry, Main, SavePicture, Tile};
+use crate::{ChannelEntry, Direction, Main, SavePicture, Tile};
 
+/// Of movements, as the user sees them.
+const SPEEDS: [u8; 3] = [2, 5, 8];
 const JPEG_QUALITY: u8 = 92;
 
 pub struct Player {
@@ -44,6 +46,8 @@ pub struct Player {
     sound: bool,
     /// Open only while there is something to hear.
     speaker: Option<Speaker>,
+    /// Moves the enlarged channel, once the user wants it.
+    mover: Option<Mover>,
 }
 
 impl Player {
@@ -71,6 +75,7 @@ impl Player {
             immersive: false,
             sound: false,
             speaker: None,
+            mover: None,
         }
     }
 
@@ -115,14 +120,76 @@ impl Player {
             index: i as i32,
             name: self.name(i).into(),
             shown,
+            moves: self.moves(&layout, i),
+            zooms: self.channel(i).is_some_and(|c| layout.motor(c.id.0).zooms),
         };
         window.set_channels(ModelRc::new(VecModel::from_iter(all.iter().map(entry))));
         window.set_per_page(layout.per_page.into());
+        window.set_has_motors(self.device.as_ref().is_some_and(|d| d.ptz().is_some()));
         self.layout = layout;
         self.enlarged = None;
         self.show_page(window, self.page);
         let slot = self.shown.iter().position(|c| Some(*c) == enlarged);
         self.enlarge(window, slot);
+    }
+
+    fn channel(&self, i: usize) -> Option<&Channel> {
+        self.device.as_ref()?.info().channels.get(i)
+    }
+
+    /// Whether a channel has a motor: what the user says or else what the device tells.
+    /// When nobody knows there are no buttons, as they might do nothing.
+    fn moves(&self, layout: &Layout, i: usize) -> bool {
+        let able = self.device.as_ref().is_some_and(|d| d.ptz().is_some());
+        let Some(channel) = self.channel(i).filter(|_| able) else { return false };
+        layout.motor(channel.id.0).moves.or(channel.moves).unwrap_or(false)
+    }
+
+    /// Changes whether a channel has a motor, in a layout yet to be applied.
+    pub fn toggle_motor(&self, layout: &mut Layout, i: usize) {
+        let Some(channel) = self.channel(i) else { return };
+        let moves = !self.moves(layout, i);
+        layout.motors.entry(channel.id.0).or_default().moves = Some(moves);
+    }
+
+    pub fn start_move(&mut self, window: &Main, to: Direction) {
+        let speed = SPEEDS[(window.get_speed().max(0) as usize).min(SPEEDS.len() - 1)];
+        if let Some(mover) = self.mover(window) {
+            mover.start(movement(to), speed);
+        }
+    }
+
+    pub fn stop_move(&self, from: Direction) {
+        if let Some(mover) = &self.mover {
+            mover.stop(movement(from));
+        }
+    }
+
+    pub fn stop_all_moves(&mut self) {
+        self.mover = None;
+    }
+
+    /// To a saved position.
+    pub fn go_to(&mut self, window: &Main, preset: u8) {
+        if let Some(mover) = self.mover(window) {
+            mover.go_to(preset);
+        }
+    }
+
+    fn mover(&mut self, window: &Main) -> Option<&Mover> {
+        let i = *self.shown.get(self.enlarged?)?;
+        if !self.moves(&self.layout, i) {
+            return None;
+        }
+        if self.mover.is_none() {
+            let (device, weak) = (self.device.clone()?, window.as_weak());
+            let failed = move |e| {
+                let notice = format!("Cannot move the camera: {e}");
+                let _ = weak.upgrade_in_event_loop(move |w| w.invoke_show_notice(notice.into()));
+            };
+            self.mover = Some(Mover::new(&self.rt, device, self.channel(i)?.id, failed));
+        }
+        self.mover.as_ref()
     }
 
     /// With a single channel there is nothing to list: it is always enlarged.
@@ -227,8 +294,15 @@ impl Player {
         let slot = if self.single() { Some(0) } else { slot };
         if slot != self.enlarged || slot.is_none() {
             self.main = None;
+            self.mover = None;
         }
         self.enlarged = slot.filter(|s| *s < self.shown.len());
+        let channel = self.enlarged.map(|slot| self.shown[slot]);
+        let info = channel.and_then(|i| self.channel(i));
+        window.set_can_move(channel.is_some_and(|i| self.moves(&self.layout, i)));
+        window.set_can_zoom(info.is_some_and(|c| self.layout.motor(c.id.0).zooms));
+        let presets = info.into_iter().flat_map(|c| &c.presets).map(|p| i32::from(*p));
+        window.set_presets(ModelRc::new(VecModel::from_iter(presets)));
         if let Some(slot) = self.enlarged {
             let per_page = usize::from(self.layout.per_page);
             let page = slot.checked_div(per_page).unwrap_or(0);
@@ -322,6 +396,7 @@ impl Player {
     pub fn suspend(&mut self, window: &Main) {
         self.gpu = None;
         self.main = None;
+        self.mover = None;
         self.sync_sound(window);
         self.grid.iter_mut().for_each(|w| *w = None);
         // Painting an image of a lost context would panic.
@@ -378,6 +453,21 @@ impl Player {
     pub fn stats(&self) -> String {
         let all = self.grid.iter().flatten().chain(&self.main);
         all.map(Watched::stats).collect::<Vec<_>>().join(", ")
+    }
+}
+
+fn movement(direction: Direction) -> Move {
+    match direction {
+        Direction::Up => Move::Up,
+        Direction::Down => Move::Down,
+        Direction::Left => Move::Left,
+        Direction::Right => Move::Right,
+        Direction::LeftUp => Move::LeftUp,
+        Direction::LeftDown => Move::LeftDown,
+        Direction::RightUp => Move::RightUp,
+        Direction::RightDown => Move::RightDown,
+        Direction::ZoomIn => Move::ZoomIn,
+        Direction::ZoomOut => Move::ZoomOut,
     }
 }
 

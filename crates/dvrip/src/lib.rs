@@ -8,12 +8,14 @@ mod demux;
 mod hash;
 pub mod msg;
 mod packet;
+mod ptz;
 mod search;
 
 pub use client::{Connection, LoginInfo, Monitor, StreamType};
 pub use demux::{Audio, Codec, Demuxer, Frame};
 pub use hash::sofia_hash;
 pub use packet::{HEADER_LEN, Header, MAX_BODY, encode, read_packet};
+pub use ptz::{Move, Ptz};
 pub use search::{Found, SEARCH_PORT, search, search_with};
 
 pub const DEFAULT_PORT: u16 = 34567;

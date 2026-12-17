@@ -1,6 +1,6 @@
 import { Button, LineEdit, Palette, ScrollView, VerticalBox } from "std-widgets.slint";
 import { Message, Notice } from "common.slint";
-import { ChannelEntry, Tile, Viewer } from "viewer.slint";
+import { ChannelEntry, Direction, Tile, Viewer } from "viewer.slint";
 
 export enum Page { devices, form, viewer }
 
@@ -315,6 +315,23 @@ export component Main inherits Window {
     in property <bool> sound;
     // Whether that camera sends any.
     in property <bool> has-sound;
+    // Whether the device can move cameras at all.
+    in property <bool> has-motors;
+    // What the enlarged camera can do.
+    in property <bool> can-move;
+    in property <bool> can-zoom;
+    in property <[int]> presets;
+    // Whether the buttons that move it are shown.
+    in-out property <bool> moving;
+    changed moving => { if (!root.moving) { root.stop-all-moves(); } }
+    // From 0 to 2.
+    in-out property <int> speed: 1;
+    callback start-move(Direction);
+    callback stop-move(Direction);
+    callback stop-all-moves;
+    callback go-to(int);
+    callback toggle-motor(int);
+    callback toggle-lens(int);
     callback set-sound(bool);
     callback take-picture;
     // Tells something for a moment.
@@ -355,7 +372,9 @@ export component Main inherits Window {
     }
     changed page => { keys.focus(); }
     // What had the focus may be gone with the panel.
-    changed arranging => { if (!root.arranging) { keys.focus(); } }
+    changed arranging => {
+        if (root.arranging) { root.stop-all-moves(); } else { keys.focus(); }
+    }
 
     keys := FocusScope {
         capture-key-pressed(event) => {
@@ -412,6 +431,17 @@ export component Main inherits Window {
                 message: root.message;
                 sound: root.sound;
                 has-sound: root.has-sound;
+                has-motors: root.has-motors;
+                can-move: root.can-move;
+                can-zoom: root.can-zoom;
+                presets: root.presets;
+                moving <=> root.moving;
+                speed <=> root.speed;
+                start-move(d) => { root.start-move(d); }
+                stop-move(d) => { root.stop-move(d); }
+                go-to(n) => { root.go-to(n); }
+                toggle-motor(i) => { root.toggle-motor(i); }
+                toggle-lens(i) => { root.toggle-lens(i); }
                 set-sound(on) => { root.set-sound(on); }
                 take-picture => { root.take-picture(); }
                 back => { root.back(); }

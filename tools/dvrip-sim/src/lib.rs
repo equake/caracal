@@ -11,6 +11,7 @@ use anyhow::{Result, ensure};
 use serde_json::{Value, json};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::{TcpListener, TcpStream, UdpSocket};
+use tokio::sync::mpsc::UnboundedSender;
 
 /// An encoded clip, one entry per frame, replayed in a loop.
 #[derive(Debug, Clone)]
@@ -69,6 +70,18 @@ pub struct Sim {
     pub password_hash: String,
     pub main: Arc<Clip>,
     pub sub: Arc<Clip>,
+    /// Whether it tells that it has a motor, as a camera does.
+    pub motor: bool,
+    /// Gets the PTZ commands. As with real recorders, all are accepted.
+    pub ptz: Option<UnboundedSender<PtzCommand>>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PtzCommand {
+    pub channel: u64,
+    pub command: String,
+    pub preset: i64,
+    pub step: i64,
 }
 
 impl Sim {
@@ -102,6 +115,27 @@ impl Sim {
                     let names: Vec<_> = (1..=self.channels).map(|i| format!("Cam {i}")).collect();
                     write(&mut tcp, 1049, &text(&json!({"Ret": 100, "ChannelTitle": names})))
                         .await?;
+                }
+                1360 if req["Name"] == "SystemFunction" => {
+                    let functions = json!({"OtherFunction": {"SupportTimeZone": true}});
+                    let body = json!({"Ret": 100, "SystemFunction": functions});
+                    write(&mut tcp, 1361, &text(&body)).await?;
+                }
+                1042 if req["Name"] == "Uart.PTZPreset" && self.motor => {
+                    let body = json!({"Ret": 100, "Uart.PTZPreset": [[{"Id": 1}, {"Id": 3}]]});
+                    write(&mut tcp, 1043, &text(&body)).await?;
+                }
+                1400 => {
+                    let p = &req["OPPTZControl"]["Parameter"];
+                    if let Some(ptz) = &self.ptz {
+                        let _ = ptz.send(PtzCommand {
+                            channel: p["Channel"].as_u64().unwrap_or(u64::MAX),
+                            command: req["OPPTZControl"]["Command"].as_str().unwrap_or("").into(),
+                            preset: p["Preset"].as_i64().unwrap_or(0),
+                            step: p["Step"].as_i64().unwrap_or(0),
+                        });
+                    }
+                    write(&mut tcp, 1401, &text(&json!({"Ret": 100}))).await?;
                 }
                 1413 => {
                     write(&mut tcp, 1414, &text(&json!({"Ret": 100, "Name": "OPMonitor"}))).await?

@@ -3420,6 +3420,7 @@ dependencies = [
 name = "nvr-core"
 version = "0.1.0"
 dependencies = [
+ "async-trait",
  "log",
  "nvr-device",
  "nvr-media",

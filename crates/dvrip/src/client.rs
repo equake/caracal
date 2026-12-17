@@ -76,6 +76,10 @@ impl<S: AsyncRead + AsyncWrite + Unpin + Send + 'static> Connection<S> {
         Ok(Self { io, seq: 1, info })
     }
 
+    pub(crate) fn into_parts(self) -> (S, u32, LoginInfo) {
+        (self.io, self.seq, self.info)
+    }
+
     pub fn info(&self) -> &LoginInfo {
         &self.info
     }
@@ -187,11 +191,11 @@ async fn keepalive<S: AsyncWrite>(mut writer: WriteHalf<S>, mut seq: u32, info: 
     }
 }
 
-fn session_hex(session: u32) -> String {
+pub(crate) fn session_hex(session: u32) -> String {
     format!("0x{session:08X}")
 }
 
-fn json_body(v: &Value) -> Result<Vec<u8>> {
+pub(crate) fn json_body(v: &Value) -> Result<Vec<u8>> {
     let mut b = serde_json::to_vec(v)?;
     b.extend_from_slice(b"\n\0");
     Ok(b)

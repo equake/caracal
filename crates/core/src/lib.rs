@@ -3,8 +3,10 @@
 
 mod layout;
 mod live;
+mod ptz;
 mod registry;
 
-pub use layout::{Layout, page};
+pub use layout::{Layout, Motor, page};
 pub use live::{LiveView, State};
+pub use ptz::Mover;
 pub use registry::{Registry, SavedDevice, Secrets};

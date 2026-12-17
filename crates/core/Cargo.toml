@@ -15,4 +15,6 @@ serde_json.workspace = true
 tokio.workspace = true
 
 [dev-dependencies]
+async-trait.workspace = true
+tokio = { workspace = true, features = ["test-util"] }
 tempfile = "3"

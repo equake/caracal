@@ -1,4 +1,6 @@
-//! Which channels of a device are shown, and in what order.
+//! What the user chose for the channels of a device.
+
+use std::collections::BTreeMap;
 
 use serde::{Deserialize, Serialize};
 
@@ -11,6 +13,18 @@ pub struct Layout {
     pub hidden: Vec<u16>,
     /// 0 shows every channel in one page.
     pub per_page: u16,
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    pub motors: BTreeMap<u16, Motor>,
+}
+
+/// What a camera can do, as the user says.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Motor {
+    /// `None` goes by what the device tells.
+    pub moves: Option<bool>,
+    /// Optical zoom. Devices do not tell.
+    pub zooms: bool,
 }
 
 impl Layout {
@@ -33,6 +47,10 @@ impl Layout {
             Some(i) => drop(self.hidden.remove(i)),
             None => self.hidden.push(id),
         }
+    }
+
+    pub fn motor(&self, id: u16) -> Motor {
+        self.motors.get(&id).copied().unwrap_or_default()
     }
 
     /// Exchanges a channel with its neighbour, shown or not.
