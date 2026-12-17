@@ -81,6 +81,13 @@ Linux it may need a rule such as `sudo ufw allow 34569/udp`. The search does not
 routers or VLANs; type the address in that case. `cargo run -p nvr-dvrip --example search`
 shows the raw result.
 
+`scripts/package.sh` then packs it for the system it runs on: `.deb` and `.tar.gz`, `.dmg`,
+or a Windows installer (with Inno Setup). CI does it for the three and opens the app
+from each package; pushing a tag such as `v0.2.0`, equal to the version in `Cargo.toml`,
+leaves them in a draft release. The `.deb` needs Ubuntu 24.04 or Debian 13, the `.dmg` an
+Apple silicon Mac with macOS 12. Nothing is signed yet, so macOS blocks the first start
+(System Settings > Privacy & Security > Open Anyway) and Windows may warn.
+
 On Windows use the MSVC toolchain, and run `build-ffmpeg.sh` from an MSYS2 shell that
 inherits the Visual Studio environment; `.github/workflows/ci.yml` shows how.
 
@@ -116,6 +123,8 @@ scripts/bench.sh samples/sub.h265 1    # 9 cameras plus one main stream
 
 ## To do later
 
+- Signed packages, which need an Apple Developer account and a Windows certificate, and a
+  signing key for Android.
 - System notifications of events on the desktop, with the window minimized. Optional: the
   user turns them on.
 - Notifications on Android, also optional. They need a service that stays connected in the

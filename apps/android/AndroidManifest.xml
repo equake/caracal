@@ -11,6 +11,7 @@
     <application
         android:enableOnBackInvokedCallback="false"
         android:label="Caracal"
+        android:icon="@mipmap/icon"
         android:hasCode="false"
         android:allowBackup="false"
         android:extractNativeLibs="false"

@@ -157,6 +157,8 @@ fn set_immersive(window: &Main, player: &RefCell<Player>, immersive: bool) {
 /// devices are listed.
 pub fn run(mut platform: Platform, start: Option<Start>) -> Result<(), slint::PlatformError> {
     video::select_backend()?;
+    // Ties the window to the icon and name in the Linux menus.
+    slint::set_xdg_app_id("caracal")?;
     let window = Main::new()?;
     let dirty = Arc::new(AtomicBool::new(true));
     let player = Player::new(platform.runtime.clone(), dirty.clone(), &window);

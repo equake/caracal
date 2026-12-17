@@ -1,6 +1,6 @@
 name: CI
 on:
-  push: { branches: [main] }
+  push: { branches: [main], tags: ["v*"] }
   pull_request:
 permissions:
   contents: read
@@ -58,13 +58,50 @@ jobs:
       - run: cargo build --release --workspace --locked
       - name: Open the app and check that it shows video
         run: ${{ runner.os == 'Linux' && 'xvfb-run -a' || '' }} scripts/smoke.sh
+      - if: runner.os == 'Windows'
+        run: |
+          ls "/c/Program Files (x86)/Inno Setup 6/ISCC.exe" || choco install innosetup --no-progress -y
+      - run: scripts/package.sh
+      - name: Install the package and open the app from it
+        run: |
+          case "$RUNNER_OS" in
+            Linux)
+              sudo apt-get install -y ./target/packages/*.deb
+              APP=/usr/bin/caracal xvfb-run -a scripts/smoke.sh ;;
+            macOS)
+              hdiutil attach -quiet target/packages/*.dmg
+              APP=/Volumes/Caracal/Caracal.app/Contents/MacOS/caracal scripts/smoke.sh ;;
+            Windows)
+              MSYS_NO_PATHCONV=1 target/packages/*.exe /VERYSILENT /CURRENTUSER
+              APP="$LOCALAPPDATA/Programs/Caracal/caracal.exe" scripts/smoke.sh ;;
+          esac
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: caracal-${{ runner.os }}
-          path: |
-            target/release/caracal
-            target/release/caracal.exe
+          path: target/packages/*
+          if-no-files-found: error
           retention-days: 7
+
+  # A tag such as v0.2.0 leaves a draft, which someone has to publish.
+  release:
+    if: startsWith(github.ref, 'refs/tags/v')
+    needs: [desktop, mobile-check]
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: write
+      actions: read
+    env:
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - run: |
+          grep -qx "version = \"${GITHUB_REF_NAME#v}\"" Cargo.toml
+          gh run download "$GITHUB_RUN_ID" --dir packages --pattern 'caracal-*'
+          cd packages
+          mv */* .
+          sha256sum *.deb *.tar.gz *.dmg *.exe > SHA256SUMS
+          gh release create "$GITHUB_REF_NAME" --verify-tag --draft --generate-notes *.deb *.tar.gz *.dmg *.exe SHA256SUMS
 
   mobile-check:
     runs-on: ubuntu-latest

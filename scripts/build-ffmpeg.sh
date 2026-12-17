@@ -49,6 +49,7 @@ case "$TARGET" in
       export PKG_CONFIG_SYSROOT_DIR="$ROOT/.deps/sysroot"
     fi ;;
   Darwin)
+    export MACOSX_DEPLOYMENT_TARGET="${MACOSX_DEPLOYMENT_TARGET:-12.0}"
     hw=(--enable-videotoolbox --enable-hwaccel=h264_videotoolbox,hevc_videotoolbox) ;;
   MINGW*|MSYS*)
     # MSYS2 has an unrelated link.exe, so the MSVC tools must come first.

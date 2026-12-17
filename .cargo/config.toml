@@ -1,5 +1,7 @@
 [env]
 FFMPEG_DIR = { value = ".deps/ffmpeg", relative = true }
+# The oldest macOS it runs on. The same as in scripts/build-ffmpeg.sh.
+MACOSX_DEPLOYMENT_TARGET = "12.0"
 
 # No Visual C++ redistributable needed, and it matches how FFmpeg is built.
 [target.'cfg(all(windows, target_env = "msvc"))']

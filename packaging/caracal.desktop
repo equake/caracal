@@ -1,0 +1,13 @@
+[Desktop Entry]
+Type=Application
+Name=Caracal
+GenericName=Security cameras
+GenericName[pt]=Câmeras de segurança
+Comment=Watch and control DVRs and NVRs
+Comment[pt]=Veja e controle DVRs e NVRs
+Exec=caracal
+Icon=caracal
+Terminal=false
+Categories=AudioVideo;Video;Network;
+Keywords=camera;cctv;dvr;nvr;xmeye;
+StartupWMClass=caracal
