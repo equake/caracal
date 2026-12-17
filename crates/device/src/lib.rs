@@ -27,6 +27,9 @@ pub enum Error {
     Unsupported,
     #[error("Connection error: {0}")]
     Io(#[from] std::io::Error),
+    /// To this user.
+    #[error("The device does not allow it")]
+    Forbidden,
     /// The channel is not in use.
     #[error("There is no camera in this channel")]
     NoCamera,

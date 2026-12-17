@@ -102,6 +102,16 @@ pub struct PtzCommand {
     pub step: i64,
 }
 
+/// Of a real camera: H.264 and H.265, from 720P to 4M, and small sizes besides.
+fn ability() -> Value {
+    let mut small = vec!["0x00000000"; 32];
+    for main in [11, 14, 17, 20] {
+        small[main] = "0x0000004B";
+    }
+    json!({"Compression": ["0x00000180"], "ImageSizePerChannel": ["0x00124800"],
+           "ExImageSizePerChannelEx": [small], "MaxBitrate": 49152})
+}
+
 impl Sim {
     pub async fn serve(self, listener: TcpListener) -> Result<()> {
         loop {
@@ -164,6 +174,10 @@ impl Sim {
                     let body = json!({"Ret": 100, "SystemFunction": functions});
                     write(&mut tcp, 1361, &text(&body)).await?;
                 }
+                1360 if req["Name"] == "EncodeCapability" && self.channels == 1 => {
+                    let body = json!({"Ret": 100, "EncodeCapability": ability()});
+                    write(&mut tcp, 1361, &text(&body)).await?;
+                }
                 1042 if req["Name"] == "Uart.PTZPreset" && self.motor => {
                     let body = json!({"Ret": 100, "Uart.PTZPreset": [[{"Id": 1}, {"Id": 3}]]});
                     write(&mut tcp, 1043, &text(&body)).await?;
@@ -224,13 +238,17 @@ impl Sim {
             "MainFormat": video("H.265", "4M", 4096, 5),
             "ExtraFormat": video("H.264", "D1", 512, 3)});
         // Recorders have that of each camera under a name of its own.
-        let digital = |name: &str| {
-            let n = name.strip_prefix("NetUse.DigitalEncode.[")?.strip_suffix(']')?;
+        let digital = |name: &str, of: &str| {
+            let n = name.strip_prefix(of)?.strip_prefix(".[")?.strip_suffix(']')?;
             n.parse().ok().filter(|n: &u16| *n < self.channels)
         };
         let recorder = self.channels > 1;
         Some(match name.as_str()? {
-            name if recorder && digital(name).is_some() => json!([encode]),
+            name if recorder && digital(name, "NetUse.DigitalEncode").is_some() => json!([encode]),
+            name if recorder && digital(name, "NetUse.DigitalAbility").is_some() => {
+                let range = json!({"main_min": 1, "main_max": 12, "sub_min": 1, "sub_max": 12});
+                json!({"IFrameRange": range, "ability": ability()})
+            }
             "NetWork.ChnStatus" if recorder => {
                 all(json!({"ChnName": "D01", "CurRes": "4M/D1", "Status": "Connected"}))
             }

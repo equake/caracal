@@ -3,7 +3,7 @@
 import { Button, LineEdit } from "std-widgets.slint";
 import { ChoiceBox, IconButton, Message } from "common.slint";
 
-export enum EditKind { none, text, choice, clock }
+export enum EditKind { none, text, number, choice, clock }
 
 export struct DetailRow {
     label: string,
@@ -11,7 +11,11 @@ export struct DetailRow {
     // Position in what the device told.
     item: int,
     edit: EditKind,
-    // Characters of a text.
+    // A number, without its unit.
+    number: string,
+    unit: string,
+    from: int,
+    // Characters of a text, or the largest number.
     limit: int,
     choices: [string],
     // The current one.
@@ -39,13 +43,20 @@ component Editor inherits Rectangle {
     in property <DetailRow> detail;
     callback save(string, int);
     callback close;
-    property <string> typed: root.detail.value;
+    property <bool> numeric: root.detail.edit == EditKind.number;
+    property <string> typed: root.numeric ? root.detail.number : root.detail.value;
     property <int> chosen: root.detail.choice;
+    property <float> amount: root.typed.to-float();
+    property <bool> fits: root.numeric
+        ? root.typed.is-float() && floor(root.amount) == root.amount
+            && root.amount >= root.detail.from && root.amount <= root.detail.limit
+        : root.detail.edit != EditKind.text || root.typed.character-count <= root.detail.limit;
     property <string> new: root.detail.edit == EditKind.text ? root.typed
+        : root.numeric ? root.typed + " " + root.detail.unit
         : root.detail.edit == EditKind.choice ? root.detail.choices[root.chosen]
         : @tr("the time here, now");
-    property <bool> valid: root.new != root.detail.value && root.new != ""
-        && (root.detail.edit != EditKind.text || root.typed.character-count <= root.detail.limit);
+    property <bool> valid: root.fits && root.new != root.detail.value && root.new != ""
+        && !(root.numeric && root.typed == root.detail.number);
     border-radius: 6px;
     background: #24282c;
 
@@ -57,11 +68,12 @@ component Editor inherits Rectangle {
         padding: 10px;
         spacing: 8px;
         Text { text: root.detail.label; color: white; }
-        if root.detail.edit == EditKind.text: LineEdit {
+        if root.detail.edit == EditKind.text || root.numeric: LineEdit {
             accessible-label: root.detail.label;
             enabled: !Changes.saving;
+            input-type: root.numeric ? InputType.number : InputType.text;
             init => {
-                self.text = root.detail.value;
+                self.text = root.typed;
                 self.focus();
                 // The end, wherever it is.
                 self.set-selection-offsets(100000, 100000);
@@ -77,8 +89,9 @@ component Editor inherits Rectangle {
             selected => { root.chosen = self.current-index; }
         }
         Text {
-            text: root.detail.edit == EditKind.text && root.typed.character-count > root.detail.limit
-                ? @tr("Use up to {} characters", root.detail.limit)
+            text: !root.fits ? (root.numeric
+                    ? @tr("Use a number from {} to {}", root.detail.from, root.detail.limit)
+                    : @tr("Use up to {} characters", root.detail.limit))
                 : root.detail.value + " → " + (root.valid ? root.new : "…");
             color: #9aa4ad;
             font-size: 13px;

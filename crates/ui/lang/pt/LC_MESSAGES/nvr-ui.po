@@ -576,3 +576,9 @@ msgstr "Sem câmera"
 
 msgid "Offline"
 msgstr "Offline"
+
+msgid "Use a number from {} to {}"
+msgstr "Use um número de {} a {}"
+
+msgid "This user is not allowed to do it."
+msgstr "Este usuário não tem permissão para isso."

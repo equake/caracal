@@ -314,6 +314,7 @@ async fn login(ep: &dev::Endpoint) -> dev::Result<dvrip::Connection<TcpStream>> 
 fn convert(e: dvrip::Error) -> dev::Error {
     match e {
         dvrip::Error::Login(101 | 106 | 203) => dev::Error::Auth,
+        dvrip::Error::Ret(107) => dev::Error::Forbidden,
         dvrip::Error::Timeout(what) => dev::Error::Timeout(what),
         dvrip::Error::Io(e) => dev::Error::Io(e),
         other => dev::Error::Protocol(other.to_string()),

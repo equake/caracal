@@ -50,20 +50,41 @@ fn row(texts: &Texts, item: &Item) -> DetailRow {
             row.edit = EditKind::Text;
             row.limit = *limit as i32;
         }
-        Some(Edit::Words(words)) => {
+        Some(Edit::Choice(values)) => {
             row.edit = EditKind::Choice;
-            let current = words.iter().position(|w| Value::Word(*w) == item.value);
+            let current = values.iter().position(|v| *v == item.value);
             row.choice = current.map_or(-1, |i| i as i32);
-            let words = words.iter().map(|w| text(texts, &Value::Word(*w)));
-            row.choices = ModelRc::new(VecModel::from_iter(words));
+            let values = values.iter().map(|v| text(texts, v));
+            row.choices = ModelRc::new(VecModel::from_iter(values));
+        }
+        Some(Edit::Range(from, to)) => {
+            if let Some((n, unit)) = amount(&item.value) {
+                row.edit = EditKind::Number;
+                row.number = n.to_string().into();
+                row.unit = unit.into();
+                row.from = *from as i32;
+                row.limit = *to as i32;
+            }
         }
         Some(Edit::Clock) => row.edit = EditKind::Clock,
     }
     row
 }
 
-/// What the user asks for, or `None` if it makes no sense. `typed` is for texts and `chosen`
-/// for words. `channel` is whose `groups` are, or else the device's.
+/// The number in a value, and its unit.
+fn amount(value: &Value) -> Option<(u64, &'static str)> {
+    Some(match value {
+        Value::Number(n) => (*n, ""),
+        Value::PerSecond(n) => (*n, "fps"),
+        Value::Kbps(n) => (*n, "kbps"),
+        Value::Seconds(n) => (*n, "s"),
+        Value::Minutes(n) => (*n, "min"),
+        _ => return None,
+    })
+}
+
+/// What the user asks for, or `None` if it makes no sense. `typed` is for texts and numbers,
+/// and `chosen` for choices. `channel` is whose `groups` are, or else the device's.
 pub fn change(
     groups: &[Group],
     channel: Option<ChannelId>,
@@ -79,7 +100,18 @@ pub fn change(
             let fits = !text.is_empty() && text.chars().count() <= *limit;
             Value::Text(fits.then(|| text.to_owned())?)
         }
-        Edit::Words(words) => Value::Word(*words.get(usize::try_from(chosen).ok()?)?),
+        Edit::Choice(values) => values.get(usize::try_from(chosen).ok()?)?.clone(),
+        Edit::Range(from, to) => {
+            let n = typed.trim().parse().ok().filter(|n| (*from..=*to).contains(n))?;
+            match item.value {
+                Value::Number(_) => Value::Number(n),
+                Value::PerSecond(_) => Value::PerSecond(n),
+                Value::Kbps(_) => Value::Kbps(n),
+                Value::Seconds(_) => Value::Seconds(n),
+                Value::Minutes(_) => Value::Minutes(n),
+                _ => return None,
+            }
+        }
         Edit::Clock => Value::Time(now()),
     };
     let (topic, field, from) = (group.topic, item.field, item.value.clone());
@@ -261,5 +293,29 @@ mod tests {
         assert_eq!(bytes(1_999_000_000_000), "1.9 TB");
         assert_eq!(bytes(128_000_000_000), "128 GB");
         assert_eq!(bytes(u64::MAX), "18446744.0 TB");
+    }
+
+    #[test]
+    fn asked() {
+        let item = |field, value, edit| Item { field, value, edit: Some(edit) };
+        let choice = Edit::Choice(vec![Value::On(true), Value::On(false)]);
+        let groups = [Group {
+            topic: Topic::MainStream,
+            items: vec![
+                item(Field::BitRate, Value::Kbps(4096), Edit::Range(32, 16384)),
+                item(Field::Sound, Value::On(true), choice),
+            ],
+        }];
+        let to = |item, typed, chosen| {
+            change(&groups, Some(ChannelId(0)), (0, item), typed, chosen).map(|c| c.to)
+        };
+        assert_eq!(to(0, " 2048 ", 0), Some(Value::Kbps(2048)));
+        for bad in ["", "31", "16385", "4096", "-5", "20.5", "2k", "99999999999999999999999"] {
+            assert_eq!(to(0, bad, 0), None, "{bad}");
+        }
+        assert_eq!(to(1, "", 1), Some(Value::On(false)));
+        for bad in [-1, 0, 2] {
+            assert_eq!(to(1, "", bad), None, "{bad}");
+        }
     }
 }
