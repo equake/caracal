@@ -9,14 +9,16 @@ use nvr_core::{
     Alarm, Alarms, Camera, CameraSetup, Diagonals, Layout, LiveView, Models, Mover, Problem, State,
     page,
 };
-use nvr_device::{Channel, Device, EventKind, Move, StreamKind, VideoCodec};
+use nvr_device::{Channel, ChannelId, Device, Error, EventKind, Move, StreamKind, VideoCodec};
 use nvr_media::{FEW_HW_DECODERS, Frame, HwDevice};
 use slint::wgpu_30::wgpu;
-use slint::{ComponentHandle, Model, ModelRc, VecModel};
+use slint::{ComponentHandle, JoinHandle, Model, ModelRc, VecModel};
 use tokio::runtime::Handle;
 
 use crate::video::{Converter, Surface};
-use crate::{AlarmEntry, ChannelEntry, Direction, Main, SavePicture, Setup, Texts, Tile, language};
+use crate::{
+    AlarmEntry, ChannelEntry, Direction, Main, SavePicture, Setup, Texts, Tile, details, language,
+};
 
 /// Of movements, as the user sees them.
 const SPEEDS: [u8; 3] = [2, 5, 8];
@@ -32,6 +34,8 @@ pub struct Player {
     models: Models,
     /// Position in the device's list of the channel whose settings are open.
     configured: usize,
+    /// Waits for what the device tells about itself.
+    details: Option<JoinHandle<()>>,
     /// Present only while there is a window to draw on.
     gpu: Option<Converter>,
 
@@ -76,6 +80,7 @@ impl Player {
             layout: Layout::default(),
             models: Models::default(),
             configured: 0,
+            details: None,
             gpu: None,
             shown: vec![],
             page: 0,
@@ -110,6 +115,7 @@ impl Player {
         if let Some(alarms) = &mut self.alarms {
             alarms.resume(&self.rt);
         }
+        window.set_has_details(device.details().is_some());
         self.device = Some(device);
         self.page = 0;
         self.set_layout(window, layout);
@@ -122,6 +128,7 @@ impl Player {
     pub fn close(&mut self, window: &Main) {
         self.device = None;
         self.alarms = None;
+        self.forget_details(window);
         window.set_showing_alarms(false);
         self.immersive = false;
         self.set_layout(window, Layout::default());
@@ -168,6 +175,49 @@ impl Player {
         self.configured = i;
         self.show_setup(window);
         window.set_configuring(true);
+        self.read_details(window, self.channel(i).map(|c| c.id));
+    }
+
+    /// Shows what the device tells about itself.
+    pub fn open_details(&mut self, window: &Main) {
+        window.set_showing_details(true);
+        self.read_details(window, None);
+    }
+
+    fn forget_details(&mut self, window: &Main) {
+        if let Some(task) = self.details.take() {
+            task.abort();
+        }
+        window.set_details(ModelRc::default());
+        window.set_details_problem("".into());
+        window.set_reading_details(false);
+    }
+
+    /// About a channel, or else the device.
+    fn read_details(&mut self, window: &Main, channel: Option<ChannelId>) {
+        self.forget_details(window);
+        let Some(device) = self.device.clone().filter(|d| d.details().is_some()) else { return };
+        window.set_reading_details(true);
+        let read = self.rt.spawn(async move {
+            let details = device.details().ok_or(Error::Unsupported)?;
+            match channel {
+                Some(channel) => details.channel(channel).await,
+                None => details.device().await,
+            }
+        });
+        let weak = window.as_weak();
+        let show = async move {
+            let result = read.await.unwrap_or_else(|e| Err(Error::Protocol(e.to_string())));
+            let Some(window) = weak.upgrade() else { return };
+            let texts = window.global::<Texts>();
+            let now = chrono::Local::now().naive_local();
+            match result {
+                Ok(groups) => window.set_details(details::show(&texts, &groups, now)),
+                Err(e) => window.set_details_problem(language::problem(&texts, &e)),
+            }
+            window.set_reading_details(false);
+        };
+        self.details = slint::spawn_local(show).ok();
     }
 
     fn show_setup(&self, window: &Main) {

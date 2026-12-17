@@ -59,6 +59,11 @@ and diagonal movement, which many cameras ignore. Cameras of the same model shar
 settings, also across devices, except for those set to be different. If a camera is not
 recognized, `cargo run -p nvr-dvrip --example ask` shows what it tells about itself.
 
+"About the device", at the top of the list of cameras, and the settings of each camera show
+how the device is set up. Nothing there changes it yet. What the device does not tell, or
+tells in a way the app does not know, is left out.
+`cargo run -p nvr-driver-xmeye --example details [camera]` prints the same.
+
 While a device is open, a camera with something going on gets an orange outline that says
 what it is, and the bell lists the latest events; click one to see its camera. The device
 does the detecting, so it has to be set up there. Hidden cameras do not count, and nothing

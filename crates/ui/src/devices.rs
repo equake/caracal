@@ -5,7 +5,9 @@ use std::collections::HashMap;
 use std::rc::Rc;
 use std::sync::Arc;
 
-use nvr_core::{Camera, CameraSetup, Diagonals, Layout, Models, Registry, SavedDevice, Secrets};
+use nvr_core::{
+    Camera, CameraSetup, Diagonals, Layout, Models, Registry, SavedDevice, Secrets, weak_password,
+};
 use nvr_device::{Credentials, Device, Driver, Endpoint, Error, Found};
 use slint::{ComponentHandle, JoinHandle, ModelRc, SharedString, VecModel, Weak};
 use tokio::sync::mpsc;
@@ -97,6 +99,7 @@ impl Devices {
                 }
             }
         });
+        window.on_open_details(on(|this, window| this.player.borrow_mut().open_details(window)));
         window.on_change_setup({
             let this = this.clone();
             move |new| {
@@ -168,6 +171,7 @@ impl Devices {
         self.spawn(|this, epoch| async move {
             let name = endpoint.host.clone();
             let window = this.window.upgrade()?;
+            window.set_weak_password(weak_password(&endpoint.credentials.password));
             window.set_busy(true);
             match this.connect(driver, endpoint, epoch).await? {
                 Ok(device) => this.show_device(&window, device, None, &name, focus),
@@ -217,6 +221,7 @@ impl Devices {
         window.set_busy(false);
         match window.get_page() {
             Page::Viewer if window.get_configuring() => window.set_configuring(false),
+            Page::Viewer if window.get_showing_details() => window.set_showing_details(false),
             Page::Viewer if window.get_arranging() => window.set_arranging(false),
             Page::Viewer if window.get_showing_alarms() => window.set_showing_alarms(false),
             Page::Viewer if window.get_immersive() => {
@@ -496,6 +501,7 @@ impl Devices {
             return None;
         };
         window.set_busy(true);
+        window.set_weak_password(weak_password(&password));
         let endpoint = Endpoint {
             host: device.host.clone(),
             port: device.port,
@@ -640,8 +646,8 @@ mod tests {
     use std::time::Duration;
 
     use nvr_device::{
-        Channel, ChannelId, DeviceInfo, Event, EventKind, EventStream, Events, Move, Ptz,
-        PtzAction, PtzSession,
+        Channel, ChannelId, Details, DeviceInfo, Event, EventKind, EventStream, Events, Field,
+        Group, Move, Ptz, PtzAction, PtzSession, Span, Topic, Value,
     };
     use slint::Model;
 
@@ -684,6 +690,32 @@ mod tests {
 
         fn events(&self) -> Option<&dyn Events> {
             Some(self)
+        }
+
+        fn details(&self) -> Option<&dyn Details> {
+            Some(self)
+        }
+    }
+
+    #[async_trait::async_trait]
+    impl Details for FakeDevice {
+        async fn device(&self) -> Result<Vec<Group>, Error> {
+            let items = vec![(Field::Running, Value::Minutes(1500))];
+            Ok(vec![Group { topic: Topic::Device, items }])
+        }
+
+        async fn channel(&self, channel: ChannelId) -> Result<Vec<Group>, Error> {
+            let span = |from, always| Span { from, to: 1440, always, motion: true, sensor: false };
+            let mut week: [Vec<Span>; 7] = std::array::from_fn(|_| vec![span(0, true)]);
+            week[6] = vec![span(600, false)];
+            match channel.0 {
+                0 => std::future::pending().await,
+                5 => Err(Error::Timeout("test")),
+                _ => Ok(vec![Group {
+                    topic: Topic::Recordings,
+                    items: vec![(Field::Schedule, Value::Week(Box::new(week)))],
+                }]),
+            }
         }
     }
 
@@ -960,6 +992,27 @@ mod tests {
         assert!(w.get_moving(), "each camera remembers whether its controls are open");
     }
 
+    async fn details(w: &Main) {
+        let value = || w.get_details().row_data(0)?.rows.row_data(0).map(|r| r.value);
+        assert!(!w.get_weak_password());
+        w.set_arranging(true);
+        w.invoke_open_details();
+        until("device", || !w.get_reading_details()).await;
+        assert_eq!(value().unwrap(), "1 d 1 h");
+        assert!(w.invoke_back_key() && !w.get_showing_details() && w.get_arranging());
+        // An answer that comes late must not show up in the place of another.
+        w.invoke_configure(0);
+        assert!(w.get_reading_details() && value().is_none());
+        w.invoke_configure(3);
+        until("camera", || !w.get_reading_details()).await;
+        assert_eq!(value().unwrap(), "Sun–Fri: 00:00–24:00 always\nSat: 10:00–24:00 on motion");
+        w.invoke_configure(5);
+        until("problem", || !w.get_reading_details()).await;
+        assert!(value().is_none());
+        assert_eq!(w.get_details_problem(), "The device takes too long to answer");
+        w.set_arranging(false);
+    }
+
     /// Camera 1 is hidden, and 4 is in the second page. Leaves all the cameras on screen.
     async fn alarms(w: &Main) {
         use i_slint_backend_testing::ElementHandle;
@@ -1081,6 +1134,7 @@ mod tests {
         until("viewer", || w.get_page() == Page::Viewer).await;
         assert_eq!(names(&w), ["Cam 0", "Cam 2", "Cam 3", "Cam 5"]);
         alarms(&w).await;
+        details(&w).await;
         w.invoke_configure(3);
         assert!(w.get_setup().moves && w.get_setup().model == "Dome" && w.get_setup().zoom);
         w.invoke_back();

@@ -123,7 +123,9 @@ impl Sim {
                         .await?;
                 }
                 1020 if req["Name"] == "SystemInfo" => {
-                    let info = json!({"HardWare": "SIM_CAMERA", "SoftWareVersion": "SIM"});
+                    let info = json!({"HardWare": "SIM_CAMERA", "SoftWareVersion": "SIM",
+                                      "BuildTime": "2026-01-01 00:00:00",
+                                      "DeviceRunTime": "0x00000c1c"});
                     write(&mut tcp, 1021, &text(&json!({"Ret": 100, "SystemInfo": info}))).await?;
                 }
                 1360 if req["Name"] == "SystemFunction" => {
@@ -134,6 +136,15 @@ impl Sim {
                 1042 if req["Name"] == "Uart.PTZPreset" && self.motor => {
                     let body = json!({"Ret": 100, "Uart.PTZPreset": [[{"Id": 1}, {"Id": 3}]]});
                     write(&mut tcp, 1043, &text(&body)).await?;
+                }
+                1020 | 1042 if let Some(value) = self.setting(&req["Name"]) => {
+                    let name = req["Name"].as_str().unwrap_or_default();
+                    write(&mut tcp, id + 1, &text(&json!({"Ret": 100, "Name": name, name: value})))
+                        .await?;
+                }
+                1452 => {
+                    let body = json!({"Ret": 100, "OPTimeQuery": "2026-01-01 08:00:00"});
+                    write(&mut tcp, 1453, &text(&body)).await?;
                 }
                 1400 => {
                     let p = &req["OPPTZControl"]["Parameter"];
@@ -160,6 +171,40 @@ impl Sim {
                 other => write(&mut tcp, other + 1, &text(&json!({"Ret": 607}))).await?,
             }
         }
+    }
+
+    /// Shaped as in real devices.
+    fn setting(&self, name: &Value) -> Option<Value> {
+        let all = |one: Value| Value::Array(vec![one; self.channels.into()]);
+        let video = |codec: &str, size: &str, rate: u32, quality: u32| {
+            json!({"AudioEnable": true, "VideoEnable": true, "Video": {
+                "BitRate": rate, "BitRateControl": "VBR", "Compression": codec, "FPS": 15,
+                "GOP": 2, "Quality": quality, "Resolution": size, "VirtualGOP": 1}})
+        };
+        let disk = json!({"PartNumber": 1, "PlysicalNo": 0, "Partition": [
+            {"Status": 0, "TotalSpace": "0x000e8e00", "RemainSpace": "0x00003a00"},
+            {"Status": 0, "TotalSpace": "0x000e8e00", "RemainSpace": "0x00000000"}]});
+        Some(match name.as_str()? {
+            "StorageInfo" => json!([disk]),
+            "NetWork.NetCommon" => json!({"HostName": "Simulator", "TCPPort": 34567}),
+            "General.General" => json!({"MachineName": "SIM", "OverWrite": "OverWrite"}),
+            "Simplify.Encode" => all(json!({
+                "MainFormat": video("H.265", "4M", 4096, 5),
+                "ExtraFormat": video("H.264", "D1", 512, 3)})),
+            "Detect.MotionDetect.[0]" => json!({"Enable": true, "Level": 4}),
+            "Detect.MotionDetect" => all(json!({"Enable": false, "Level": 3})),
+            // As recorders call it.
+            "Detect.HumanDetectionDVR" => all(json!({"Enable": true, "Sensitivity": 1})),
+            "Record" => {
+                let day = json!(["1 00:00:00-08:00:00", "1 08:00:00-24:00:00"]);
+                let weekend = json!(["1 00:00:00-24:00:00", "0 00:00:00-24:00:00"]);
+                let week = [&weekend, &day, &day, &day, &day, &day, &weekend];
+                let mask = json!(["0x00000007", "0x00000006"]);
+                all(json!({"RecordMode": "ConfigRecord", "PreRecord": 5, "PacketLength": 60,
+                           "TimeSection": week, "Mask": vec![mask; 7]}))
+            }
+            _ => return None,
+        })
     }
 
     /// Sends events while answering keepalives.

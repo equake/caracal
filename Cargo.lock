@@ -3448,6 +3448,8 @@ dependencies = [
  "log",
  "nvr-device",
  "nvr-dvrip",
+ "nvr-dvrip-sim",
+ "serde_json",
  "tokio",
 ]
 

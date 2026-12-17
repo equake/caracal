@@ -357,3 +357,180 @@ msgstr "velocidade"
 
 msgid "zoom"
 msgstr "zoom"
+
+msgid "Device"
+msgstr "Dispositivo"
+
+msgid "Clock"
+msgstr "Relógio"
+
+msgid "Recordings"
+msgstr "Gravação"
+
+msgid "Main video"
+msgstr "Vídeo principal"
+
+msgid "Video for the grid"
+msgstr "Vídeo do mosaico"
+
+msgid "Motion detection"
+msgstr "Detecção de movimento"
+
+msgid "People detection"
+msgstr "Detecção de pessoas"
+
+msgid "Name"
+msgstr "Nome"
+
+msgid "Model"
+msgstr "Modelo"
+
+msgid "Firmware"
+msgstr "Firmware"
+
+msgid "Firmware date"
+msgstr "Data do firmware"
+
+msgid "Running for"
+msgstr "Ligado há"
+
+msgid "Channels"
+msgstr "Canais"
+
+msgid "Time"
+msgstr "Hora"
+
+msgid "Compared to here"
+msgstr "Comparado com aqui"
+
+msgid "Size"
+msgstr "Tamanho"
+
+msgid "Free"
+msgstr "Livre"
+
+msgid "When full"
+msgstr "Quando encher"
+
+msgid "Enabled"
+msgstr "Ativado"
+
+msgid "Codec"
+msgstr "Codec"
+
+msgid "Resolution"
+msgstr "Resolução"
+
+msgid "Frame rate"
+msgstr "Quadros por segundo"
+
+msgid "Bit rate"
+msgstr "Taxa de bits"
+
+msgid "Type of bit rate"
+msgstr "Tipo da taxa de bits"
+
+msgid "Quality"
+msgstr "Qualidade"
+
+msgid "Between key frames"
+msgstr "Entre quadros-chave"
+
+msgid "Sound"
+msgstr "Som"
+
+msgid "Sensitivity"
+msgstr "Sensibilidade"
+
+msgid "Records"
+msgstr "Grava"
+
+msgid "From before events"
+msgstr "Antes dos eventos"
+
+msgid "Length of files"
+msgstr "Duração dos arquivos"
+
+msgid "Schedule"
+msgstr "Agenda"
+
+msgid "Yes"
+msgstr "Sim"
+
+msgid "No"
+msgstr "Não"
+
+msgid "Constant"
+msgstr "Constante"
+
+msgid "Variable"
+msgstr "Variável"
+
+msgid "never"
+msgstr "nunca"
+
+msgid "always"
+msgstr "sempre"
+
+msgid "on schedule"
+msgstr "conforme a agenda"
+
+msgid "Replaces the oldest"
+msgstr "Substitui as mais antigas"
+
+msgid "Stops recording"
+msgstr "Para de gravar"
+
+msgid "on motion"
+msgstr "com movimento"
+
+msgid "on sensor"
+msgstr "com sensor"
+
+msgid "on motion or sensor"
+msgstr "com movimento ou sensor"
+
+msgid "Every day"
+msgstr "Todos os dias"
+
+msgid "{} ahead"
+msgstr "{} adiantado"
+
+msgid "{} behind"
+msgstr "{} atrasado"
+
+msgid "Sun"
+msgstr "Dom"
+
+msgid "Mon"
+msgstr "Seg"
+
+msgid "Tue"
+msgstr "Ter"
+
+msgid "Wed"
+msgstr "Qua"
+
+msgid "Thu"
+msgstr "Qui"
+
+msgid "Fri"
+msgstr "Sex"
+
+msgid "Sat"
+msgstr "Sáb"
+
+msgid "Disk {}"
+msgstr "Disco {}"
+
+msgid "Reading from the device…"
+msgstr "Lendo do dispositivo…"
+
+msgid "The device tells nothing about this."
+msgstr "O dispositivo não informa nada sobre isso."
+
+msgid "About the device"
+msgstr "Sobre o dispositivo"
+
+msgid "The password of this device is empty or easy to guess. Anyone on the network can see the cameras and change the settings."
+msgstr "A senha deste dispositivo está vazia ou é fácil de adivinhar. Qualquer pessoa na rede pode ver as câmeras e mudar as configurações."
