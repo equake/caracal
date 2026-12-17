@@ -9,6 +9,9 @@ pub enum Problem {
     /// The device closed the connection.
     Ended,
     Connection(String),
+    NoCamera,
+    /// The recorder cannot reach it.
+    CameraOffline,
     /// Someone else changed it in the meantime.
     Outdated,
     /// The device did not apply a change.
@@ -25,6 +28,8 @@ impl From<&Error> for Problem {
             Error::Timeout(_) => Self::Timeout,
             Error::Unsupported => Self::Unsupported,
             Error::Io(e) => Self::Connection(e.to_string()),
+            Error::NoCamera => Self::NoCamera,
+            Error::CameraOffline => Self::CameraOffline,
             Error::Outdated => Self::Outdated,
             Error::Ignored => Self::Ignored,
             Error::NotKept(e) => Self::NotKept(e.to_string()),

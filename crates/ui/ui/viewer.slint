@@ -252,16 +252,19 @@ component Status inherits Rectangle {
     in property <string> text;
     Rectangle {
         width: min(root.width * 0.9, label.preferred-width + 12px);
-        height: label.preferred-height + 8px;
+        height: min(root.height, label.preferred-height + 8px);
         border-radius: 3px;
         background: #000000a0;
         label := Text {
             width: parent.width - 12px;
+            height: parent.height;
             text: root.text;
             color: #c3cbd2;
+            font-size: root.width < 240px ? 11px : 14px;
+            overflow: elide;
             horizontal-alignment: center;
             vertical-alignment: center;
-            wrap: word-wrap;
+            wrap: root.height < 36px ? no-wrap : word-wrap;
         }
     }
 }
@@ -304,7 +307,12 @@ component TileView inherits Rectangle {
         border-width: root.selected || root.tile.alarm != "" ? 2px : 1px;
         border-color: root.tile.alarm != "" ? #f0a030 : root.selected ? #3d8bfd : #24282c;
     }
-    if root.tile.status != "": Status { text: root.tile.status; }
+    if root.tile.status != "": Status {
+        // Clear of the name.
+        y: caption.y + caption.height;
+        height: parent.height - self.y - 2px;
+        text: root.tile.status;
+    }
     caption := Caption {
         x: 6px;
         y: 6px;

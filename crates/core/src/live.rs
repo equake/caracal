@@ -15,6 +15,8 @@ use tokio::task::JoinHandle;
 const QUEUE: usize = 8;
 const RETRY_MIN: Duration = Duration::from_secs(1);
 const RETRY_MAX: Duration = Duration::from_secs(30);
+/// How often to look for a camera where there was none.
+const RECHECK_EMPTY: Duration = Duration::from_secs(300);
 /// A decoder failing this many times in a row is broken, not fed bad data. Android
 /// takes the hardware decoder away from apps when it needs it elsewhere.
 const MAX_ERRORS: u32 = 10;
@@ -29,7 +31,8 @@ pub enum State {
         on_gpu: bool,
     },
     Retrying(Problem),
-    /// Retrying cannot help, e.g. wrong password (and could lock the account).
+    /// Retrying cannot help, e.g. wrong password (and could lock the account), or only does
+    /// once someone connects the camera.
     Failed(Problem),
 }
 
@@ -131,6 +134,13 @@ async fn network_loop(
             Ok(()) => Problem::Ended,
             Err(e @ (Error::Auth | Error::Unsupported)) => {
                 return shared.set_state(State::Failed(Problem::from(&e)));
+            }
+            Err(e @ (Error::NoCamera | Error::CameraOffline)) => {
+                let empty = matches!(e, Error::NoCamera);
+                shared.set_state(State::Failed(Problem::from(&e)));
+                tokio::time::sleep(if empty { RECHECK_EMPTY } else { RETRY_MAX }).await;
+                delay = RETRY_MIN;
+                continue;
             }
             Err(e) => {
                 log::warn!("channel {}: {e}", channel.0);

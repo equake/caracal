@@ -570,3 +570,9 @@ msgstr "Alterar no dispositivo"
 
 msgid "Change {}"
 msgstr "Alterar {}"
+
+msgid "No camera"
+msgstr "Sem câmera"
+
+msgid "Offline"
+msgstr "Offline"

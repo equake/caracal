@@ -64,7 +64,12 @@ impl dev::Details for XmeyeDevice {
         let title = titles[channel.0 as usize].as_str().map(|t| Value::Text(t.to_owned()));
         // Unlike the others, it does not exist for a single channel.
         let encode = reader.get(msg::CONFIG_GET, "Simplify.Encode").await?;
-        let encode = &encode[channel.0 as usize];
+        let mut encode = take(&mut { encode }, channel.0 as usize);
+        if encode.is_null() && self.info.channels.len() > 1 {
+            // Of a network camera, in recorders.
+            let name = format!("NetUse.DigitalEncode.[{}]", channel.0);
+            encode = take(&mut reader.get(msg::CONFIG_GET, &name).await?, 0);
+        }
         let motion = reader.of_channel("Detect.MotionDetect", channel.0).await?;
         let mut people = reader.of_channel("Detect.HumanDetection", channel.0).await?;
         if people.is_null() {

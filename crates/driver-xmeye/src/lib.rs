@@ -2,7 +2,8 @@
 
 mod details;
 
-use std::sync::Arc;
+use std::collections::HashSet;
+use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::Duration;
 
 use async_trait::async_trait;
@@ -45,6 +46,13 @@ impl dev::Driver for XmeyeDriver {
                 Err(_) => log::warn!("the camera takes too long to tell about itself"),
             }
         }
+        let mut doubtful = HashSet::new();
+        if conn.info().channels > 1 {
+            let status = tokio::time::timeout(ABOUT_TIMEOUT, channel_status(&mut conn)).await;
+            let status = status.unwrap_or_else(|_| Ok(vec![])).unwrap_or_default();
+            let absent = |s: &Status| *s != Status::Present;
+            doubtful = (0..).zip(&status).filter(|(_, s)| absent(s)).map(|(i, _)| i).collect();
+        }
         let (model, moves, presets) = camera;
         let channels = (0..conn.info().channels)
             .map(|i| dev::Channel {
@@ -62,6 +70,7 @@ impl dev::Driver for XmeyeDriver {
         Ok(Arc::new(XmeyeDevice {
             info: dev::DeviceInfo { model: conn.info().device_type.clone(), channels },
             endpoint: endpoint.clone(),
+            doubtful: Arc::new(Mutex::new(doubtful)),
         }))
     }
 
@@ -80,6 +89,37 @@ impl dev::Driver for XmeyeDriver {
 struct XmeyeDevice {
     endpoint: dev::Endpoint,
     info: dev::DeviceInfo,
+    /// Channels that may have no camera. A recorder accepts to send their video, and then
+    /// sends nothing, so it has to be asked first.
+    doubtful: Doubtful,
+}
+
+type Doubtful = Arc<Mutex<HashSet<u16>>>;
+
+/// The guarded values are always valid, so a poisoned lock is still usable.
+fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
+    m.lock().unwrap_or_else(|e| e.into_inner())
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Status {
+    /// As far as the recorder tells.
+    Present,
+    Offline,
+    Empty,
+}
+
+/// Of each channel of a recorder. Measured in a real one.
+async fn channel_status(conn: &mut dvrip::Connection<TcpStream>) -> dvrip::Result<Vec<Status>> {
+    const NAME: &str = "NetWork.ChnStatus";
+    let answer = conn.request(dvrip::msg::CONFIG_GET, NAME, None).await?;
+    let all = answer[NAME].as_array().map(Vec::as_slice).unwrap_or_default();
+    let status = |channel: &serde_json::Value| match channel["Status"].as_str() {
+        Some("NoConfig") => Status::Empty,
+        Some("Offline") => Status::Offline,
+        _ => Status::Present,
+    };
+    Ok(all.iter().map(status).collect())
 }
 
 impl dev::Device for XmeyeDevice {
@@ -206,17 +246,38 @@ impl dev::Live for XmeyeDevice {
             dev::StreamKind::Main => dvrip::StreamType::Main,
             dev::StreamKind::Sub => dvrip::StreamType::Extra1,
         };
-        let conn = login(&self.endpoint).await?;
-        Ok(Box::new(LiveStream(conn.monitor(channel.0, stream).await.map_err(convert)?)))
+        let mut conn = login(&self.endpoint).await?;
+        if self.info.channels.len() > 1 && lock(&self.doubtful).contains(&channel.0) {
+            match channel_status(&mut conn).await {
+                Ok(all) => match all.get(usize::from(channel.0)) {
+                    Some(Status::Empty) => return Err(dev::Error::NoCamera),
+                    Some(Status::Offline) => return Err(dev::Error::CameraOffline),
+                    Some(Status::Present) | None => {}
+                },
+                Err(dvrip::Error::Ret(_)) => {}
+                // Some firmware hangs up on what it does not know.
+                Err(_) => conn = login(&self.endpoint).await?,
+            }
+        }
+        let monitor = conn.monitor(channel.0, stream).await.map_err(convert)?;
+        Ok(Box::new(LiveStream { monitor, channel: channel.0, doubtful: self.doubtful.clone() }))
     }
 }
 
-struct LiveStream(dvrip::Monitor<TcpStream>);
+struct LiveStream {
+    monitor: dvrip::Monitor<TcpStream>,
+    channel: u16,
+    doubtful: Doubtful,
+}
 
 #[async_trait]
 impl dev::MediaStream for LiveStream {
     async fn next(&mut self) -> dev::Result<Option<dev::MediaPacket>> {
-        Ok(self.0.next_frame().await.map_err(convert)?.map(|f| match f {
+        let frame = self.monitor.next_frame().await;
+        if matches!(frame, Err(_) | Ok(None)) {
+            lock(&self.doubtful).insert(self.channel);
+        }
+        Ok(frame.map_err(convert)?.map(|f| match f {
             dvrip::Frame::Video { codec, key, data } => dev::MediaPacket::Video(dev::VideoPacket {
                 codec: match codec {
                     dvrip::Codec::H264 => dev::VideoCodec::H264,

@@ -220,14 +220,25 @@ impl Sim {
         let disk = json!({"PartNumber": 1, "PlysicalNo": 0, "Partition": [
             {"Status": 0, "TotalSpace": "0x000e8e00", "RemainSpace": "0x00003a00"},
             {"Status": 0, "TotalSpace": "0x000e8e00", "RemainSpace": "0x00000000"}]});
+        let encode = json!({
+            "MainFormat": video("H.265", "4M", 4096, 5),
+            "ExtraFormat": video("H.264", "D1", 512, 3)});
+        // Recorders have that of each camera under a name of its own.
+        let digital = |name: &str| {
+            let n = name.strip_prefix("NetUse.DigitalEncode.[")?.strip_suffix(']')?;
+            n.parse().ok().filter(|n: &u16| *n < self.channels)
+        };
+        let recorder = self.channels > 1;
         Some(match name.as_str()? {
+            name if recorder && digital(name).is_some() => json!([encode]),
+            "NetWork.ChnStatus" if recorder => {
+                all(json!({"ChnName": "D01", "CurRes": "4M/D1", "Status": "Connected"}))
+            }
             "ChannelTitle" => (1..=self.channels).map(|i| format!("Cam {i}")).collect(),
             "StorageInfo" => json!([disk]),
             "NetWork.NetCommon" => json!({"HostName": "Simulator", "TCPPort": 34567}),
             "General.General" => json!({"MachineName": "SIM", "OverWrite": "OverWrite"}),
-            "Simplify.Encode" => all(json!({
-                "MainFormat": video("H.265", "4M", 4096, 5),
-                "ExtraFormat": video("H.264", "D1", 512, 3)})),
+            "Simplify.Encode" if !recorder => all(encode),
             "Detect.MotionDetect.[0]" => json!({"Enable": true, "Level": 4}),
             "Detect.MotionDetect" => all(json!({"Enable": false, "Level": 3})),
             // As recorders call it.

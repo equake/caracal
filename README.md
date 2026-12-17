@@ -133,6 +133,7 @@ scripts/bench.sh samples/sub.h265 1    # 9 cameras plus one main stream
 
 ## To do later
 
+- On Android, the back key leaves the app if a list of choices is open.
 - An editor for the settings without a screen of their own, which vary with the firmware.
   First as the text (JSON) the device keeps, for advanced users. The idea is for these
   screens to be built dynamically, from what each device says it has.

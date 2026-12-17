@@ -5,7 +5,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use anyhow::{Context, Result};
-use nvr_dvrip_sim::{Clip, Sim, answer_searches};
+use nvr_dvrip_sim::{Clip, Settings, Sim, answer_searches};
 
 const PORT: u16 = 34567;
 const SEARCH_PORT: u16 = 34569;
@@ -25,6 +25,17 @@ async fn main() -> Result<()> {
             println!("{command:?}");
         }
     });
+    let settings = Settings::default();
+    if std::env::var_os("SIM_ABSENT").is_some() && channels > 2 {
+        // The last two, as seen in a real recorder.
+        let status = |i| match channels - i {
+            1 => "NoConfig",
+            2 => "Offline",
+            _ => "Connected",
+        };
+        let all = (0..channels).map(|i| serde_json::json!({ "Status": status(i) })).collect();
+        settings.changed.lock().unwrap().insert("NetWork.ChnStatus".into(), all);
+    }
     let sim = Sim {
         channels,
         password_hash: "tlJwpbo6".into(),
@@ -41,7 +52,7 @@ async fn main() -> Result<()> {
             (2, "VideoLoss", false),
         ],
         event_interval: Duration::from_secs(6),
-        settings: Default::default(),
+        settings,
     };
     let listener = tokio::net::TcpListener::bind(("127.0.0.1", PORT)).await?;
     println!("listening on {}", listener.local_addr()?);
