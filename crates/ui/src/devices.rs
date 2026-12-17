@@ -666,6 +666,42 @@ mod tests {
         assert_eq!(level(&view), 3.0);
     }
 
+    /// The keys work with the panel open, and after closing it.
+    async fn keys(w: &Main) {
+        use slint::platform::{Key, WindowEvent};
+        let send = |event| w.window().dispatch_event(event);
+        let press = |key: Key| {
+            let text = slint::SharedString::from(key);
+            send(WindowEvent::KeyPressed { text: text.clone() });
+            send(WindowEvent::KeyReleased { text });
+        };
+        send(WindowEvent::WindowActiveChanged(true));
+        for closing in [Key::F11, Key::Escape] {
+            w.set_arranging(true);
+            // Moves the focus into the panel.
+            press(Key::Tab);
+            press(closing);
+            assert!(!w.get_arranging());
+            // Lets the change handlers run.
+            tokio::task::yield_now().await;
+            until("keys", || {
+                let page = w.get_page_number();
+                press(if page == 0 { Key::RightArrow } else { Key::LeftArrow });
+                w.get_page_number() != page
+            })
+            .await;
+            if w.get_immersive() {
+                press(Key::F11);
+            }
+            assert!(!w.get_immersive());
+        }
+        w.set_arranging(true);
+        press(Key::F11);
+        assert!(w.get_immersive() && !w.get_arranging());
+        press(Key::F11);
+        assert!(!w.get_immersive());
+    }
+
     async fn scenario(rt: &tokio::runtime::Runtime, dir: &Path) {
         let file = dir.join("devices.json");
         let vault = Arc::new(FakeVault::default());
@@ -730,6 +766,8 @@ mod tests {
         w.invoke_set_per_page(4);
         assert_eq!(names(&w), ["Cam 0", "Cam 2", "Cam 3", "Cam 5"]);
         assert!(w.invoke_back_key() && !w.get_arranging() && w.get_page() == Page::Viewer);
+        keys(&w).await;
+        assert_eq!((names(&w).len(), w.get_page_number()), (4, 0));
         w.invoke_step(true);
         assert_eq!((names(&w), w.get_page_number()), (vec!["Cam 4".to_owned()], 1));
         w.invoke_step(true);

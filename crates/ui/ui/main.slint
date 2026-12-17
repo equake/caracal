@@ -333,17 +333,21 @@ export component Main inherits Window {
         keys.focus();
     }
     changed page => { keys.focus(); }
+    // What had the focus may be gone with the panel.
+    changed arranging => { if (!root.arranging) { keys.focus(); } }
 
     keys := FocusScope {
         capture-key-pressed(event) => {
             if ((event.text == Key.Escape || event.text == Key.Back) && root.back-key()) {
                 return accept;
             }
+            if (root.page == Page.viewer && event.text == Key.F11) {
+                root.arranging = false;
+                root.set-immersive(!root.immersive);
+                return accept;
+            }
+            // The panel uses the arrows itself.
             if (root.page == Page.viewer && !root.arranging) {
-                if (event.text == Key.F11) {
-                    root.set-immersive(!root.immersive);
-                    return accept;
-                }
                 if (event.text == Key.LeftArrow || event.text == Key.PageUp) {
                     root.step(false);
                     return accept;
