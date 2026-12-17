@@ -63,7 +63,7 @@ recognized, `cargo run -p nvr-dvrip --example ask` shows what it tells about its
 how the device is set up. What the device does not tell, or tells in a way the app does not
 know, is left out. What has a pencil can be changed in the device: the names of the cameras,
 the video (only to what the device says it can do), the detection of motion and people, when
-to record, the clock and what to do when the disk is full. Before a change, the app copies the
+to record and its weekly schedule, the clock and what to do when the disk is full. Before a change, the app copies the
 old settings to the folder `backups`, next to its list of devices, and without that copy it
 changes nothing (the clock has none). Afterwards it reads them again, since some devices
 accept a change and ignore it.

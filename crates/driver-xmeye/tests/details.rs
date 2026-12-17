@@ -154,6 +154,8 @@ async fn changes_video_detection_and_recording() {
     let (device, kept) = (start(settings.clone()).await, Kept::default());
     let details = device.details().unwrap();
     let text = |t: &str| Value::Text(t.into());
+    let mut week: [Vec<Span>; 7] = Default::default();
+    week[2] = vec![Span { from: 480, to: 1080, always: false, motion: true, sensor: false }];
     for (topic, field, to) in [
         (Topic::MainStream, Field::Codec, text("H.264")),
         (Topic::MainStream, Field::Resolution, text("1080P")),
@@ -163,6 +165,7 @@ async fn changes_video_detection_and_recording() {
         (Topic::SubStream, Field::BitRate, Value::Kbps(300)),
         (Topic::Motion, Field::Enabled, Value::On(true)),
         (Topic::People, Field::Sensitivity, Value::Number(3)),
+        (Topic::Recordings, Field::Schedule, Value::Week(Box::new(week))),
         (Topic::Recordings, Field::RecordMode, Value::Word(Word::RecordAlways)),
         (Topic::Recordings, Field::FileLength, Value::Minutes(30)),
     ] {
@@ -171,7 +174,7 @@ async fn changes_video_detection_and_recording() {
         let item = items.iter().find(|i| i.field == field).unwrap();
         match item.edit.as_ref().unwrap() {
             Edit::Choice(all) => assert!(all.contains(&to) && all.contains(&item.value), "{all:?}"),
-            Edit::Range(..) => {}
+            Edit::Range(..) | Edit::Week(2) => {}
             other => panic!("{other:?}"),
         }
         let from = item.value.clone();
@@ -188,7 +191,7 @@ async fn changes_video_detection_and_recording() {
     assert_eq!(changed["Detect.MotionDetect"][0]["Enable"], false);
     assert_eq!(changed["Record"][0]["RecordMode"], "ConfigRecord");
     assert_eq!(changed["Record"][1]["RecordMode"], "ManualRecord");
-    assert_eq!(kept.lock().unwrap().len(), 10);
+    assert_eq!(kept.lock().unwrap().len(), 11);
 }
 
 #[tokio::test]

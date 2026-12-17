@@ -2,8 +2,9 @@
 
 import { Button, LineEdit } from "std-widgets.slint";
 import { ChoiceBox, IconButton, Message } from "common.slint";
+import { Texts } from "texts.slint";
 
-export enum EditKind { none, text, number, choice, clock }
+export enum EditKind { none, text, number, choice, week, clock }
 
 export struct DetailRow {
     label: string,
@@ -27,6 +28,33 @@ export struct DetailGroup {
     rows: [DetailRow],
 }
 
+export struct PeriodRow {
+    // Positions in the lists.
+    from: int,
+    to: int,
+    kind: int,
+}
+
+// The weekly schedule being edited.
+export global Schedule {
+    in property <[string]> times;
+    in property <int> day;
+    // Of that day.
+    in property <[PeriodRow]> periods;
+    in property <bool> full;
+    in property <bool> possible;
+    in property <bool> changed;
+    // The whole week.
+    in property <string> text;
+    callback open(/* group */ int, /* item */ int);
+    callback select(/* day */ int);
+    callback add;
+    callback remove(/* period */ int);
+    callback set(/* period */ int, PeriodRow);
+    callback copy-to-all;
+    callback copy-to-workdays;
+}
+
 // Changes to what is shown.
 export global Changes {
     in property <bool> saving;
@@ -37,6 +65,124 @@ export global Changes {
     // Counts the times that the device told how it is.
     in property <int> told;
     callback save(/* group */ int, /* item */ int, /* for a text */ string, /* otherwise */ int);
+}
+
+component DayButton inherits Rectangle {
+    in property <string> text;
+    in property <bool> checked;
+    in property <bool> enabled;
+    callback clicked <=> touch.clicked;
+    height: 36px;
+    border-radius: 4px;
+    background: root.checked ? #b8c4e0 : touch.has-hover ? #3d444b : #30363c;
+    accessible-role: button;
+    accessible-label: root.text;
+    accessible-enabled: root.enabled;
+    accessible-checkable: true;
+    accessible-checked: root.checked;
+    accessible-action-default => { touch.clicked(); }
+    touch := TouchArea { enabled: root.enabled; }
+    Text {
+        text: root.text;
+        color: root.checked ? black : white;
+        font-size: 13px;
+        overflow: elide;
+        horizontal-alignment: center;
+        vertical-alignment: center;
+        width: 100%;
+        height: 100%;
+    }
+}
+
+component WeekEditor inherits VerticalLayout {
+    property <[string]> kinds: [Texts.word-always(), Texts.on-motion(), Texts.on-sensor(), Texts.on-motion-or-sensor()];
+    spacing: 8px;
+    HorizontalLayout {
+        spacing: 4px;
+        for i in 7: DayButton {
+            horizontal-stretch: 1;
+            min-width: 0px;
+            preferred-width: 0px;
+            text: Texts.day(i);
+            checked: Schedule.day == i;
+            enabled: !Changes.saving;
+            clicked => { Schedule.select(i); }
+        }
+    }
+    if Schedule.periods.length == 0: Text {
+        text: @tr("Nothing is recorded on this day.");
+        color: #9aa4ad;
+        font-size: 13px;
+        wrap: word-wrap;
+    }
+    for period[i] in Schedule.periods: Rectangle {
+        border-radius: 4px;
+        background: #1a1d20;
+        VerticalLayout {
+            padding: 6px;
+            spacing: 6px;
+            HorizontalLayout {
+                spacing: 6px;
+                ChoiceBox {
+                    accessible-label: @tr("Start of period {}", i + 1);
+                    horizontal-stretch: 1;
+                    min-width: 0px;
+                    preferred-width: 0px;
+                    enabled: !Changes.saving;
+                    model: Schedule.times;
+                    value: period.from;
+                    selected => { Schedule.set(i, { from: self.current-index, to: period.to, kind: period.kind }); }
+                }
+                Text { text: "–"; color: white; vertical-alignment: center; }
+                ChoiceBox {
+                    accessible-label: @tr("End of period {}", i + 1);
+                    horizontal-stretch: 1;
+                    min-width: 0px;
+                    preferred-width: 0px;
+                    enabled: !Changes.saving;
+                    model: Schedule.times;
+                    value: period.to;
+                    selected => { Schedule.set(i, { from: period.from, to: self.current-index, kind: period.kind }); }
+                }
+                IconButton {
+                    label: @tr("Remove period {}", i + 1);
+                    icon: "M 6 6 L 18 18 M 18 6 L 6 18";
+                    enabled: !Changes.saving;
+                    clicked => { Schedule.remove(i); }
+                }
+            }
+            ChoiceBox {
+                accessible-label: @tr("What to record in period {}", i + 1);
+                enabled: !Changes.saving;
+                model: root.kinds;
+                value: period.kind;
+                selected => { Schedule.set(i, { from: period.from, to: period.to, kind: self.current-index }); }
+            }
+        }
+    }
+    HorizontalLayout {
+        alignment: start;
+        Button {
+            text: @tr("Add a period");
+            enabled: !Schedule.full && !Changes.saving;
+            clicked => { Schedule.add(); }
+        }
+    }
+    Text { text: @tr("Use this day also for"); color: #9aa4ad; font-size: 13px; }
+    HorizontalLayout {
+        spacing: 8px;
+        alignment: start;
+        Button {
+            text: @tr("Monday to Friday");
+            enabled: !Changes.saving;
+            clicked => { Schedule.copy-to-workdays(); }
+        }
+        Button {
+            text: Texts.every-day();
+            enabled: !Changes.saving;
+            clicked => { Schedule.copy-to-all(); }
+        }
+    }
 }
 
 component Editor inherits Rectangle {
@@ -54,8 +200,9 @@ component Editor inherits Rectangle {
     property <string> new: root.detail.edit == EditKind.text ? root.typed
         : root.numeric ? root.typed + " " + root.detail.unit
         : root.detail.edit == EditKind.choice ? root.detail.choices[root.chosen]
+        : root.detail.edit == EditKind.week ? Schedule.text
         : @tr("the time here, now");
-    property <bool> valid: root.fits && root.new != root.detail.value && root.new != ""
+    property <bool> valid: root.detail.edit == EditKind.week ? Schedule.changed : root.fits && root.new != root.detail.value && root.new != ""
         && !(root.numeric && root.typed == root.detail.number);
     border-radius: 6px;
     background: #24282c;
@@ -88,8 +235,12 @@ component Editor inherits Rectangle {
             value: root.detail.choice;
             selected => { root.chosen = self.current-index; }
         }
+        if root.detail.edit == EditKind.week: WeekEditor { }
         Text {
-            text: !root.fits ? (root.numeric
+            text: root.detail.edit == EditKind.week
+                ? (Schedule.possible ? Schedule.text
+                    : @tr("A period must end after it starts. Split in two one that goes past midnight."))
+                : !root.fits ? (root.numeric
                     ? @tr("Use a number from {} to {}", root.detail.from, root.detail.limit)
                     : @tr("Use up to {} characters", root.detail.limit))
                 : root.detail.value + " → " + (root.valid ? root.new : "…");
@@ -174,6 +325,7 @@ export component DetailList inherits VerticalLayout {
                     icon: "M 4 20 L 5 16 L 16 5 L 19 8 L 8 19 Z";
                     enabled: !Changes.saving;
                     clicked => {
+                        if row.edit == EditKind.week { Schedule.open(g, row.item); }
                         root.group = g;
                         root.item = row.item;
                     }

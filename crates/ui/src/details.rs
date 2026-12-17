@@ -4,6 +4,7 @@ use chrono::{Datelike, NaiveDate, NaiveDateTime, TimeDelta, Timelike};
 use nvr_device::{Change, ChannelId, DateTime, Edit, Field, Group, Item, Span, Topic, Value, Word};
 use slint::{Model, ModelRc, SharedString, VecModel};
 
+use crate::week::Draft;
 use crate::{DetailGroup, DetailRow, EditKind, Texts};
 
 /// `now` is the clock of this computer when the answer came.
@@ -66,6 +67,7 @@ fn row(texts: &Texts, item: &Item) -> DetailRow {
                 row.limit = *to as i32;
             }
         }
+        Some(Edit::Week(_)) => row.edit = EditKind::Week,
         Some(Edit::Clock) => row.edit = EditKind::Clock,
     }
     row
@@ -84,13 +86,14 @@ fn amount(value: &Value) -> Option<(u64, &'static str)> {
 }
 
 /// What the user asks for, or `None` if it makes no sense. `typed` is for texts and numbers,
-/// and `chosen` for choices. `channel` is whose `groups` are, or else the device's.
+/// `chosen` for choices and `week` for schedules. `channel` is whose `groups` are, or else the device's.
 pub fn change(
     groups: &[Group],
     channel: Option<ChannelId>,
     (group, item): (i32, i32),
     typed: &str,
     chosen: i32,
+    week: &Draft,
 ) -> Option<Change> {
     let group = groups.get(usize::try_from(group).ok()?)?;
     let item = group.items.get(usize::try_from(item).ok()?)?;
@@ -112,6 +115,7 @@ pub fn change(
                 _ => return None,
             }
         }
+        Edit::Week(_) => Value::Week(Box::new(week.week()?)),
         Edit::Clock => Value::Time(now()),
     };
     let (topic, field, from) = (group.topic, item.field, item.value.clone());
@@ -241,9 +245,13 @@ fn bytes(n: u64) -> String {
     }
 }
 
+/// Of minutes since midnight.
+pub fn clock(m: u16) -> String {
+    format!("{:02}:{:02}", m / 60, m % 60)
+}
+
 /// One line for each run of equal days.
-fn week(t: &Texts, days: &[Vec<Span>; 7]) -> String {
-    let clock = |m: u16| format!("{:02}:{:02}", m / 60, m % 60);
+pub fn week(t: &Texts, days: &[Vec<Span>; 7]) -> String {
     let day = |spans: &[Span]| {
         if spans.is_empty() {
             return t.invoke_word_never().to_string();
@@ -307,7 +315,8 @@ mod tests {
             ],
         }];
         let to = |item, typed, chosen| {
-            change(&groups, Some(ChannelId(0)), (0, item), typed, chosen).map(|c| c.to)
+            change(&groups, Some(ChannelId(0)), (0, item), typed, chosen, &Draft::default())
+                .map(|c| c.to)
         };
         assert_eq!(to(0, " 2048 ", 0), Some(Value::Kbps(2048)));
         for bad in ["", "31", "16385", "4096", "-5", "20.5", "2k", "99999999999999999999999"] {

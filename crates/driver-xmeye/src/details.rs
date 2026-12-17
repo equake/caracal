@@ -158,6 +158,8 @@ fn path(topic: Topic, field: Field) -> Option<String> {
     };
     let path = match (field, topic) {
         (Field::Name, Topic::Camera) => "",
+        // In more than one place.
+        (Field::Schedule, Topic::Recordings) => "",
         (Field::WhenFull, _) => "/OverWrite",
         (Field::Enabled, _) if stream.is_some() => "/VideoEnable",
         (Field::Enabled, _) => "/Enable",
@@ -217,6 +219,7 @@ fn read(field: Field, v: &Json) -> Option<Value> {
             let known = WORDS.iter().find(|(name, _)| v == name);
             known.map(|(_, word)| Value::Word(*word)).or_else(|| text(v))
         }
+        Field::Schedule => week(v),
         _ => text(v),
     }
 }
@@ -224,6 +227,7 @@ fn read(field: Field, v: &Json) -> Option<Value> {
 /// The opposite, written in the same way as the old one.
 fn written(to: &Value, old: &Json) -> Option<Json> {
     match to {
+        Value::Week(to) => with_week(to, old),
         Value::Text(text) => old.is_string().then(|| json!(text)),
         Value::Word(word) => WORDS.iter().find(|(_, w)| w == word).map(|(name, _)| json!(name)),
         Value::On(on) if old.is_boolean() => Some(json!(on)),
@@ -252,7 +256,10 @@ fn settings(topic: Topic, fields: &[Field], block: &Json, ability: Option<&Abili
     };
     let item = |field: &Field| {
         let value = value(*field)?;
-        let edit = edit(topic, *field, &value, ability);
+        let edit = match field {
+            Field::Schedule => Some(Edit::Week(parts(block))),
+            _ => edit(topic, *field, &value, ability),
+        };
         Some(Item { field: *field, value, edit })
     };
     Group { topic, items: fields.iter().filter_map(item).collect() }
@@ -559,6 +566,40 @@ fn week(record: &Json) -> Option<Value> {
     Some(Value::Week(Box::new(week)))
 }
 
+/// How many each day has room for.
+fn parts(record: &Json) -> usize {
+    let lists = |name: &str| record[name].as_array().into_iter().flatten();
+    let sizes = lists("TimeSection").chain(lists("Mask"));
+    sizes.map(|day| day.as_array().map_or(0, Vec::len)).min().unwrap_or(0)
+}
+
+/// Days that are the same stay as they were.
+fn with_week(to: &[Vec<Span>; 7], old: &Json) -> Option<Json> {
+    let Value::Week(now) = week(old)? else { return None };
+    let room = parts(old);
+    let mut record = old.clone();
+    for (i, spans) in to.iter().enumerate().filter(|(i, spans)| now[*i] != **spans) {
+        if spans.len() > room {
+            return None;
+        }
+        for j in 0..room {
+            let span = spans.get(j);
+            let (in_use, from, to) = span.map_or((0, 0, 24 * 60), |s| (1, s.from, s.to));
+            let time = |m: u16| format!("{:02}:{:02}:00", m / 60, m % 60);
+            let what = span.map_or(0, |s| {
+                u64::from(s.always) | u64::from(s.motion) << 1 | u64::from(s.sensor) << 2
+            });
+            let mask = record["Mask"].get_mut(i)?.get_mut(j)?;
+            // There may be more kinds than those known here.
+            let others = if span.is_some() { number(mask)? & !7 } else { 0 };
+            *mask = written(&Value::Number(others | what), mask)?;
+            *record["TimeSection"].get_mut(i)?.get_mut(j)? =
+                json!(format!("{in_use} {}-{}", time(from), time(to)));
+        }
+    }
+    Some(record)
+}
+
 fn minutes(time: &str) -> Option<u16> {
     let mut parts = time.trim().split(':').map(|p| p.parse::<u16>().ok());
     let (hour, minute) = (parts.next()??, parts.next()??);
@@ -639,6 +680,24 @@ mod tests {
             week[6],
             [span(0, 360, false, false, true), span(1110, 1440, false, true, false)]
         );
+
+        // Only the days that change are written.
+        let mut new = week.clone();
+        new[1] = vec![span(480, 1080, false, true, false)];
+        new[2] = vec![];
+        let changed = with_week(&new, &record).unwrap();
+        assert_eq!(super::week(&changed), Some(Value::Week(new.clone())));
+        assert_eq!(
+            changed["TimeSection"][1],
+            json!(["1 08:00:00-18:00:00", "0 00:00:00-24:00:00"])
+        );
+        assert_eq!(changed["Mask"][1], json!(["0x00000002", "0x00000000"]));
+        for i in [0, 3, 4, 5, 6] {
+            assert_eq!(changed["TimeSection"][i], record["TimeSection"][i]);
+            assert_eq!(changed["Mask"][i], record["Mask"][i]);
+        }
+        new[1] = vec![span(0, 60, true, true, true); 3];
+        assert_eq!(with_week(&new, &record), None, "no room");
     }
 
     #[test]
