@@ -27,6 +27,12 @@ linux() {
   deps=$(cd "$work" && dpkg-shlibdeps -O "$OLDPWD/$root/usr/bin/caracal" | sed -n 's/^shlibs:Depends=//p')
   rm -r "$work"
   [ -n "$deps" ]
+  local glibc
+  glibc=$(sed -n 's/.*libc6 (>= \([0-9.]*\)).*/\1/p' <<<"$deps")
+  if ! dpkg --compare-versions "$glibc" le "${MAX_GLIBC:-999}"; then
+    echo "it needs glibc $glibc, newer than $MAX_GLIBC" >&2
+    exit 1
+  fi
   mkdir "$root/DEBIAN"
   # The second line is loaded while running, so the tool does not see it.
   cat >"$root/DEBIAN/control" <<END

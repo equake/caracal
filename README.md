@@ -82,9 +82,10 @@ routers or VLANs; type the address in that case. `cargo run -p nvr-dvrip --examp
 shows the raw result.
 
 `scripts/package.sh` then packs it for the system it runs on: `.deb` and `.tar.gz`, `.dmg`,
-or a Windows installer (with Inno Setup). CI does it for the three and opens the app
-from each package; pushing a tag such as `v0.2.0`, equal to the version in `Cargo.toml`,
-leaves them in a draft release. The `.deb` needs Ubuntu 24.04 or Debian 13, the `.dmg` an
+or a Windows installer (with Inno Setup). CI packs and opens the app from the package, on
+pull requests only for Linux. For the three systems, start the workflow by hand (Actions >
+CI > Run workflow); pushing a tag such as `v0.2.0`, equal to the version in `Cargo.toml`,
+also leaves them in a draft release. The `.deb` needs Ubuntu 24.04 or Debian 13, the `.dmg` an
 Apple silicon Mac with macOS 12. Nothing is signed yet, so macOS blocks the first start
 (System Settings > Privacy & Security > Open Anyway) and Windows may warn.
 
