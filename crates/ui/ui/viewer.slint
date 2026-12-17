@@ -1,0 +1,515 @@
+// The pictures of a connected device.
+
+import { CheckBox, ComboBox, ScrollView } from "std-widgets.slint";
+import { Message } from "common.slint";
+
+export struct Tile {
+    name: string,
+    status: string,
+    video: image,
+}
+
+export struct ChannelEntry {
+    // Position in the device's own list.
+    index: int,
+    name: string,
+    shown: bool,
+}
+
+component IconButton inherits Rectangle {
+    in property <string> label;
+    // Drawn in a 24x24 box.
+    in property <string> icon;
+    in property <bool> enabled: true;
+    in property <bool> checked;
+    callback clicked <=> touch.clicked;
+    width: 40px;
+    height: 32px;
+    border-radius: 4px;
+    background: root.checked || touch.pressed ? #3d444b : touch.has-hover ? #24282c : transparent;
+    opacity: root.enabled ? 1 : 0.35;
+    accessible-role: button;
+    accessible-label: root.label;
+    accessible-enabled: root.enabled;
+    accessible-action-default => { touch.clicked(); }
+
+    touch := TouchArea { enabled: root.enabled; }
+    Path {
+        width: 24px;
+        height: 24px;
+        viewbox-width: 24;
+        viewbox-height: 24;
+        stroke: white;
+        stroke-width: 2px;
+        commands: root.icon;
+    }
+}
+
+component Caption inherits Rectangle {
+    in property <string> text <=> label.text;
+    width: label.preferred-width + 10px;
+    height: label.preferred-height + 4px;
+    border-radius: 3px;
+    background: #000000a0;
+    label := Text {
+        color: white;
+        font-size: 12px;
+    }
+}
+
+// In the middle of its parent, readable over a picture.
+component Status inherits Rectangle {
+    in property <string> text;
+    Rectangle {
+        width: min(root.width * 0.9, label.preferred-width + 12px);
+        height: label.preferred-height + 8px;
+        border-radius: 3px;
+        background: #000000a0;
+        label := Text {
+            width: parent.width - 12px;
+            text: root.text;
+            color: #c3cbd2;
+            horizontal-alignment: center;
+            vertical-alignment: center;
+            wrap: word-wrap;
+        }
+    }
+}
+
+component TileView inherits Rectangle {
+    in property <Tile> tile;
+    in property <bool> selected;
+    callback clicked <=> touch.clicked;
+    callback pointer-moved;
+    background: #101214;
+    border-width: root.selected ? 2px : 1px;
+    border-color: root.selected ? #3d8bfd : #24282c;
+    clip: true;
+    accessible-role: button;
+    accessible-label: root.tile.name;
+    accessible-action-default => { touch.clicked(); }
+
+    Image {
+        x: parent.border-width;
+        y: parent.border-width;
+        width: parent.width - 2 * parent.border-width;
+        height: parent.height - 2 * parent.border-width;
+        source: root.tile.video;
+        image-fit: contain;
+    }
+    if root.tile.status != "": Status { text: root.tile.status; }
+    Caption {
+        x: 6px;
+        y: 6px;
+        text: root.tile.name;
+    }
+    touch := TouchArea {
+        pointer-event(event) => { root.pointer-moved(); }
+    }
+}
+
+// A picture that can be magnified: wheel or pinch, drag, double click.
+component ZoomView inherits Rectangle {
+    in property <Tile> tile;
+    // Changing it shows the whole picture again.
+    in property <int> channel;
+    callback pointer-moved;
+    out property <float> zoom: 1;
+    // The point of the picture, from 0 to 1, at the center of the view.
+    property <float> cx: 0.5;
+    property <float> cy: 0.5;
+    property <float> max-zoom: 12;
+
+    property <float> ratio: root.tile.video.height > 0
+        ? root.tile.video.width / root.tile.video.height : 16 / 9;
+    // Size of the whole picture when it just fits.
+    property <length> fit-width: max(1px, min(root.width, root.height * root.ratio));
+    property <length> fit-height: root.fit-width / root.ratio;
+
+    // Keeps the edges of the picture from coming inside the view.
+    pure function limit(center: float, view: length, picture: length) -> float {
+        if (picture <= view) { return 0.5; }
+        clamp(center, view / picture / 2, 1 - view / picture / 2)
+    }
+    function look-at(x: float, y: float) {
+        root.cx = root.limit(x, root.width, root.fit-width * root.zoom);
+        root.cy = root.limit(y, root.height, root.fit-height * root.zoom);
+    }
+    // Keeps what is under the given point of the view in place.
+    function zoom-at(x: length, y: length, zoom: float) {
+        let from-x = (x - root.width / 2) / root.fit-width;
+        let from-y = (y - root.height / 2) / root.fit-height;
+        let px = root.cx + from-x / root.zoom;
+        let py = root.cy + from-y / root.zoom;
+        root.zoom = clamp(zoom, 1, root.max-zoom);
+        root.look-at(px - from-x / root.zoom, py - from-y / root.zoom);
+    }
+    function reset() {
+        root.zoom = 1;
+        root.look-at(0.5, 0.5);
+    }
+    changed channel => { root.reset(); }
+    accessible-role: image;
+    accessible-label: root.tile.name;
+    accessible-value: root.zoom;
+
+    background: #101214;
+    clip: true;
+    Image {
+        property <float> center-x: root.limit(root.cx, root.width, self.width);
+        property <float> center-y: root.limit(root.cy, root.height, self.height);
+        width: root.fit-width * root.zoom;
+        height: root.fit-height * root.zoom;
+        x: root.width / 2 - self.center-x * self.width;
+        y: root.height / 2 - self.center-y * self.height;
+        source: root.tile.video;
+        image-fit: fill;
+    }
+    if root.tile.status != "": Status { text: root.tile.status; }
+
+    pinch := ScaleRotateGestureHandler {
+        property <float> start;
+        property <length> last-x;
+        property <length> last-y;
+        // On touch screens Slint 1.19 reports exp(s - 1) where the fingers spread s times.
+        property <float> spread: Platform.os == OperatingSystemType.macos
+            ? self.scale : max(0.1, 1 + ln(self.scale));
+        started => {
+            self.start = root.zoom;
+            self.last-x = self.center.x;
+            self.last-y = self.center.y;
+        }
+        updated => {
+            // Two fingers also drag the picture along.
+            root.look-at(
+                root.cx - (self.center.x - self.last-x) / (root.fit-width * root.zoom),
+                root.cy - (self.center.y - self.last-y) / (root.fit-height * root.zoom));
+            self.last-x = self.center.x;
+            self.last-y = self.center.y;
+            root.zoom-at(self.center.x, self.center.y, self.start * self.spread);
+        }
+        touch := TouchArea {
+            property <float> start-x;
+            property <float> start-y;
+            mouse-cursor: root.zoom > 1 ? (self.pressed ? grabbing : grab) : default;
+            pointer-event(event) => {
+                if (event.kind == PointerEventKind.down) {
+                    self.start-x = root.cx;
+                    self.start-y = root.cy;
+                }
+                root.pointer-moved();
+            }
+            moved => {
+                root.look-at(
+                    self.start-x - (self.mouse-x - self.pressed-x) / (root.fit-width * root.zoom),
+                    self.start-y - (self.mouse-y - self.pressed-y) / (root.fit-height * root.zoom));
+            }
+            scroll-event(event) => {
+                // One notch of a mouse wheel is 60px.
+                root.zoom-at(self.mouse-x, self.mouse-y, root.zoom * pow(1.004, event.delta-y / 1px));
+                accept
+            }
+            // Slint's double-clicked never fires on touch screens.
+            property <length> tap-x;
+            property <length> tap-y;
+            function near(x1: length, y1: length, x2: length, y2: length) -> bool {
+                abs(x1 - x2) < 24px && abs(y1 - y2) < 24px
+            }
+            clicked => {
+                if (!self.near(self.mouse-x, self.mouse-y, self.pressed-x, self.pressed-y)) {
+                    // The end of a drag.
+                    second-tap.running = false;
+                } else if (!second-tap.running
+                    || !self.near(self.mouse-x, self.mouse-y, self.tap-x, self.tap-y)) {
+                    self.tap-x = self.mouse-x;
+                    self.tap-y = self.mouse-y;
+                    second-tap.running = true;
+                } else {
+                    second-tap.running = false;
+                    if (root.zoom > 1) {
+                        root.reset();
+                    } else {
+                        root.zoom-at(self.mouse-x, self.mouse-y, 3);
+                    }
+                }
+            }
+            second-tap := Timer {
+                interval: 400ms;
+                running: false;
+                triggered => { self.running = false; }
+            }
+        }
+    }
+    Caption {
+        x: 6px;
+        y: 6px;
+        text: root.tile.name + (root.zoom > 1 ? "  " + round(root.zoom * 10) / 10 + "×" : "");
+    }
+}
+
+component Pictures inherits Rectangle {
+    in property <[Tile]> tiles;
+    in property <Tile> focused;
+    in property <int> enlarged;
+    in property <int> channel;
+    in property <int> per-page;
+    in property <bool> immersive;
+    callback select(int);
+    callback pointer-moved;
+
+    property <bool> split: root.enlarged >= 0;
+    property <bool> strip: root.split && !root.immersive && root.tiles.length > 1;
+    // The last page keeps the size of the others.
+    property <int> count: root.split || root.per-page == 0 ? root.tiles.length : root.per-page;
+    property <bool> portrait: root.height > root.width;
+    // Landscape: small pictures in a column on the left. Portrait: below the large one.
+    property <int> columns: max(1, root.split ? (root.portrait ? 3 : 1)
+        : root.portrait ? round(sqrt(root.count) * 0.6) : ceil(sqrt(root.count)));
+    property <int> rows: max(1, ceil(root.count / root.columns));
+    property <length> side: root.strip && !root.portrait
+        ? min(root.width * 0.2, root.height / root.rows * 16 / 9) : 0px;
+    property <length> top: root.strip && root.portrait
+        ? min(root.width * 9 / 16, root.height * 0.6) : 0px;
+    property <length> cell-width: (root.side > 0px ? root.side : root.width) / root.columns;
+    property <length> cell-height: root.portrait
+        ? min((root.height - root.top) / root.rows, root.cell-width * 9 / 16)
+        : root.height / root.rows;
+
+    for tile[i] in !root.split || root.strip ? root.tiles : []: TileView {
+        x: mod(i, root.columns) * root.cell-width;
+        y: root.top + floor(i / root.columns) * root.cell-height;
+        width: root.cell-width;
+        height: root.cell-height;
+        tile: tile;
+        selected: i == root.enlarged;
+        clicked => { root.select(i == root.enlarged ? -1 : i); }
+        pointer-moved => { root.pointer-moved(); }
+    }
+    if root.split: ZoomView {
+        x: root.side;
+        y: 0;
+        width: root.width - root.side;
+        height: root.top > 0px ? root.top : root.height;
+        tile: root.focused;
+        channel: root.channel;
+        pointer-moved => { root.pointer-moved(); }
+    }
+}
+
+// Chooses which cameras are shown and in what order.
+component Arrange inherits Rectangle {
+    in property <[ChannelEntry]> channels;
+    in property <int> per-page;
+    in property <string> message;
+    callback toggle(int);
+    callback move(int, /* later */ bool);
+    callback set-per-page(int);
+    property <[int]> sizes: [0, 4, 9, 16];
+    background: #181b1e;
+
+    VerticalLayout {
+        padding: 10px;
+        spacing: 8px;
+        HorizontalLayout {
+            spacing: 10px;
+            Text {
+                text: "Cameras per page";
+                color: white;
+                vertical-alignment: center;
+                horizontal-stretch: 1;
+            }
+            ComboBox {
+                model: ["All", "4", "9", "16"];
+                current-index: root.per-page == 4 ? 1 : root.per-page == 9 ? 2
+                    : root.per-page == 16 ? 3 : 0;
+                selected => { root.set-per-page(root.sizes[self.current-index]); }
+            }
+        }
+        if root.message != "": Message { text: root.message; }
+        ScrollView {
+            vertical-stretch: 1;
+            VerticalLayout {
+                alignment: start;
+                for channel[i] in root.channels: HorizontalLayout {
+                    height: 44px;
+                    padding-top: 6px;
+                    padding-bottom: 6px;
+                    spacing: 4px;
+                    CheckBox {
+                        text: channel.name;
+                        checked: channel.shown;
+                        horizontal-stretch: 1;
+                        toggled => { root.toggle(channel.index); }
+                    }
+                    IconButton {
+                        label: "Move up";
+                        icon: "M 6 15 L 12 9 L 18 15";
+                        enabled: i > 0;
+                        clicked => { root.move(channel.index, false); }
+                    }
+                    IconButton {
+                        label: "Move down";
+                        icon: "M 6 9 L 12 15 L 18 9";
+                        enabled: i < root.channels.length - 1;
+                        clicked => { root.move(channel.index, true); }
+                    }
+                }
+            }
+        }
+    }
+}
+
+component StepButtons inherits HorizontalLayout {
+    in property <bool> enlarged;
+    in property <int> position;
+    in property <int> count;
+    callback step(/* forward */ bool);
+    width: self.preferred-width;
+    IconButton {
+        label: root.enlarged ? "Previous camera" : "Previous page";
+        icon: "M 15 5 L 8 12 L 15 19";
+        enabled: root.position > 0;
+        clicked => { root.step(false); }
+    }
+    Text {
+        text: (root.position + 1) + "/" + root.count;
+        color: white;
+        vertical-alignment: center;
+    }
+    IconButton {
+        label: root.enlarged ? "Next camera" : "Next page";
+        icon: "M 9 5 L 16 12 L 9 19";
+        enabled: root.position < root.count - 1;
+        clicked => { root.step(true); }
+    }
+}
+
+export component Viewer inherits Rectangle {
+    in property <string> device-name;
+    in property <[Tile]> tiles;
+    in property <Tile> focused;
+    // Position among the tiles, or -1 for none.
+    in property <int> enlarged;
+    // Position of the enlarged channel among those shown.
+    in property <int> position;
+    in property <int> shown;
+    in property <int> page-number;
+    in property <int> pages;
+    in property <int> per-page;
+    in property <bool> immersive;
+    in property <[ChannelEntry]> channels;
+    in-out property <bool> arranging;
+    in property <string> message;
+    callback back;
+    callback select(int);
+    callback step(/* forward */ bool);
+    callback set-immersive(bool);
+    callback toggle-channel(int);
+    callback move-channel(int, /* later */ bool);
+    callback set-per-page(int);
+
+    property <int> step-count: root.enlarged >= 0 ? root.shown : root.pages;
+    property <int> step-position: root.enlarged >= 0 ? root.position : root.page-number;
+    // In immersive mode, the buttons show up for a moment when the pointer is used.
+    property <bool> hint;
+    function show-hint() {
+        root.hint = true;
+        hide.restart();
+    }
+    changed immersive => { if (root.immersive) { root.show-hint(); } }
+    hide := Timer {
+        interval: 3s;
+        running: root.immersive && root.hint;
+        triggered => { root.hint = false; }
+    }
+
+    VerticalLayout {
+        if !root.immersive: HorizontalLayout {
+            height: 40px;
+            padding: 4px;
+            spacing: 4px;
+            IconButton {
+                label: "Back";
+                icon: "M 20 12 L 5 12 M 11 5 L 4 12 L 11 19";
+                clicked => { root.back(); }
+            }
+            Text {
+                text: root.device-name;
+                color: white;
+                vertical-alignment: center;
+                overflow: elide;
+                horizontal-stretch: 1;
+            }
+            if root.step-count > 1 && !root.arranging: StepButtons {
+                enlarged: root.enlarged >= 0;
+                position: root.step-position;
+                count: root.step-count;
+                step(forward) => { root.step(forward); }
+            }
+            if root.channels.length > 1: IconButton {
+                label: "Choose cameras";
+                icon: "M 9 6 L 21 6 M 9 12 L 21 12 M 9 18 L 21 18 M 3 6 L 5 6 M 3 12 L 5 12 M 3 18 L 5 18";
+                checked: root.arranging;
+                clicked => { root.arranging = !root.arranging; }
+            }
+            IconButton {
+                label: "Full screen";
+                icon: "M 4 9 L 4 4 L 9 4 M 15 4 L 20 4 L 20 9 M 20 15 L 20 20 L 15 20 M 9 20 L 4 20 L 4 15";
+                clicked => {
+                    root.arranging = false;
+                    root.set-immersive(true);
+                }
+            }
+        }
+        HorizontalLayout {
+            vertical-stretch: 1;
+            pictures := Pictures {
+                horizontal-stretch: 1;
+                visible: !root.arranging || root.width > 700px;
+                tiles: root.tiles;
+                focused: root.focused;
+                enlarged: root.enlarged;
+                channel: root.position;
+                per-page: root.per-page;
+                immersive: root.immersive;
+                select(i) => { root.select(i); }
+                pointer-moved => { if (root.immersive) { root.show-hint(); } }
+            }
+            if root.arranging: Arrange {
+                width: root.width > 700px ? 320px : root.width;
+                channels: root.channels;
+                per-page: root.per-page;
+                message: root.message;
+                toggle(i) => { root.toggle-channel(i); }
+                move(i, later) => { root.move-channel(i, later); }
+                set-per-page(n) => { root.set-per-page(n); }
+            }
+        }
+    }
+    if root.shown == 0: Status { text: "No cameras to show."; }
+    if root.immersive && root.hint: Rectangle {
+        x: parent.width - self.width - 8px;
+        y: 8px;
+        width: buttons.preferred-width + 8px;
+        height: 40px;
+        border-radius: 6px;
+        background: #000000a0;
+        buttons := HorizontalLayout {
+            padding: 4px;
+            if root.step-count > 1: StepButtons {
+                enlarged: root.enlarged >= 0;
+                position: root.step-position;
+                count: root.step-count;
+                step(forward) => {
+                    root.show-hint();
+                    root.step(forward);
+                }
+            }
+            IconButton {
+                label: "Leave full screen";
+                icon: "M 4 9 L 9 9 L 9 4 M 15 4 L 15 9 L 20 9 M 20 15 L 15 15 L 15 20 M 9 20 L 9 15 L 4 15";
+                clicked => { root.set-immersive(false); }
+            }
+        }
+    }
+}

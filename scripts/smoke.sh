@@ -16,8 +16,8 @@ CARACAL_HOST=127.0.0.1 RUST_LOG=info target/release/caracal 1 >"$log" 2>&1 &
 app=$!
 for _ in $(seq 60); do
   sleep 1
-  # Four small pictures and the enlarged one, each past 30 frames.
-  if grep -qE 'decoded: (h265/[cg]pu ([3-9][0-9]|[0-9]{3,})(, )?){5}' "$log"; then
+  # Three small pictures and the enlarged one, each past 30 frames.
+  if grep -qE 'decoded: (h265/[cg]pu ([3-9][0-9]|[0-9]{3,})(, )?){4}$' "$log"; then
     grep 'decoded:' "$log" | tail -1
     exit 0
   fi

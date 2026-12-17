@@ -40,7 +40,9 @@ for the password once per session.
 
 To skip the device list, set `CARACAL_HOST`, `CARACAL_USER` and `CARACAL_PASSWORD`; an
 argument (`caracal 1`) then starts with that channel enlarged. Click a camera to
-enlarge it. `RUST_LOG=nvr_ui=info` prints decoding statistics.
+enlarge it; then the wheel or a pinch zooms, dragging moves the picture and a double
+click toggles the zoom. The arrow keys change page or camera, F11 is full screen and Esc
+goes back. The list button chooses, orders and pages the cameras of each device. `RUST_LOG=nvr_ui=info` prints decoding statistics.
 
 Adding a device also searches the local network for it. Recorders answer by broadcast to
 UDP port 34569, so a firewall must let that in: Windows asks the first time, while on

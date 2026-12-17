@@ -28,6 +28,7 @@ fn main() -> Result<()> {
             .join("caracal/devices.json"),
         secrets: Arc::new(Keychain::new("caracal")),
         search_permit: None,
+        full_screen: None,
     };
     nvr_ui::run(platform, start)?;
     Ok(())

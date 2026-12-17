@@ -6,6 +6,8 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 use serde::{Deserialize, Serialize};
 
+use crate::Layout;
+
 const VERSION: u32 = 1;
 
 /// Where passwords live. They are never written to the registry file.
@@ -30,6 +32,8 @@ pub struct SavedDevice {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub port: Option<u16>,
     pub username: String,
+    #[serde(default, skip_serializing_if = "Layout::is_default")]
+    pub layout: Layout,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -131,11 +135,13 @@ mod tests {
         let a = reg.save(device("a")).unwrap();
         let b = reg.save(device("b")).unwrap();
         assert_ne!(a, b);
-        reg.save(SavedDevice { id: a.clone(), port: Some(8000), ..device("a2") }).unwrap();
+        let layout = Layout { per_page: 4, ..Default::default() };
+        reg.save(SavedDevice { id: a.clone(), port: Some(8000), layout, ..device("a2") }).unwrap();
 
         let mut reg = Registry::open(&path).unwrap();
         assert_eq!(reg.devices().len(), 2);
         assert_eq!((reg.devices()[0].name.as_str(), reg.devices()[0].port), ("a2", Some(8000)));
+        assert_eq!((reg.devices()[0].layout.per_page, reg.devices()[1].layout.per_page), (4, 0));
         reg.remove(&a).unwrap();
         let reg = Registry::open(&path).unwrap();
         assert_eq!(reg.devices().iter().map(|d| &d.id).collect::<Vec<_>>(), [&b]);

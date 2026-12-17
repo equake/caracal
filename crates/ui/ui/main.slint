@@ -1,10 +1,6 @@
 import { Button, LineEdit, Palette, ScrollView, VerticalBox } from "std-widgets.slint";
-
-export struct Tile {
-    name: string,
-    status: string,
-    video: image,
-}
+import { Message } from "common.slint";
+import { ChannelEntry, Tile, Viewer } from "viewer.slint";
 
 export enum Page { devices, form, viewer }
 
@@ -37,51 +33,6 @@ export struct Form {
     // Whether the user touched the password. If not, the stored one is kept.
     password-edited: bool,
     has-password: bool,
-}
-
-component TileView inherits Rectangle {
-    in property <Tile> tile;
-    in property <bool> selected;
-    callback clicked <=> touch.clicked;
-    background: #101214;
-    border-width: root.selected ? 2px : 1px;
-    border-color: root.selected ? #3d8bfd : #24282c;
-    clip: true;
-
-    Image {
-        x: parent.border-width;
-        y: parent.border-width;
-        width: parent.width - 2 * parent.border-width;
-        height: parent.height - 2 * parent.border-width;
-        source: root.tile.video;
-        image-fit: contain;
-    }
-    if root.tile.status != "": Text {
-        text: root.tile.status;
-        color: #9aa4ad;
-        width: 90%;
-        horizontal-alignment: center;
-        wrap: word-wrap;
-    }
-    Rectangle {
-        x: 6px;
-        y: 6px;
-        width: label.preferred-width + 10px;
-        height: label.preferred-height + 4px;
-        border-radius: 3px;
-        background: #000000a0;
-        label := Text {
-            text: root.tile.name;
-            color: white;
-            font-size: 12px;
-        }
-    }
-    touch := TouchArea { }
-}
-
-component Message inherits Text {
-    color: #ff7b72;
-    wrap: word-wrap;
 }
 
 component DeviceRow inherits Rectangle {
@@ -320,47 +271,6 @@ component DeviceForm inherits ScrollView {
     }
 }
 
-component Viewer inherits Rectangle {
-    in property <[Tile]> tiles;
-    in property <Tile> focused;
-    in property <int> enlarged: -1;
-    callback select(int);
-
-    property <int> count: root.tiles.length;
-    property <bool> portrait: root.height > root.width;
-    property <bool> split: root.enlarged >= 0;
-    // Landscape: small pictures in a column on the left. Portrait: below the large one.
-    property <int> columns: max(1, root.split ? (root.portrait ? 3 : 1)
-        : root.portrait ? round(sqrt(root.count) * 0.6) : ceil(sqrt(root.count)));
-    property <int> rows: max(1, ceil(root.count / root.columns));
-    property <length> side: root.split && !root.portrait
-        ? min(root.width * 0.2, root.height / root.rows * 16 / 9) : 0px;
-    property <length> top: root.split && root.portrait
-        ? min(root.width * 9 / 16, root.height * 0.6) : 0px;
-    property <length> cell-width: (root.side > 0px ? root.side : root.width) / root.columns;
-    property <length> cell-height: root.portrait
-        ? min((root.height - root.top) / root.rows, root.cell-width * 9 / 16)
-        : root.height / root.rows;
-
-    for tile[i] in root.tiles: TileView {
-        x: mod(i, root.columns) * root.cell-width;
-        y: root.top + floor(i / root.columns) * root.cell-height;
-        width: root.cell-width;
-        height: root.cell-height;
-        tile: tile;
-        selected: i == root.enlarged;
-        clicked => { root.select(i == root.enlarged ? -1 : i); }
-    }
-    if root.split: TileView {
-        x: root.side;
-        y: 0;
-        width: root.width - root.side;
-        height: root.portrait ? root.top : root.height;
-        tile: root.focused;
-        clicked => { root.select(-1); }
-    }
-}
-
 export component Main inherits Window {
     in property <Page> page;
     callback back;
@@ -384,11 +294,33 @@ export component Main inherits Window {
     callback remove-device;
 
     in property <string> device-name;
+    // The cameras of the current page.
     in property <[Tile]> tiles;
     in property <Tile> focused;
-    // Index of the enlarged channel, or -1 for the plain grid.
+    // Index of the enlarged tile, or -1 for the plain grid.
     in property <int> enlarged: -1;
+    // Where the enlarged camera is among all those shown.
+    in property <int> position;
+    in property <int> shown;
     callback select(int);
+    in property <int> page-number;
+    in property <int> pages: 1;
+    // To the next or previous page or, if one is enlarged, camera.
+    callback step(/* forward */ bool);
+    // Nothing but pictures.
+    in property <bool> immersive;
+    callback set-immersive(bool);
+    callback immersive-changed(bool);
+    // The user left full screen by other means.
+    changed full-screen => { if (!self.full-screen) { root.set-immersive(false); } }
+
+    // Choosing and ordering cameras.
+    in-out property <bool> arranging;
+    in property <[ChannelEntry]> channels;
+    in property <int> per-page;
+    callback toggle-channel(int);
+    callback move-channel(int, /* later */ bool);
+    callback set-per-page(int);
 
     title: root.page == Page.viewer ? root.device-name + " - Caracal" : "Caracal";
     background: black;
@@ -407,6 +339,20 @@ export component Main inherits Window {
             if ((event.text == Key.Escape || event.text == Key.Back) && root.back-key()) {
                 return accept;
             }
+            if (root.page == Page.viewer && !root.arranging) {
+                if (event.text == Key.F11) {
+                    root.set-immersive(!root.immersive);
+                    return accept;
+                }
+                if (event.text == Key.LeftArrow || event.text == Key.PageUp) {
+                    root.step(false);
+                    return accept;
+                }
+                if (event.text == Key.RightArrow || event.text == Key.PageDown) {
+                    root.step(true);
+                    return accept;
+                }
+            }
             reject
         }
 
@@ -417,30 +363,27 @@ export component Main inherits Window {
             width: root.width - root.safe-area-insets.left - root.safe-area-insets.right;
             height: root.height - root.safe-area-insets.top - root.safe-area-insets.bottom;
 
-            if root.page == Page.viewer: VerticalLayout {
-                HorizontalLayout {
-                    height: 40px;
-                    padding: 4px;
-                    spacing: 10px;
-                    Button {
-                        text: "Back";
-                        clicked => { root.back(); }
-                    }
-                    Text {
-                        text: root.device-name;
-                        color: white;
-                        vertical-alignment: center;
-                        overflow: elide;
-                        horizontal-stretch: 1;
-                    }
-                }
-                Viewer {
-                    vertical-stretch: 1;
-                    tiles: root.tiles;
-                    focused: root.focused;
-                    enlarged: root.enlarged;
-                    select(i) => { root.select(i); }
-                }
+            if root.page == Page.viewer: Viewer {
+                device-name: root.device-name;
+                tiles: root.tiles;
+                focused: root.focused;
+                enlarged: root.enlarged;
+                position: root.position;
+                shown: root.shown;
+                page-number: root.page-number;
+                pages: root.pages;
+                per-page: root.per-page;
+                immersive: root.immersive;
+                channels: root.channels;
+                arranging <=> root.arranging;
+                message: root.message;
+                back => { root.back(); }
+                select(i) => { root.select(i); }
+                step(forward) => { root.step(forward); }
+                set-immersive(on) => { root.set-immersive(on); }
+                toggle-channel(i) => { root.toggle-channel(i); }
+                move-channel(i, later) => { root.move-channel(i, later); }
+                set-per-page(n) => { root.set-per-page(n); }
             }
             if root.page == Page.devices: DeviceList {
                 width: min(parent.width, 560px);

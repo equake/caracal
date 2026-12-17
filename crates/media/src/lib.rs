@@ -3,7 +3,7 @@
 mod decoder;
 mod frame;
 
-pub use decoder::{Decoder, HwDevice};
+pub use decoder::{Decoder, FEW_HW_DECODERS, HwDevice};
 pub use frame::{Chroma, Frame, Plane};
 
 #[derive(Debug, thiserror::Error)]

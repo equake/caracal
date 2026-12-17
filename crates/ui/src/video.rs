@@ -85,6 +85,10 @@ struct Target {
 pub struct Surface(Option<Target>);
 
 impl Surface {
+    pub fn is_empty(&self) -> bool {
+        self.0.is_none()
+    }
+
     /// Uploads and converts a frame. Returns an image only when the texture was
     /// (re)created; otherwise the one already on screen was updated in place.
     ///
