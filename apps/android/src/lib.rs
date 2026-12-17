@@ -4,6 +4,8 @@
 use std::sync::Arc;
 
 use nvr_driver_xmeye::XmeyeDriver;
+use nvr_secrets::Keychain;
+use nvr_ui::Platform;
 use nvr_ui::android::{self, AndroidApp};
 
 #[unsafe(no_mangle)]
@@ -24,8 +26,15 @@ fn android_main(app: AndroidApp) {
 }
 
 fn run(app: AndroidApp) -> Result<(), Box<dyn std::error::Error>> {
+    let registry = app.internal_data_path().ok_or("no data folder")?.join("devices.json");
     android::init(app)?;
     let rt = tokio::runtime::Builder::new_multi_thread().worker_threads(2).enable_all().build()?;
-    nvr_ui::run(rt.handle().clone(), Arc::new(XmeyeDriver), None)?;
+    let platform = Platform {
+        runtime: rt.handle().clone(),
+        drivers: vec![Arc::new(XmeyeDriver)],
+        registry,
+        secrets: Arc::new(Keychain::new("caracal")),
+    };
+    nvr_ui::run(platform, None)?;
     Ok(())
 }

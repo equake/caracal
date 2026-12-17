@@ -2,5 +2,7 @@
 //! OS-specific API belongs here.
 
 mod live;
+mod registry;
 
 pub use live::{LiveView, State};
+pub use registry::{Registry, SavedDevice, Secrets};

@@ -1,0 +1,617 @@
+//! The list of saved devices: adding, editing, removing and connecting.
+
+use std::cell::{Cell, RefCell};
+use std::collections::HashMap;
+use std::rc::Rc;
+use std::sync::Arc;
+
+use nvr_core::{Registry, SavedDevice, Secrets};
+use nvr_device::{Credentials, Device, Driver, Endpoint, Error};
+use slint::{ComponentHandle, ModelRc, SharedString, VecModel, Weak};
+
+use crate::player::Player;
+use crate::{DeviceEntry, Form, Main, Page, Platform};
+
+const DEFAULT_USER: &str = "admin";
+
+pub struct Devices {
+    platform: Platform,
+    window: Weak<Main>,
+    player: Rc<RefCell<Player>>,
+    /// The error is what went wrong reading the file, which is then left alone.
+    registry: RefCell<Result<Registry, String>>,
+    /// Passwords typed in this session, so that a missing vault is only a nuisance.
+    typed: RefCell<HashMap<String, String>>,
+    /// Counts user actions: whatever was waiting for an older one is discarded.
+    epoch: Cell<u64>,
+}
+
+impl Devices {
+    pub fn new(platform: Platform, window: &Main, player: Rc<RefCell<Player>>) -> Rc<Self> {
+        let registry = Registry::open(&platform.registry)
+            .map_err(|e| format!("Cannot read {}: {e}", platform.registry.display()));
+        if let Err(e) = &registry {
+            window.set_message(e.into());
+        }
+        let this = Rc::new(Self {
+            platform,
+            window: window.as_weak(),
+            player,
+            registry: RefCell::new(registry),
+            typed: RefCell::default(),
+            epoch: Cell::new(0),
+        });
+        this.show_list(window);
+
+        let on = |action: fn(&Rc<Self>, &Main)| {
+            let this = this.clone();
+            move || {
+                if let Some(window) = this.window.upgrade() {
+                    action(&this, &window);
+                }
+            }
+        };
+        window.on_back(on(Self::back));
+        window.on_back_key({
+            let this = this.clone();
+            move || this.back_key()
+        });
+        window.on_add_device(on(|this, window| {
+            let form = Form { username: DEFAULT_USER.into(), ..Default::default() };
+            this.show_form(window, form, "");
+        }));
+        window.on_remove_device(on(Self::remove));
+        let on_id = |action: fn(Rc<Self>, SavedDevice)| {
+            let this = this.clone();
+            move |id: SharedString| {
+                if let Some(device) = this.find(&id) {
+                    action(this.clone(), device);
+                }
+            }
+        };
+        window.on_open_device(on_id(|this, device| this.spawn(|t, e| t.open_saved(device, e))));
+        window.on_edit_device(on_id(|this, device| this.spawn(|t, e| t.edit(device, e))));
+        window.on_save_device({
+            let this = this.clone();
+            move |connect| this.spawn(|t, e| t.save(connect, e))
+        });
+        this
+    }
+
+    /// Connects to a device that is not in the list.
+    pub fn open_unsaved(self: &Rc<Self>, endpoint: Endpoint, focus: Option<usize>) {
+        let Some(driver) = self.platform.drivers.first().cloned() else { return };
+        self.spawn(|this, epoch| async move {
+            let name = endpoint.host.clone();
+            let window = this.window.upgrade()?;
+            window.set_busy(true);
+            match this.connect(driver, endpoint, epoch).await? {
+                Ok(device) => this.show_device(&window, device, &name, focus),
+                Err(e) => this.fail(&window, &e.to_string()),
+            }
+            Some(())
+        });
+    }
+
+    /// Runs a task that gives up, with `None`, once the user moved on.
+    fn spawn<F: Future<Output = Option<()>> + 'static>(
+        self: &Rc<Self>,
+        task: impl FnOnce(Rc<Self>, u64) -> F,
+    ) {
+        let task = task(self.clone(), self.advance());
+        let run = async {
+            task.await;
+        };
+        if let Err(e) = slint::spawn_local(run) {
+            log::error!("{e}");
+        }
+    }
+
+    fn advance(&self) -> u64 {
+        self.epoch.set(self.epoch.get() + 1);
+        self.epoch.get()
+    }
+
+    fn find(&self, id: &str) -> Option<SavedDevice> {
+        let registry = self.registry.borrow();
+        registry.as_ref().ok()?.devices().iter().find(|d| d.id == id).cloned()
+    }
+
+    /// Whether there was somewhere to go back to. If not, Android leaves the app.
+    fn back_key(self: &Rc<Self>) -> bool {
+        let Some(window) = self.window.upgrade() else { return false };
+        let possible = window.get_page() != Page::Devices || window.get_busy();
+        if possible {
+            self.back(&window);
+        }
+        possible
+    }
+
+    fn back(self: &Rc<Self>, window: &Main) {
+        let was_busy = window.get_busy();
+        self.advance();
+        window.set_busy(false);
+        match window.get_page() {
+            Page::Viewer if window.get_enlarged() >= 0 => {
+                self.player.borrow_mut().select(window, None);
+            }
+            Page::Viewer => {
+                self.player.borrow_mut().close(window);
+                self.show_list(window);
+            }
+            // The first step back only gives up connecting.
+            Page::Form if was_busy => {}
+            Page::Form => {
+                window.set_message("".into());
+                self.show_list(window);
+            }
+            Page::Devices => {}
+        }
+    }
+
+    async fn open_saved(self: Rc<Self>, device: SavedDevice, epoch: u64) -> Option<()> {
+        let window = self.window.upgrade()?;
+        window.set_message("".into());
+        window.set_busy_id(device.id.as_str().into());
+        window.set_busy(true);
+        let password = match self.password(&device.id, epoch).await? {
+            Ok(Some(password)) => password,
+            Ok(None) => {
+                self.show_form(&window, form(&device, false), "Enter the password to connect.");
+                return None;
+            }
+            Err(e) => {
+                let message = format!("Enter the password: the system vault is unavailable ({e}).");
+                self.show_form(&window, form(&device, false), &message);
+                return None;
+            }
+        };
+        self.connect_saved(&window, device, password, epoch).await
+    }
+
+    async fn edit(self: Rc<Self>, device: SavedDevice, epoch: u64) -> Option<()> {
+        let stored = self.password(&device.id, epoch).await?;
+        let window = self.window.upgrade()?;
+        let (has_password, message) = match stored {
+            Ok(password) => (password.is_some(), String::new()),
+            // Assume there is one: an untouched field must not overwrite it.
+            Err(e) => (true, format!("The system password vault is unavailable: {e}")),
+        };
+        self.show_form(&window, form(&device, has_password), &message);
+        Some(())
+    }
+
+    async fn save(self: Rc<Self>, connect: bool, epoch: u64) -> Option<()> {
+        let window = self.window.upgrade()?;
+        let form = window.get_form();
+        let device = match self.store(&form) {
+            Ok(device) => device,
+            Err(e) => {
+                window.set_message(e.into());
+                return None;
+            }
+        };
+        // From here on the form edits the saved device, even if connecting fails.
+        window.set_form(Form { id: device.id.as_str().into(), ..form.clone() });
+        self.refresh_list(&window);
+        window.set_message("".into());
+
+        // Nothing stored and nothing typed means a device without a password.
+        let mut warning = String::new();
+        let password = if form.password_edited || !form.has_password {
+            let password = String::from(form.password);
+            self.typed.borrow_mut().insert(device.id.clone(), password.clone());
+            window.set_busy(true);
+            let (id, secret) = (device.id.clone(), password.clone());
+            if let Err(e) = self.vault(epoch, move |v| v.set(&id, &secret)).await? {
+                warning = format!("The password will be asked again next time: {e}");
+            }
+            password
+        } else {
+            match self.password(&device.id, epoch).await? {
+                Ok(password) => password.unwrap_or_default(),
+                Err(_) if !connect => String::new(),
+                Err(e) => {
+                    let message =
+                        format!("Type the password: the system vault is unavailable ({e}).");
+                    self.fail(&window, &message);
+                    return None;
+                }
+            }
+        };
+        if connect {
+            return self.connect_saved(&window, device, password, epoch).await;
+        }
+        window.set_busy(false);
+        window.set_message(warning.into());
+        self.show_list(&window);
+        Some(())
+    }
+
+    fn store(&self, form: &Form) -> Result<SavedDevice, String> {
+        let mut registry = self.registry.borrow_mut();
+        let registry = registry.as_mut().map_err(|e| e.clone())?;
+        let old = registry.devices().iter().find(|d| d.id == form.id.as_str());
+        let driver = match old {
+            Some(old) => old.driver.clone(),
+            None => self.platform.drivers.first().ok_or("no driver")?.id().to_owned(),
+        };
+        let (host, port) = split_port(form.host.trim());
+        if host.is_empty() {
+            return Err("Enter the address of the device.".into());
+        }
+        let name = match form.name.trim() {
+            "" => host.clone(),
+            name => name.to_owned(),
+        };
+        let username = form.username.trim().to_owned();
+        let mut device =
+            SavedDevice { id: form.id.as_str().into(), name, driver, host, port, username };
+        device.id = registry.save(device.clone()).map_err(|e| format!("Could not save: {e}"))?;
+        Ok(device)
+    }
+
+    fn remove(self: &Rc<Self>, window: &Main) {
+        let id = window.get_form().id.to_string();
+        if let Ok(registry) = self.registry.borrow_mut().as_mut()
+            && let Err(e) = registry.remove(&id)
+        {
+            return window.set_message(format!("Could not remove: {e}").into());
+        }
+        self.typed.borrow_mut().remove(&id);
+        window.set_message("".into());
+        self.show_list(window);
+        self.spawn(|this, epoch| async move {
+            if let Err(e) = this.vault(epoch, move |v| v.delete(&id)).await? {
+                let message = format!("The password may still be in the system vault: {e}");
+                this.window.upgrade()?.set_message(message.into());
+            }
+            Some(())
+        });
+    }
+
+    async fn connect_saved(
+        self: &Rc<Self>,
+        window: &Main,
+        device: SavedDevice,
+        password: String,
+        epoch: u64,
+    ) -> Option<()> {
+        let driver = self.platform.drivers.iter().find(|d| d.id() == device.driver).cloned();
+        let Some(driver) = driver else {
+            self.fail(window, "This version of the app does not support this device.");
+            return None;
+        };
+        window.set_busy(true);
+        let endpoint = Endpoint {
+            host: device.host.clone(),
+            port: device.port,
+            credentials: Credentials { username: device.username.clone(), password },
+        };
+        match self.connect(driver, endpoint, epoch).await? {
+            Ok(connected) => self.show_device(window, connected, &device.name, None),
+            Err(e @ Error::Auth) if window.get_page() == Page::Devices => {
+                self.show_form(window, form(&device, true), &e.to_string());
+            }
+            Err(e) => self.fail(window, &e.to_string()),
+        }
+        Some(())
+    }
+
+    async fn connect(
+        &self,
+        driver: Arc<dyn Driver>,
+        endpoint: Endpoint,
+        epoch: u64,
+    ) -> Option<Result<Arc<dyn Device>, Error>> {
+        let task = self.platform.runtime.spawn(async move { driver.connect(&endpoint).await });
+        let result = task.await.unwrap_or_else(|e| Err(Error::Protocol(e.to_string())));
+        (self.epoch.get() == epoch).then_some(result)
+    }
+
+    async fn password(&self, id: &str, epoch: u64) -> Option<Result<Option<String>, String>> {
+        if let Some(password) = self.typed.borrow().get(id) {
+            return Some(Ok(Some(password.clone())));
+        }
+        let id = id.to_owned();
+        self.vault(epoch, move |v| v.get(&id)).await
+    }
+
+    /// Off the UI thread: the system may ask the user to unlock the vault.
+    async fn vault<T: Send + 'static>(
+        &self,
+        epoch: u64,
+        action: impl FnOnce(&dyn Secrets) -> Result<T, String> + Send + 'static,
+    ) -> Option<Result<T, String>> {
+        let secrets = self.platform.secrets.clone();
+        let task = self.platform.runtime.spawn_blocking(move || action(&*secrets));
+        let result = task.await.unwrap_or_else(|e| Err(e.to_string()));
+        if let Err(e) = &result {
+            log::warn!("password vault: {e}");
+        }
+        (self.epoch.get() == epoch).then_some(result)
+    }
+
+    fn fail(&self, window: &Main, message: &str) {
+        window.set_busy(false);
+        window.set_message(message.into());
+    }
+
+    fn show_device(
+        &self,
+        window: &Main,
+        device: Arc<dyn Device>,
+        name: &str,
+        focus: Option<usize>,
+    ) {
+        self.player.borrow_mut().open(window, device, focus);
+        window.set_device_name(name.into());
+        window.set_form(Form::default());
+        window.set_busy(false);
+        window.set_page(Page::Viewer);
+    }
+
+    fn show_form(&self, window: &Main, form: Form, message: &str) {
+        window.set_busy(false);
+        window.set_form(form);
+        window.set_message(message.into());
+        window.set_page(Page::Form);
+    }
+
+    /// Leaves the message alone, for the caller to choose.
+    fn show_list(&self, window: &Main) {
+        // Also drops a typed password.
+        window.set_form(Form::default());
+        window.set_busy_id("".into());
+        self.refresh_list(window);
+        window.set_page(Page::Devices);
+    }
+
+    fn refresh_list(&self, window: &Main) {
+        let registry = self.registry.borrow();
+        let devices = registry.as_ref().map(Registry::devices).unwrap_or_default();
+        let entry = |d: &SavedDevice| DeviceEntry {
+            id: d.id.as_str().into(),
+            name: d.name.as_str().into(),
+            address: join_port(&d.host, d.port).into(),
+        };
+        window.set_devices(ModelRc::new(VecModel::from_iter(devices.iter().map(entry))));
+    }
+}
+
+fn form(device: &SavedDevice, has_password: bool) -> Form {
+    Form {
+        id: device.id.as_str().into(),
+        name: device.name.as_str().into(),
+        host: join_port(&device.host, device.port).into(),
+        username: device.username.as_str().into(),
+        has_password,
+        ..Default::default()
+    }
+}
+
+/// Splits an optional `:port` off; IPv6 addresses need brackets to carry one.
+fn split_port(host: &str) -> (String, Option<u16>) {
+    if let Some((name, port)) = host.rsplit_once(':')
+        && (!name.contains(':') || name.ends_with(']'))
+        && let Ok(port) = port.parse()
+    {
+        return (name.trim_matches(['[', ']']).to_owned(), Some(port));
+    }
+    (host.trim_matches(['[', ']']).to_owned(), None)
+}
+
+fn join_port(host: &str, port: Option<u16>) -> String {
+    match port {
+        Some(port) if host.contains(':') => format!("[{host}]:{port}"),
+        Some(port) => format!("{host}:{port}"),
+        None => host.to_owned(),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::path::Path;
+    use std::sync::Mutex;
+    use std::sync::atomic::AtomicBool;
+    use std::time::Duration;
+
+    use nvr_device::DeviceInfo;
+    use slint::Model;
+
+    use super::*;
+
+    /// A recorder at any address, with the password "right".
+    struct FakeDriver;
+    struct FakeDevice(DeviceInfo);
+
+    impl Device for FakeDevice {
+        fn info(&self) -> &DeviceInfo {
+            &self.0
+        }
+    }
+
+    #[async_trait::async_trait]
+    impl Driver for FakeDriver {
+        fn id(&self) -> &'static str {
+            "fake"
+        }
+
+        async fn connect(&self, endpoint: &Endpoint) -> Result<Arc<dyn Device>, Error> {
+            match endpoint.credentials.password.as_str() {
+                "slow" => std::future::pending().await,
+                "right" => {
+                    Ok(Arc::new(FakeDevice(DeviceInfo { model: "".into(), channels: vec![] })))
+                }
+                _ => Err(Error::Auth),
+            }
+        }
+    }
+
+    #[derive(Default)]
+    struct FakeVault {
+        broken: bool,
+        entries: Mutex<HashMap<String, String>>,
+    }
+
+    impl FakeVault {
+        fn open(&self) -> Result<std::sync::MutexGuard<'_, HashMap<String, String>>, String> {
+            if self.broken { Err("locked".into()) } else { Ok(self.entries.lock().unwrap()) }
+        }
+    }
+
+    impl Secrets for FakeVault {
+        fn get(&self, id: &str) -> Result<Option<String>, String> {
+            Ok(self.open()?.get(id).cloned())
+        }
+        fn set(&self, id: &str, secret: &str) -> Result<(), String> {
+            self.open()?.insert(id.into(), secret.into());
+            Ok(())
+        }
+        fn delete(&self, id: &str) -> Result<(), String> {
+            self.open()?.remove(id);
+            Ok(())
+        }
+    }
+
+    fn start(rt: &tokio::runtime::Runtime, file: &Path, vault: &Arc<FakeVault>) -> Main {
+        let window = Main::new().unwrap();
+        let dirty = Arc::new(AtomicBool::new(false));
+        let player = Player::new(rt.handle().clone(), dirty, &window);
+        let platform = Platform {
+            runtime: rt.handle().clone(),
+            drivers: vec![Arc::new(FakeDriver)],
+            registry: file.into(),
+            secrets: vault.clone(),
+        };
+        Devices::new(platform, &window, Rc::new(RefCell::new(player)));
+        window
+    }
+
+    async fn until(what: &str, condition: impl Fn() -> bool) {
+        for _ in 0..200 {
+            if condition() {
+                return;
+            }
+            let (tx, rx) = tokio::sync::oneshot::channel();
+            slint::Timer::single_shot(Duration::from_millis(10), move || {
+                let _ = tx.send(());
+            });
+            let _ = rx.await;
+        }
+        panic!("waited too long for: {what}");
+    }
+
+    fn type_password(window: &Main, password: &str) {
+        let form = window.get_form();
+        window.set_form(Form { password: password.into(), password_edited: true, ..form });
+    }
+
+    async fn scenario(rt: &tokio::runtime::Runtime, dir: &Path) {
+        let file = dir.join("devices.json");
+        let vault = Arc::new(FakeVault::default());
+        let w = start(rt, &file, &vault);
+        let idle = || !w.get_busy();
+
+        // A wrong password keeps the form open, editing the device just saved.
+        w.invoke_add_device();
+        w.set_form(Form { host: "10.0.0.1:8000".into(), ..w.get_form() });
+        type_password(&w, "wrong");
+        w.invoke_save_device(true);
+        until("rejection", || idle() && w.get_message() != "").await;
+        assert!(w.get_page() == Page::Form);
+        type_password(&w, "right");
+        w.invoke_save_device(true);
+        until("viewer", || w.get_page() == Page::Viewer).await;
+        assert_eq!(w.get_form().password, "", "the password must not linger");
+        w.invoke_back();
+        assert!(w.get_page() == Page::Devices);
+        assert_eq!(w.get_devices().row_count(), 1);
+        assert!(!w.invoke_back_key(), "nowhere to go");
+
+        let saved = std::fs::read_to_string(&file).unwrap();
+        assert!(saved.contains("10.0.0.1") && !saved.contains("right"), "{saved}");
+
+        // Another session: the vault has the password, and renaming keeps it.
+        let w = start(rt, &file, &vault);
+        let id = w.get_devices().row_data(0).unwrap().id;
+        w.invoke_edit_device(id.clone());
+        until("form", || w.get_page() == Page::Form).await;
+        assert!(w.get_form().has_password && w.get_form().password.is_empty());
+        w.set_form(Form { name: "Home".into(), ..w.get_form() });
+        w.invoke_save_device(false);
+        until("list", || w.get_page() == Page::Devices).await;
+        assert_eq!(w.get_devices().row_data(0).unwrap().name, "Home");
+        assert_eq!(vault.entries.lock().unwrap()[id.as_str()], "right");
+        w.invoke_open_device(id.clone());
+        until("viewer", || w.get_page() == Page::Viewer).await;
+        w.invoke_back();
+
+        // Without a vault the password is asked for, and lasts for the session.
+        let broken = Arc::new(FakeVault { broken: true, ..Default::default() });
+        let b = start(rt, &file, &broken);
+        b.invoke_open_device(id.clone());
+        until("form", || b.get_page() == Page::Form).await;
+        type_password(&b, "right");
+        for _ in 0..2 {
+            if b.get_page() == Page::Form {
+                b.invoke_save_device(true);
+            } else {
+                b.invoke_open_device(id.clone());
+            }
+            until("viewer", || b.get_page() == Page::Viewer).await;
+            b.invoke_back();
+        }
+
+        // Going back gives up a connection that hangs.
+        vault.set(&id, "slow").unwrap();
+        let w = start(rt, &file, &vault);
+        w.invoke_open_device(id.clone());
+        until("busy", || w.get_busy()).await;
+        w.invoke_back();
+        assert!(!w.get_busy() && w.get_page() == Page::Devices);
+
+        w.invoke_edit_device(id.clone());
+        until("form", || w.get_page() == Page::Form).await;
+        w.invoke_remove_device();
+        until("vault entry gone", || vault.entries.lock().unwrap().is_empty()).await;
+        assert_eq!(w.get_devices().row_count(), 0);
+
+        // A file that cannot be read is reported and never overwritten.
+        std::fs::write(&file, "{oops").unwrap();
+        let w = start(rt, &file, &vault);
+        assert_ne!(w.get_message(), "");
+        w.invoke_add_device();
+        w.set_form(Form { host: "10.0.0.2".into(), ..w.get_form() });
+        w.invoke_save_device(false);
+        until("error", || w.get_message() != "").await;
+        assert_eq!(std::fs::read_to_string(&file).unwrap(), "{oops");
+    }
+
+    #[test]
+    fn manages_devices() {
+        i_slint_backend_testing::init_integration_test_with_system_time();
+        let dir = tempfile::tempdir().unwrap();
+        slint::spawn_local(async move {
+            let rt = tokio::runtime::Runtime::new().unwrap();
+            scenario(&rt, dir.path()).await;
+            rt.shutdown_background();
+            slint::quit_event_loop().unwrap();
+        })
+        .unwrap();
+        slint::run_event_loop_until_quit().unwrap();
+    }
+
+    #[test]
+    fn host_with_optional_port() {
+        for (input, host, port) in [
+            ("10.0.0.1", "10.0.0.1", None),
+            ("dvr.lan:8000", "dvr.lan", Some(8000)),
+            ("fe80::1", "fe80::1", None),
+            ("[fe80::1]:8000", "fe80::1", Some(8000)),
+        ] {
+            assert_eq!(split_port(input), (host.to_owned(), port));
+            assert_eq!(join_port(host, port), input);
+        }
+    }
+}

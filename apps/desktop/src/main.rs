@@ -1,6 +1,6 @@
 //! Desktop app.
 //!
-//! Asks for the device unless CARACAL_HOST is set. Then CARACAL_PORT, CARACAL_USER (default
+//! Lists the saved devices unless CARACAL_HOST is set. Then CARACAL_PORT, CARACAL_USER (default
 //! admin) and CARACAL_PASSWORD also apply, and an optional argument starts with that
 //! channel (from 1) enlarged.
 
@@ -13,13 +13,22 @@ use std::sync::Arc;
 use anyhow::{Context, Result};
 use nvr_device::{Credentials, Endpoint};
 use nvr_driver_xmeye::XmeyeDriver;
-use nvr_ui::Start;
+use nvr_secrets::Keychain;
+use nvr_ui::{Platform, Start};
 
 fn main() -> Result<()> {
     env_logger::init();
     let start = var("CARACAL_HOST").ok().map(start).transpose()?;
     let rt = tokio::runtime::Builder::new_multi_thread().worker_threads(2).enable_all().build()?;
-    nvr_ui::run(rt.handle().clone(), Arc::new(XmeyeDriver), start)?;
+    let platform = Platform {
+        runtime: rt.handle().clone(),
+        drivers: vec![Arc::new(XmeyeDriver)],
+        registry: dirs::config_dir()
+            .context("no configuration folder for this user")?
+            .join("caracal/devices.json"),
+        secrets: Arc::new(Keychain::new("caracal")),
+    };
+    nvr_ui::run(platform, start)?;
     Ok(())
 }
 
