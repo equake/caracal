@@ -42,6 +42,8 @@ pub struct Platform {
     pub secrets: Arc<dyn Secrets>,
     /// Whatever the system requires to receive broadcasts, held during a search.
     pub search_permit: Option<Box<dyn Fn() -> Box<dyn Any>>>,
+    /// Called on entering and leaving full screen, if that takes more than the window.
+    pub full_screen: Option<Box<dyn Fn(bool)>>,
 }
 
 /// What to open without asking.
@@ -51,15 +53,8 @@ pub struct Start {
     pub focus: Option<usize>,
 }
 
-/// Opens the window and blocks until it is closed. Without `start`, the saved
-/// devices are listed.
-pub fn run(platform: Platform, start: Option<Start>) -> Result<(), slint::PlatformError> {
-    video::select_backend()?;
-    let window = Main::new()?;
-    let dirty = Arc::new(AtomicBool::new(true));
-    let player = Player::new(platform.runtime.clone(), dirty.clone(), &window);
-    let player = Rc::new(RefCell::new(player));
-
+/// Handles what the user does with the pictures.
+fn connect_viewer(window: &Main, player: &Rc<RefCell<Player>>) {
     window.on_select({
         let (player, window) = (player.clone(), window.as_weak());
         move |index| {
@@ -68,6 +63,47 @@ pub fn run(platform: Platform, start: Option<Start>) -> Result<(), slint::Platfo
             }
         }
     });
+    window.on_step({
+        let (player, window) = (player.clone(), window.as_weak());
+        move |forward| {
+            if let Some(window) = window.upgrade() {
+                player.borrow_mut().step(&window, forward);
+            }
+        }
+    });
+    window.on_set_immersive({
+        let (player, window) = (player.clone(), window.as_weak());
+        move |immersive| {
+            if let Some(window) = window.upgrade() {
+                set_immersive(&window, &player, immersive);
+            }
+        }
+    });
+}
+
+/// Shows nothing but pictures, or goes back to normal.
+fn set_immersive(window: &Main, player: &RefCell<Player>, immersive: bool) {
+    if window.get_immersive() != immersive {
+        window.set_immersive(immersive);
+        window.window().set_fullscreen(immersive);
+        window.invoke_immersive_changed(immersive);
+        player.borrow_mut().set_immersive(window, immersive);
+    }
+}
+
+/// Opens the window and blocks until it is closed. Without `start`, the saved
+/// devices are listed.
+pub fn run(mut platform: Platform, start: Option<Start>) -> Result<(), slint::PlatformError> {
+    video::select_backend()?;
+    let window = Main::new()?;
+    let dirty = Arc::new(AtomicBool::new(true));
+    let player = Player::new(platform.runtime.clone(), dirty.clone(), &window);
+    let player = Rc::new(RefCell::new(player));
+
+    connect_viewer(&window, &player);
+    if let Some(full_screen) = platform.full_screen.take() {
+        window.on_immersive_changed(full_screen);
+    }
     let devices = Devices::new(platform, &window, player.clone());
     if let Some(Start { endpoint, focus }) = start {
         devices.open_unsaved(endpoint, focus);
@@ -81,7 +117,7 @@ pub fn run(platform: Platform, start: Option<Start>) -> Result<(), slint::Platfo
             let Ok(mut player) = renderer.try_borrow_mut() else { return };
             match (state, api) {
                 (RenderingState::RenderingSetup, GraphicsAPI::WGPU30 { device, queue, .. }) => {
-                    player.resume(device, queue);
+                    player.resume(&window, device, queue);
                 }
                 (RenderingState::BeforeRendering, _) => player.draw(&window),
                 // The window is closing or, on mobile, went to the background.
@@ -91,7 +127,7 @@ pub fn run(platform: Platform, start: Option<Start>) -> Result<(), slint::Platfo
         })
         .map_err(|e| slint::PlatformError::Other(e.to_string()))?;
 
-    let (weak, watched) = (window.as_weak(), player.clone());
+    let weak = window.as_weak();
     let repaint = Rc::new(slint::Timer::default());
     let timer = Rc::downgrade(&repaint);
     repaint.start(slint::TimerMode::Repeated, REPAINT_GRID, move || {
@@ -99,8 +135,7 @@ pub fn run(platform: Platform, start: Option<Start>) -> Result<(), slint::Platfo
             && let (Some(window), Some(timer)) = (weak.upgrade(), timer.upgrade())
         {
             window.window().request_redraw();
-            let large = window.get_enlarged() >= 0 || watched.borrow().single();
-            let interval = if large { REPAINT_FOCUSED } else { REPAINT_GRID };
+            let interval = if window.get_enlarged() < 0 { REPAINT_GRID } else { REPAINT_FOCUSED };
             if timer.interval() != interval {
                 timer.set_interval(interval);
             }

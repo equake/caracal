@@ -1,6 +1,7 @@
 //! Android app. Build with scripts/build-android.sh.
 #![cfg(target_os = "android")]
 
+mod full_screen;
 mod multicast;
 
 use std::sync::Arc;
@@ -37,7 +38,11 @@ fn run(app: AndroidApp) -> Result<(), Box<dyn std::error::Error>> {
         drivers: vec![Arc::new(XmeyeDriver)],
         registry,
         secrets: Arc::new(Keychain::new("caracal")),
-        search_permit: Some(Box::new(move || Box::new(MulticastLock::acquire(&app)))),
+        search_permit: Some(Box::new({
+            let app = app.clone();
+            move || Box::new(MulticastLock::acquire(&app))
+        })),
+        full_screen: Some(Box::new(move |on| full_screen::set(&app, on))),
     };
     nvr_ui::run(platform, None)?;
     Ok(())

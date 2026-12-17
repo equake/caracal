@@ -22,6 +22,9 @@ const HW: (ff::AVHWDeviceType, ff::AVPixelFormat) =
 /// MediaCodec is a separate decoder in FFmpeg, not a hwaccel of the normal one. It
 /// returns frames already in system memory.
 const SEPARATE_DECODER: bool = cfg!(target_os = "android");
+/// Whether only a handful of streams fit in the hardware at once, so that a new one
+/// has to wait for others to leave.
+pub const FEW_HW_DECODERS: bool = cfg!(target_os = "android");
 
 /// The GPU's video engine. One instance is shared by every decoder.
 pub struct HwDevice(NonNull<ff::AVBufferRef>);

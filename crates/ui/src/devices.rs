@@ -5,7 +5,7 @@ use std::collections::HashMap;
 use std::rc::Rc;
 use std::sync::Arc;
 
-use nvr_core::{Registry, SavedDevice, Secrets};
+use nvr_core::{Layout, Registry, SavedDevice, Secrets};
 use nvr_device::{Credentials, Device, Driver, Endpoint, Error, Found};
 use slint::{ComponentHandle, JoinHandle, ModelRc, SharedString, VecModel, Weak};
 use tokio::sync::mpsc;
@@ -26,6 +26,8 @@ pub struct Devices {
     typed: RefCell<HashMap<String, String>>,
     /// Counts user actions: whatever was waiting for an older one is discarded.
     epoch: Cell<u64>,
+    /// The id of the saved device being watched.
+    current: RefCell<Option<String>>,
     /// The search of the local network, while the form for a new device is open.
     search: RefCell<Option<JoinHandle<()>>>,
 }
@@ -44,6 +46,7 @@ impl Devices {
             registry: RefCell::new(registry),
             typed: RefCell::default(),
             epoch: Cell::new(0),
+            current: RefCell::default(),
             search: RefCell::default(),
         });
         this.show_list(window);
@@ -67,6 +70,18 @@ impl Devices {
             this.search(window);
         }));
         window.on_search(on(Self::search));
+        window.on_toggle_channel({
+            let this = this.clone();
+            move |i| this.arrange(|layout, ids| layout.toggle(ids[i as usize]))
+        });
+        window.on_move_channel({
+            let this = this.clone();
+            move |i, later| this.arrange(|layout, ids| layout.shift(ids, ids[i as usize], later))
+        });
+        window.on_set_per_page({
+            let this = this.clone();
+            move |n| this.arrange(|layout, _| layout.per_page = u16::try_from(n).unwrap_or(0))
+        });
         window.on_remove_device(on(Self::remove));
         let on_id = |action: fn(Rc<Self>, SavedDevice)| {
             let this = this.clone();
@@ -93,7 +108,7 @@ impl Devices {
             let window = this.window.upgrade()?;
             window.set_busy(true);
             match this.connect(driver, endpoint, epoch).await? {
-                Ok(device) => this.show_device(&window, device, &name, focus),
+                Ok(device) => this.show_device(&window, device, None, &name, focus),
                 Err(e) => this.fail(&window, &e.to_string()),
             }
             Some(())
@@ -139,11 +154,16 @@ impl Devices {
         self.advance();
         window.set_busy(false);
         match window.get_page() {
-            Page::Viewer if window.get_enlarged() >= 0 => {
+            Page::Viewer if window.get_arranging() => window.set_arranging(false),
+            Page::Viewer if window.get_immersive() => {
+                crate::set_immersive(window, &self.player, false);
+            }
+            Page::Viewer if window.get_enlarged() >= 0 && !self.player.borrow().single() => {
                 self.player.borrow_mut().select(window, None);
             }
             Page::Viewer => {
                 self.player.borrow_mut().close(window);
+                *self.current.borrow_mut() = None;
                 self.show_list(window);
             }
             // The first step back only gives up connecting.
@@ -153,6 +173,24 @@ impl Devices {
                 self.show_list(window);
             }
             Page::Devices => {}
+        }
+    }
+
+    /// Changes which channels are shown, and saves it.
+    fn arrange(&self, change: impl FnOnce(&mut Layout, &[u16])) {
+        let Some(window) = self.window.upgrade() else { return };
+        let mut player = self.player.borrow_mut();
+        let mut layout = player.layout().clone();
+        change(&mut layout, &player.channel_ids());
+        player.set_layout(&window, layout.clone());
+
+        let saved = self.current.borrow().as_ref().and_then(|id| self.find(id));
+        if let Some(device) = saved
+            && let Ok(registry) = self.registry.borrow_mut().as_mut()
+        {
+            let result = registry.save(SavedDevice { layout, ..device });
+            let message = result.err().map(|e| format!("Could not save: {e}"));
+            window.set_message(message.unwrap_or_default().into());
         }
     }
 
@@ -314,8 +352,9 @@ impl Devices {
             name => name.to_owned(),
         };
         let username = form.username.trim().to_owned();
+        let layout = old.map(|old| old.layout.clone()).unwrap_or_default();
         let mut device =
-            SavedDevice { id: form.id.as_str().into(), name, driver, host, port, username };
+            SavedDevice { id: form.id.as_str().into(), name, driver, host, port, username, layout };
         device.id = registry.save(device.clone()).map_err(|e| format!("Could not save: {e}"))?;
         Ok(device)
     }
@@ -358,7 +397,9 @@ impl Devices {
             credentials: Credentials { username: device.username.clone(), password },
         };
         match self.connect(driver, endpoint, epoch).await? {
-            Ok(connected) => self.show_device(window, connected, &device.name, None),
+            Ok(connected) => {
+                self.show_device(window, connected, Some(&device), &device.name, None);
+            }
             Err(e @ Error::Auth) if window.get_page() == Page::Devices => {
                 self.show_form(window, form(&device, true), &e.to_string());
             }
@@ -410,10 +451,14 @@ impl Devices {
         &self,
         window: &Main,
         device: Arc<dyn Device>,
+        saved: Option<&SavedDevice>,
         name: &str,
         focus: Option<usize>,
     ) {
-        self.player.borrow_mut().open(window, device, focus);
+        let layout = saved.map(|s| s.layout.clone()).unwrap_or_default();
+        self.player.borrow_mut().open(window, device, layout, focus);
+        *self.current.borrow_mut() = saved.map(|s| s.id.clone());
+        window.set_message("".into());
         window.set_device_name(name.into());
         self.stop_search();
         window.set_form(Form::default());
@@ -487,7 +532,7 @@ mod tests {
     use std::sync::atomic::AtomicBool;
     use std::time::Duration;
 
-    use nvr_device::DeviceInfo;
+    use nvr_device::{Channel, ChannelId, DeviceInfo};
     use slint::Model;
 
     use super::*;
@@ -512,7 +557,9 @@ mod tests {
             match endpoint.credentials.password.as_str() {
                 "slow" => std::future::pending().await,
                 "right" => {
-                    Ok(Arc::new(FakeDevice(DeviceInfo { model: "".into(), channels: vec![] })))
+                    let channel = |i| Channel { id: ChannelId(i), name: format!("Cam {i}") };
+                    let channels = (0..6).map(channel).collect();
+                    Ok(Arc::new(FakeDevice(DeviceInfo { model: "".into(), channels })))
                 }
                 _ => Err(Error::Auth),
             }
@@ -562,8 +609,11 @@ mod tests {
             registry: file.into(),
             secrets: vault.clone(),
             search_permit: None,
+            full_screen: None,
         };
-        Devices::new(platform, &window, Rc::new(RefCell::new(player)));
+        let player = Rc::new(RefCell::new(player));
+        crate::connect_viewer(&window, &player);
+        Devices::new(platform, &window, player);
         window
     }
 
@@ -584,6 +634,72 @@ mod tests {
     fn type_password(window: &Main, password: &str) {
         let form = window.get_form();
         window.set_form(Form { password: password.into(), password_edited: true, ..form });
+    }
+
+    fn zoom(w: &Main) {
+        use i_slint_backend_testing::{AccessibleRole, ElementHandle, ElementQuery};
+        use slint::platform::{PointerEventButton, WindowEvent};
+        let view = ElementQuery::from_root(w)
+            .match_accessible_role(AccessibleRole::Image)
+            .find_all()
+            .into_iter()
+            .find(|e| e.accessible_value().is_some())
+            .unwrap();
+        let level = |v: &ElementHandle| v.accessible_value().unwrap().parse::<f32>().unwrap();
+        let (at, size) = (view.absolute_position(), view.size());
+        let position =
+            slint::LogicalPosition::new(at.x + size.width / 4.0, at.y + size.height / 4.0);
+        let send = |event| w.window().dispatch_event(event);
+        assert_eq!(level(&view), 1.0);
+        send(WindowEvent::PointerScrolled { position, delta_x: 0.0, delta_y: 120.0 });
+        assert!(level(&view) > 1.5, "{}", level(&view));
+        let double_click = || {
+            for _ in 0..2 {
+                let button = PointerEventButton::Left;
+                send(WindowEvent::PointerPressed { position, button });
+                send(WindowEvent::PointerReleased { position, button });
+            }
+        };
+        double_click();
+        assert_eq!(level(&view), 1.0);
+        double_click();
+        assert_eq!(level(&view), 3.0);
+    }
+
+    /// The keys work with the panel open, and after closing it.
+    async fn keys(w: &Main) {
+        use slint::platform::{Key, WindowEvent};
+        let send = |event| w.window().dispatch_event(event);
+        let press = |key: Key| {
+            let text = slint::SharedString::from(key);
+            send(WindowEvent::KeyPressed { text: text.clone() });
+            send(WindowEvent::KeyReleased { text });
+        };
+        send(WindowEvent::WindowActiveChanged(true));
+        for closing in [Key::F11, Key::Escape] {
+            w.set_arranging(true);
+            // Moves the focus into the panel.
+            press(Key::Tab);
+            press(closing);
+            assert!(!w.get_arranging());
+            // Lets the change handlers run.
+            tokio::task::yield_now().await;
+            until("keys", || {
+                let page = w.get_page_number();
+                press(if page == 0 { Key::RightArrow } else { Key::LeftArrow });
+                w.get_page_number() != page
+            })
+            .await;
+            if w.get_immersive() {
+                press(Key::F11);
+            }
+            assert!(!w.get_immersive());
+        }
+        w.set_arranging(true);
+        press(Key::F11);
+        assert!(w.get_immersive() && !w.get_arranging());
+        press(Key::F11);
+        assert!(!w.get_immersive());
     }
 
     async fn scenario(rt: &tokio::runtime::Runtime, dir: &Path) {
@@ -639,6 +755,49 @@ mod tests {
         w.invoke_open_device(id.clone());
         until("viewer", || w.get_page() == Page::Viewer).await;
         w.invoke_back();
+
+        // Choosing, ordering and paging cameras, which is remembered.
+        let names = |w: &Main| w.get_tiles().iter().map(|t| t.name.to_string()).collect::<Vec<_>>();
+        w.invoke_open_device(id.clone());
+        until("viewer", || w.get_page() == Page::Viewer).await;
+        w.set_arranging(true);
+        w.invoke_toggle_channel(1);
+        w.invoke_move_channel(5, false);
+        w.invoke_set_per_page(4);
+        assert_eq!(names(&w), ["Cam 0", "Cam 2", "Cam 3", "Cam 5"]);
+        assert!(w.invoke_back_key() && !w.get_arranging() && w.get_page() == Page::Viewer);
+        keys(&w).await;
+        assert_eq!((names(&w).len(), w.get_page_number()), (4, 0));
+        w.invoke_step(true);
+        assert_eq!((names(&w), w.get_page_number()), (vec!["Cam 4".to_owned()], 1));
+        w.invoke_step(true);
+        assert_eq!(w.get_page_number(), 1, "that was the last page");
+        // With a camera enlarged, the steps go from one to the next, across pages.
+        w.invoke_select(0);
+        assert_eq!((w.get_enlarged(), w.get_position()), (0, 4));
+        w.invoke_step(false);
+        assert_eq!((w.get_enlarged(), w.get_position(), w.get_page_number()), (3, 3, 0));
+        assert_eq!(w.get_focused().name, "Cam 5");
+        zoom(&w);
+        w.invoke_back();
+        assert_eq!(w.get_enlarged(), -1);
+        w.invoke_back();
+
+        let w = start(rt, &file, &vault);
+        w.invoke_edit_device(id.clone());
+        until("form", || w.get_page() == Page::Form).await;
+        w.invoke_save_device(true);
+        until("viewer", || w.get_page() == Page::Viewer).await;
+        assert_eq!(names(&w), ["Cam 0", "Cam 2", "Cam 3", "Cam 5"]);
+        // A single camera is always enlarged, and going back leaves the device.
+        for i in [0, 2, 3, 5] {
+            w.invoke_toggle_channel(i);
+        }
+        assert_eq!((w.get_shown(), w.get_enlarged()), (1, 0));
+        w.invoke_select(-1);
+        assert_eq!(w.get_enlarged(), 0);
+        w.invoke_back();
+        assert!(w.get_page() == Page::Devices);
 
         // Without a vault the password is asked for, and lasts for the session.
         let broken = Arc::new(FakeVault { broken: true, ..Default::default() });
