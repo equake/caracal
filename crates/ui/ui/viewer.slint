@@ -285,20 +285,23 @@ component TileView inherits Rectangle {
     callback clicked <=> touch.clicked;
     callback pointer-moved;
     background: #101214;
-    border-width: root.selected || root.tile.alarm != "" ? 2px : 1px;
-    border-color: root.tile.alarm != "" ? #f0a030 : root.selected ? #3d8bfd : #24282c;
     clip: true;
     accessible-role: button;
     accessible-label: root.tile.name;
     accessible-action-default => { touch.clicked(); }
 
     Image {
-        x: parent.border-width;
-        y: parent.border-width;
-        width: parent.width - 2 * parent.border-width;
-        height: parent.height - 2 * parent.border-width;
+        x: 1px;
+        y: 1px;
+        width: parent.width - 2px;
+        height: parent.height - 2px;
         source: root.tile.video;
         image-fit: contain;
+    }
+    // Over the picture, so that the size of the video does not change with it.
+    Rectangle {
+        border-width: root.selected || root.tile.alarm != "" ? 2px : 1px;
+        border-color: root.tile.alarm != "" ? #f0a030 : root.selected ? #3d8bfd : #24282c;
     }
     if root.tile.status != "": Status { text: root.tile.status; }
     caption := Caption {
