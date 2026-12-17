@@ -46,6 +46,7 @@ pub fn problem(texts: &Texts, problem: impl Into<Problem>) -> SharedString {
         Problem::Outdated => texts.invoke_error_outdated(),
         Problem::Ignored => texts.invoke_error_ignored(),
         Problem::NotKept(e) => texts.invoke_error_not_kept(e.into()),
+        Problem::WrongCopy => texts.invoke_error_wrong_copy(),
         Problem::Other(e) => e.into(),
     }
 }

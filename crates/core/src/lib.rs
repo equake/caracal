@@ -12,7 +12,7 @@ mod ptz;
 mod registry;
 
 pub use alarms::{Alarm, Alarms};
-pub use backup::keep;
+pub use backup::{copies, keep, save_copy};
 pub use camera::{Camera, CameraSetup, Diagonals, Models};
 pub use layout::{Layout, page};
 pub use live::{LiveView, State};

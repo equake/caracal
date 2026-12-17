@@ -330,3 +330,93 @@ async fn changes_the_video_of_a_real_device() {
     assert_eq!(details.channel(ChannelId(0)).await.unwrap(), before);
     assert!(failed.is_empty(), "{failed:?}");
 }
+
+#[tokio::test]
+async fn copies_and_puts_back() {
+    let settings = Settings::default();
+    let (device, kept) = (start(settings.clone()).await, Kept::default());
+    let details = device.details().unwrap();
+    assert!(details.copies());
+    let copy = details.copy().await.unwrap();
+    let parsed: Json = serde_json::from_slice(&copy).unwrap();
+    let parts = parsed["Parts"].as_object().unwrap();
+    assert_eq!(parts["ChannelTitle"], json!(["Cam 1", "Cam 2"]));
+    assert!(parts.contains_key("NetUse.DigitalEncode.[1]"));
+    // It has them all at once.
+    assert!(!parts.contains_key("Record.[1]"));
+    assert!(!parts.keys().any(|k| k.starts_with("NetWork")));
+    assert_eq!(details.compare(&copy).await.unwrap(), []);
+
+    change(&*device, &rename("Cam 2", "Gate"), &kept).await.unwrap();
+    change(&*device, &when_full(Word::Overwrite, Word::StopRecording), &kept).await.unwrap();
+    let differ = details.compare(&copy).await.unwrap();
+    let ids: Vec<_> = differ.iter().map(|p| (p.id.as_str(), p.topic, p.differences)).collect();
+    assert_eq!(
+        ids,
+        [("General.General", Some(Topic::Device), 1), ("ChannelTitle", Some(Topic::Camera), 1)]
+    );
+
+    // Only what was asked.
+    let done = put_back(&*device, &copy, &["ChannelTitle"], &kept).await.unwrap();
+    assert!(matches!(done[..], [(ref id, Ok(Changed::Now))] if id == "ChannelTitle"), "{done:?}");
+    assert_eq!(kept.lock().unwrap().last().unwrap().1, json!({"ChannelTitle": ["Cam 1", "Gate"]}));
+    let differ = details.compare(&copy).await.unwrap();
+    assert_eq!(differ.len(), 1);
+    assert_eq!(differ[0].id, "General.General");
+}
+
+async fn put_back(
+    device: &dyn Device,
+    copy: &[u8],
+    ids: &[&str],
+    kept: &Kept,
+) -> Result<Vec<(String, Result<Changed, Error>)>, Error> {
+    let keep = |name: &str, data: &[u8]| {
+        kept.lock().unwrap().push((name.into(), serde_json::from_slice(data).unwrap()));
+        Ok(())
+    };
+    let ids: Vec<String> = ids.iter().map(|&s| s.into()).collect();
+    device.details().unwrap().put_back(copy, &ids, &keep).await
+}
+
+#[tokio::test]
+async fn refuses_wrong_copies() {
+    let settings = Settings::default();
+    let (device, kept) = (start(settings.clone()).await, Kept::default());
+    let details = device.details().unwrap();
+    let copy = details.copy().await.unwrap();
+    let mut other: Json = serde_json::from_slice(&copy).unwrap();
+    other["Channels"] = json!(9);
+    let other = serde_json::to_vec(&other).unwrap();
+    for wrong in [&b"{}"[..], b"\xff", &other] {
+        assert!(matches!(details.compare(wrong).await, Err(Error::WrongCopy)));
+        assert!(matches!(
+            put_back(&*device, wrong, &["ChannelTitle"], &kept).await,
+            Err(Error::WrongCopy)
+        ));
+    }
+    // Names it does not put back, such as the network, are left alone.
+    let mut sneaky: Json = serde_json::from_slice(&copy).unwrap();
+    sneaky["Parts"]["NetWork.NetCommon"] = json!({"HostName": "x"});
+    let sneaky = serde_json::to_vec(&sneaky).unwrap();
+    let done = put_back(&*device, &sneaky, &["NetWork.NetCommon"], &kept).await.unwrap();
+    assert!(matches!(done[..], [(_, Err(Error::WrongCopy))]), "{done:?}");
+    assert!(settings.changed.lock().unwrap().is_empty());
+    assert!(kept.lock().unwrap().is_empty());
+}
+
+/// On a real device, only reads: copies the settings and compares them with the device.
+///
+/// `CARACAL_CHANGE_HOST=... CARACAL_USER=... CARACAL_PASSWORD=... cargo test -p nvr-driver-xmeye --test details copies_a_real_device -- --ignored --nocapture`
+#[tokio::test]
+#[ignore = "needs a real device"]
+async fn copies_a_real_device() {
+    let device = real_device().await;
+    let details = device.details().unwrap();
+    let copy = details.copy().await.unwrap();
+    let parsed: Json = serde_json::from_slice(&copy).unwrap();
+    let parts: Vec<_> = parsed["Parts"].as_object().unwrap().keys().cloned().collect();
+    println!("{} bytes: {parts:?}", copy.len());
+    let differ = details.compare(&copy).await.unwrap();
+    assert_eq!(differ, [], "it differs from itself");
+}

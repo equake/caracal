@@ -1,0 +1,127 @@
+// Whole copies of the settings of a device, and putting one back.
+
+import { Button, CheckBox } from "std-widgets.slint";
+import { Changes } from "details.slint";
+
+export struct CopyPart {
+    text: string,
+    chosen: bool,
+}
+
+export global Copies {
+    in property <bool> can;
+    // When each was made, newest first.
+    in property <[string]> saved;
+    // Which one is compared with the device, or -1.
+    in-out property <int> open: -1;
+    in property <bool> comparing;
+    // What differs.
+    in property <[CopyPart]> parts;
+    // How the comparing or putting back went.
+    in property <string> text;
+    callback save;
+    callback list;
+    callback compare(int);
+    callback choose(int, bool);
+    callback put-back;
+}
+
+export component CopyPanel inherits VerticalLayout {
+    property <bool> listing;
+    spacing: 8px;
+    Text {
+        text: @tr("Copies of the settings");
+        color: #b8c4e0;
+        font-weight: 600;
+    }
+    Text {
+        text: @tr("Names, video, detection and recording. The network and the users are left out.");
+        color: #9aa4ae;
+        wrap: word-wrap;
+    }
+    HorizontalLayout {
+        spacing: 8px;
+        alignment: start;
+        Button {
+            text: @tr("Save a copy now");
+            enabled: !Changes.saving;
+            clicked => { Copies.save(); }
+        }
+        Button {
+            text: @tr("Put back a copy…");
+            enabled: !Changes.saving;
+            clicked => {
+                Copies.open = -1;
+                root.listing = true;
+                Copies.list();
+            }
+        }
+    }
+    if root.listing && Copies.open < 0: Rectangle {
+        border-radius: 6px;
+        background: #24282c;
+        VerticalLayout {
+            padding: 10px;
+            spacing: 6px;
+            if Copies.saved.length == 0: Text {
+                text: @tr("There are no copies of this device yet.");
+                color: white;
+            }
+            for at[i] in Copies.saved: HorizontalLayout {
+                alignment: start;
+                Button {
+                    text: at;
+                    enabled: !Changes.saving;
+                    clicked => { Copies.compare(i); }
+                }
+            }
+            HorizontalLayout {
+                alignment: start;
+                Button {
+                    text: @tr("Cancel");
+                    clicked => { root.listing = false; }
+                }
+            }
+        }
+    }
+    if root.listing && Copies.open >= 0: Rectangle {
+        border-radius: 6px;
+        background: #24282c;
+        VerticalLayout {
+            padding: 10px;
+            spacing: 6px;
+            Text {
+                text: Copies.comparing ? @tr("Comparing with the device…") : Copies.text;
+                color: white;
+                wrap: word-wrap;
+            }
+            for part[i] in Copies.parts: CheckBox {
+                text: part.text;
+                checked: part.chosen;
+                enabled: !Changes.saving && !Copies.comparing;
+                toggled => { Copies.choose(i, self.checked); }
+            }
+            if Copies.parts.length > 0: Text {
+                text: @tr("What the device has now is kept first, so this can be undone.");
+                color: #9aa4ae;
+                wrap: word-wrap;
+            }
+            HorizontalLayout {
+                spacing: 8px;
+                alignment: start;
+                if Copies.parts.length > 0: Button {
+                    text: @tr("Put back the chosen parts");
+                    enabled: !Changes.saving && !Copies.comparing;
+                    clicked => { Copies.put-back(); }
+                }
+                Button {
+                    text: @tr("Close");
+                    clicked => {
+                        root.listing = false;
+                        Copies.open = -1;
+                    }
+                }
+            }
+        }
+    }
+}

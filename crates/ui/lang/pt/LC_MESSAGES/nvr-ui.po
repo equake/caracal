@@ -624,3 +624,66 @@ msgstr "O aparelho está reiniciando. As câmeras voltam sozinhas."
 
 msgid "Could not restart it. {}"
 msgstr "Não foi possível reiniciar. {}"
+
+msgid "A copy of the settings was saved."
+msgstr "Uma cópia da configuração foi salva."
+
+msgid "Could not make a copy. {}"
+msgstr "Não foi possível fazer uma cópia. {}"
+
+msgid "Could not compare it with the device. {}"
+msgstr "Não foi possível comparar com o aparelho. {}"
+
+msgid "The device already has all that is in this copy."
+msgstr "O aparelho já tem tudo o que está nesta cópia."
+
+msgid "These parts differ from the copy. Choose what to put back:"
+msgstr "Estas partes estão diferentes da cópia. Escolha o que restaurar:"
+
+msgid "{} (values that change: {})"
+msgstr "{} (valores que mudam: {})"
+
+msgid "{}, camera {}"
+msgstr "{}, câmera {}"
+
+msgid "Other settings: {}"
+msgstr "Outras configurações: {}"
+
+msgid "The copy was put back."
+msgstr "A cópia foi restaurada."
+
+msgid "The copy was put back. Some of it only counts after the device restarts."
+msgstr "A cópia foi restaurada. Parte dela só vale depois que o aparelho reiniciar."
+
+msgid "Some parts were not put back. {}"
+msgstr "Algumas partes não foram restauradas. {}"
+
+msgid "This copy is damaged, or of another kind of device."
+msgstr "Esta cópia está danificada ou é de outro tipo de aparelho."
+
+msgid "Copies of the settings"
+msgstr "Cópias da configuração"
+
+msgid "Names, video, detection and recording. The network and the users are left out."
+msgstr "Nomes, vídeo, detecção e gravação. Rede e usuários ficam de fora."
+
+msgid "Save a copy now"
+msgstr "Salvar uma cópia agora"
+
+msgid "Put back a copy…"
+msgstr "Restaurar uma cópia…"
+
+msgid "There are no copies of this device yet."
+msgstr "Ainda não há cópias deste aparelho."
+
+msgid "Comparing with the device…"
+msgstr "Comparando com o aparelho…"
+
+msgid "What the device has now is kept first, so this can be undone."
+msgstr "Antes, o que o aparelho tem agora é guardado, para poder desfazer."
+
+msgid "Put back the chosen parts"
+msgstr "Restaurar as partes escolhidas"
+
+msgid "Close"
+msgstr "Fechar"

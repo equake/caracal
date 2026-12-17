@@ -5,6 +5,7 @@ export global Texts {
     public pure function error-unsupported() -> string { @tr("Not supported by this device") }
     public pure function error-ended() -> string { @tr("The device closed the connection") }
     public pure function error-connection(e: string) -> string { @tr("Connection error: {}", e) }
+    public pure function error-wrong-copy() -> string { @tr("This copy is damaged, or of another kind of device.") }
     public pure function error-forbidden() -> string { @tr("This user is not allowed to do it.") }
     public pure function error-no-camera() -> string { @tr("No camera") }
     public pure function error-camera-offline() -> string { @tr("Offline") }
@@ -16,6 +17,17 @@ export global Texts {
     public pure function changed-later() -> string { @tr("Saved. The device needs a restart to use it.") }
     public pure function restarting() -> string { @tr("The device is restarting. The cameras come back by themselves.") }
     public pure function cannot-restart(e: string) -> string { @tr("Could not restart it. {}", e) }
+    public pure function copy-saved() -> string { @tr("A copy of the settings was saved.") }
+    public pure function cannot-copy(e: string) -> string { @tr("Could not make a copy. {}", e) }
+    public pure function cannot-compare(e: string) -> string { @tr("Could not compare it with the device. {}", e) }
+    public pure function copy-same() -> string { @tr("The device already has all that is in this copy.") }
+    public pure function copy-differs() -> string { @tr("These parts differ from the copy. Choose what to put back:") }
+    public pure function part(what: string, n: int) -> string { @tr("{} (values that change: {})", what, n) }
+    public pure function part-of-camera(what: string, n: int) -> string { @tr("{}, camera {}", what, n) }
+    public pure function other-part(name: string) -> string { @tr("Other settings: {}", name) }
+    public pure function put-back() -> string { @tr("The copy was put back.") }
+    public pure function put-back-later() -> string { @tr("The copy was put back. Some of it only counts after the device restarts.") }
+    public pure function cannot-put-back(e: string) -> string { @tr("Some parts were not put back. {}", e) }
     public pure function connecting() -> string { @tr("Connecting…") }
     public pure function reconnecting(e: string) -> string { @tr("Reconnecting: {}", e) }
     public pure function cannot-read(e: string) -> string { @tr("Cannot read the saved devices: {}", e) }

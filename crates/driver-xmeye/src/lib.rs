@@ -1,5 +1,6 @@
 //! XMEye/Sofia driver: maps the DVRIP protocol onto the neutral contract.
 
+mod copy;
 mod details;
 
 use std::collections::HashSet;
