@@ -4,6 +4,8 @@ use std::collections::BTreeMap;
 
 use serde::{Deserialize, Serialize};
 
+use crate::Camera;
+
 /// Refers to channels by id. Those it does not mention, such as a camera installed
 /// later, are shown after the others.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -14,19 +16,7 @@ pub struct Layout {
     /// 0 shows every channel in one page.
     pub per_page: u16,
     #[serde(skip_serializing_if = "BTreeMap::is_empty")]
-    pub motors: BTreeMap<u16, Motor>,
-}
-
-/// What a camera can do, as the user says.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(default)]
-pub struct Motor {
-    /// `None` goes by what the device tells.
-    pub moves: Option<bool>,
-    /// Has motors for zoom and focus. Devices do not tell.
-    pub lens: bool,
-    /// Whether the controls are open when the camera is enlarged.
-    pub open: bool,
+    pub cameras: BTreeMap<u16, Camera>,
 }
 
 impl Layout {
@@ -49,10 +39,6 @@ impl Layout {
             Some(i) => drop(self.hidden.remove(i)),
             None => self.hidden.push(id),
         }
-    }
-
-    pub fn motor(&self, id: u16) -> Motor {
-        self.motors.get(&id).copied().unwrap_or_default()
     }
 
     /// Exchanges a channel with its neighbour, shown or not.

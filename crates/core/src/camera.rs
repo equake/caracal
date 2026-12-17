@@ -1,0 +1,117 @@
+//! What the user tells about the cameras, because their devices do not.
+
+use std::collections::BTreeMap;
+
+use serde::{Deserialize, Serialize};
+
+/// How a camera goes in two directions at once.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Diagonals {
+    #[default]
+    None,
+    /// It obeys the commands for that.
+    Direct,
+    /// It only obeys one direction at a time, so they take turns.
+    Turns,
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct CameraSetup {
+    /// Whether it has a motor. `None` goes by what the device tells.
+    pub moves: Option<bool>,
+    pub diagonals: Diagonals,
+    /// Optical.
+    pub zoom: bool,
+    pub focus: bool,
+}
+
+/// By model, for all the devices.
+pub type Models = BTreeMap<String, CameraSetup>;
+
+/// The choices for one channel.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Camera {
+    /// As the user says. `None` goes by what the device tells, and empty is no model.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub model: Option<String>,
+    /// Takes the place of what its model has.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub own: Option<CameraSetup>,
+    /// Whether the controls that move it are open.
+    pub open: bool,
+}
+
+impl Camera {
+    /// `told` is the model according to the device.
+    pub fn model<'a>(&'a self, told: Option<&'a str>) -> Option<&'a str> {
+        self.model.as_deref().or(told).filter(|m| !m.is_empty())
+    }
+
+    pub fn setup(&self, told: Option<&str>, models: &Models) -> CameraSetup {
+        let shared = || self.model(told).and_then(|m| models.get(m)).copied();
+        self.own.or_else(shared).unwrap_or_default()
+    }
+
+    /// Changes the setup of the model or, without one or if it has its own, of this
+    /// camera alone.
+    pub fn change(&mut self, told: Option<&str>, models: &mut Models, setup: CameraSetup) {
+        match self.model(told) {
+            Some(model) if self.own.is_none() => drop(models.insert(model.to_owned(), setup)),
+            _ => self.own = Some(setup),
+        }
+    }
+
+    /// Takes the setup of the model, or gives it this one if it is new.
+    pub fn set_model(&mut self, told: Option<&str>, models: &mut Models, model: &str) {
+        let setup = self.setup(told, models);
+        let model = model.trim();
+        self.model = Some(model.to_owned());
+        if model.is_empty() {
+            self.own = Some(setup);
+        } else {
+            models.entry(model.to_owned()).or_insert(setup);
+            self.own = None;
+        }
+    }
+
+    /// Separates this camera from its model, or joins them again.
+    pub fn set_own(&mut self, told: Option<&str>, models: &Models, own: bool) {
+        self.own = own.then(|| self.setup(told, models));
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn cameras_share_the_setup_of_their_model() {
+        let mut models = Models::new();
+        let (mut a, mut b, mut direct) = (Camera::default(), Camera::default(), Camera::default());
+        let moves = CameraSetup { moves: Some(true), zoom: true, ..Default::default() };
+        // Without a model, only for that one.
+        a.change(None, &mut models, moves);
+        assert_eq!((a.setup(None, &models), models.len()), (moves, 0));
+        // A new model starts as the camera was, and another camera follows it.
+        a.set_model(None, &mut models, " Dome ");
+        b.set_model(None, &mut models, "Dome");
+        assert_eq!((a.own, b.setup(None, &models)), (None, moves));
+        assert_eq!(direct.setup(Some("Dome"), &models), moves, "told by the device");
+        let better = CameraSetup { focus: true, ..moves };
+        b.change(None, &mut models, better);
+        assert_eq!(a.setup(None, &models), better);
+
+        // Except for the one that is different.
+        direct.set_own(Some("Dome"), &models, true);
+        direct.change(Some("Dome"), &mut models, moves);
+        assert_eq!((direct.setup(Some("Dome"), &models), models["Dome"]), (moves, better));
+        direct.set_own(Some("Dome"), &models, false);
+        assert_eq!(direct.setup(Some("Dome"), &models), better);
+        // Leaving a model keeps how it was.
+        a.set_model(None, &mut models, "");
+        assert_eq!((a.model(Some("Dome")), a.setup(None, &models)), (None, better));
+    }
+}

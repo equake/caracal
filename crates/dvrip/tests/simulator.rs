@@ -87,6 +87,7 @@ async fn search() {
 #[tokio::test]
 async fn ptz() {
     let mut c = Connection::login(start().await, "admin", "").await.unwrap();
+    assert_eq!(c.hardware().await.unwrap().as_deref(), Some("SIM_CAMERA"));
     assert_eq!(c.motor().await.unwrap(), (false, vec![]));
 
     let (sender, mut commands) = unbounded_channel();

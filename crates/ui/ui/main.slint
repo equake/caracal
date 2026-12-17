@@ -1,6 +1,6 @@
 import { Button, LineEdit, Palette, ScrollView, VerticalBox } from "std-widgets.slint";
 import { Message, Notice } from "common.slint";
-import { ChannelEntry, Direction, Tile, Viewer } from "viewer.slint";
+import { ChannelEntry, Direction, Setup, Tile, Viewer } from "viewer.slint";
 
 export enum Page { devices, form, viewer }
 
@@ -319,7 +319,9 @@ export component Main inherits Window {
     in property <bool> has-motors;
     // What the enlarged camera can do.
     in property <bool> can-move;
-    in property <bool> has-lens;
+    in property <bool> has-zoom;
+    in property <bool> has-focus;
+    in property <bool> has-diagonals;
     in property <[int]> presets;
     // Whether the buttons that move it are shown.
     in property <bool> moving;
@@ -331,8 +333,14 @@ export component Main inherits Window {
     callback stop-move(Direction);
     callback stop-all-moves;
     callback go-to(int);
-    callback toggle-motor(int);
-    callback toggle-lens(int);
+    // Settings of one camera, in place of the list of them.
+    in-out property <bool> configuring;
+    in property <Setup> setup;
+    in property <[string]> models;
+    callback configure(int);
+    callback change-setup(Setup);
+    callback set-model(string);
+    callback set-own(bool);
     callback set-sound(bool);
     callback take-picture;
     // Tells something for a moment.
@@ -374,6 +382,7 @@ export component Main inherits Window {
     changed page => { keys.focus(); }
     // What had the focus may be gone with the panel.
     changed arranging => {
+        root.configuring = false;
         if (root.arranging) { root.stop-all-moves(); } else { keys.focus(); }
     }
 
@@ -434,7 +443,9 @@ export component Main inherits Window {
                 has-sound: root.has-sound;
                 has-motors: root.has-motors;
                 can-move: root.can-move;
-                has-lens: root.has-lens;
+                has-zoom: root.has-zoom;
+                has-focus: root.has-focus;
+                has-diagonals: root.has-diagonals;
                 presets: root.presets;
                 moving: root.moving;
                 set-moving(on) => { root.set-moving(on); }
@@ -442,8 +453,13 @@ export component Main inherits Window {
                 start-move(d) => { root.start-move(d); }
                 stop-move(d) => { root.stop-move(d); }
                 go-to(n) => { root.go-to(n); }
-                toggle-motor(i) => { root.toggle-motor(i); }
-                toggle-lens(i) => { root.toggle-lens(i); }
+                configuring <=> root.configuring;
+                setup: root.setup;
+                models: root.models;
+                configure(i) => { root.configure(i); }
+                change-setup(setup) => { root.change-setup(setup); }
+                set-model(name) => { root.set-model(name); }
+                set-own(own) => { root.set-own(own); }
                 set-sound(on) => { root.set-sound(on); }
                 take-picture => { root.take-picture(); }
                 back => { root.back(); }

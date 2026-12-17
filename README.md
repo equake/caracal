@@ -53,9 +53,10 @@ Android 10 and newer, to the gallery.
 Cameras that can move get a button with four arrows, which shows the controls: hold one
 to move, and the number in the middle is the speed. A camera connected directly tells
 whether it moves. Recorders accept the commands for any camera and do not know which ones
-obey, so there the buttons stay hidden until you mark the camera, once, with the same
-arrows in the list of cameras. A box then appears below it for cameras that also have
-motors for zoom and focus. If a camera is not
+obey, so there the buttons stay hidden until you say so, once, in the settings of the
+camera: the sliders next to it in the list of cameras. The same place has optical zoom, focus
+and diagonal movement, which many cameras ignore. Cameras of the same model share these
+settings, also across devices, except for those set to be different. If a camera is not
 recognized, `cargo run -p nvr-dvrip --example ask` shows what it tells about itself.
 
 `RUST_LOG=nvr_ui=info` prints decoding statistics.

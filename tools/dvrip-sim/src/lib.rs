@@ -116,6 +116,10 @@ impl Sim {
                     write(&mut tcp, 1049, &text(&json!({"Ret": 100, "ChannelTitle": names})))
                         .await?;
                 }
+                1020 if req["Name"] == "SystemInfo" => {
+                    let info = json!({"HardWare": "SIM_CAMERA", "SoftWareVersion": "SIM"});
+                    write(&mut tcp, 1021, &text(&json!({"Ret": 100, "SystemInfo": info}))).await?;
+                }
                 1360 if req["Name"] == "SystemFunction" => {
                     let functions = json!({"OtherFunction": {"SupportTimeZone": true}});
                     let body = json!({"Ret": 100, "SystemFunction": functions});

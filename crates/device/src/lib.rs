@@ -77,6 +77,8 @@ pub enum MediaPacket {
 pub struct Channel {
     pub id: ChannelId,
     pub name: String,
+    /// Of the camera, if known.
+    pub model: Option<String>,
     /// Whether it has a motor, or `None` if the device cannot tell. Drivers must not
     /// guess: the user is then asked.
     pub moves: Option<bool>,

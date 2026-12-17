@@ -10,7 +10,7 @@ use tokio::net::TcpStream;
 
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
 /// Not worth delaying the pictures for longer.
-const MOTOR_TIMEOUT: Duration = Duration::from_secs(3);
+const ABOUT_TIMEOUT: Duration = Duration::from_secs(3);
 const SEARCH_TIME: Duration = Duration::from_secs(4);
 
 pub struct XmeyeDriver;
@@ -28,22 +28,22 @@ impl dev::Driver for XmeyeDriver {
             log::warn!("channel titles unavailable: {e}");
             Vec::new()
         });
-        // A recorder takes the commands for any camera, and has no way to tell.
-        let (moves, presets) = if conn.info().channels == 1 {
-            match tokio::time::timeout(MOTOR_TIMEOUT, conn.motor()).await {
-                Ok(Ok((moves, presets))) => (Some(moves), presets),
-                Ok(Err(e)) => {
-                    log::warn!("cannot tell whether the camera moves: {e}");
-                    (None, vec![])
-                }
-                Err(_) => {
-                    log::warn!("the camera does not tell whether it moves");
-                    (None, vec![])
-                }
+        // A recorder takes PTZ commands for any camera, and has no way to tell about them.
+        let mut camera = (None, None, vec![]);
+        if conn.info().channels == 1 {
+            let ask = async {
+                camera.0 = conn.hardware().await?;
+                let (moves, presets) = conn.motor().await?;
+                (camera.1, camera.2) = (Some(moves), presets);
+                Ok::<_, dvrip::Error>(())
+            };
+            match tokio::time::timeout(ABOUT_TIMEOUT, ask).await {
+                Ok(Ok(())) => {}
+                Ok(Err(e)) => log::warn!("the camera does not tell about itself: {e}"),
+                Err(_) => log::warn!("the camera takes too long to tell about itself"),
             }
-        } else {
-            (None, vec![])
-        };
+        }
+        let (model, moves, presets) = camera;
         let channels = (0..conn.info().channels)
             .map(|i| dev::Channel {
                 id: dev::ChannelId(i),
@@ -52,6 +52,7 @@ impl dev::Driver for XmeyeDriver {
                     .filter(|t| !t.trim().is_empty())
                     .cloned()
                     .unwrap_or_else(|| format!("CH{}", i + 1)),
+                model: model.clone(),
                 moves,
                 presets: presets.clone(),
             })

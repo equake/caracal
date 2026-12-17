@@ -5,7 +5,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
 use nvr_audio::Speaker;
-use nvr_core::{Layout, LiveView, Mover, State, page};
+use nvr_core::{Camera, CameraSetup, Diagonals, Layout, LiveView, Models, Mover, State, page};
 use nvr_device::{Channel, Device, Move, StreamKind, VideoCodec};
 use nvr_media::{FEW_HW_DECODERS, Frame, HwDevice};
 use slint::wgpu_30::wgpu;
@@ -13,7 +13,7 @@ use slint::{ComponentHandle, Model, ModelRc, VecModel};
 use tokio::runtime::Handle;
 
 use crate::video::{Converter, Surface};
-use crate::{ChannelEntry, Direction, Main, SavePicture, Tile};
+use crate::{ChannelEntry, Direction, Main, SavePicture, Setup, Tile};
 
 /// Of movements, as the user sees them.
 const SPEEDS: [u8; 3] = [2, 5, 8];
@@ -25,6 +25,10 @@ pub struct Player {
     dirty: Arc<AtomicBool>,
     device: Option<Arc<dyn Device>>,
     layout: Layout,
+    /// What each model of camera can do.
+    models: Models,
+    /// Position in the device's list of the channel whose settings are open.
+    configured: usize,
     /// Present only while there is a window to draw on.
     gpu: Option<Converter>,
 
@@ -64,6 +68,8 @@ impl Player {
             dirty,
             device: None,
             layout: Layout::default(),
+            models: Models::default(),
+            configured: 0,
             gpu: None,
             shown: vec![],
             page: 0,
@@ -85,8 +91,10 @@ impl Player {
         window: &Main,
         device: Arc<dyn Device>,
         layout: Layout,
+        models: Models,
         focus: Option<usize>,
     ) {
+        self.models = models;
         self.device = Some(device);
         self.page = 0;
         self.set_layout(window, layout);
@@ -124,16 +132,76 @@ impl Player {
         self.enlarge(window, slot);
     }
 
-    /// Applies a change made to the current layout.
-    pub fn change_layout(&mut self, window: &Main, layout: Layout) {
-        let motors = layout.motors.clone();
-        if (Layout { motors, ..self.layout.clone() }) != layout {
-            return self.set_layout(window, layout);
+    /// Applies a change made to the current layout or models.
+    pub fn change(&mut self, window: &Main, layout: Layout, models: Models) {
+        self.models = models;
+        let cameras = layout.cameras.clone();
+        if (Layout { cameras, ..self.layout.clone() }) != layout {
+            self.set_layout(window, layout);
+        } else {
+            // Not worth restarting the streams.
+            self.layout = layout;
+            self.sync_motor(window);
         }
-        // Not worth restarting the streams.
-        self.layout = layout;
-        self.list_channels(window);
-        self.sync_motor(window);
+        self.show_setup(window);
+    }
+
+    /// Opens the settings of a channel.
+    pub fn configure(&mut self, window: &Main, i: usize) {
+        self.configured = i;
+        self.show_setup(window);
+        window.set_configuring(true);
+    }
+
+    fn show_setup(&self, window: &Main) {
+        let Some(channel) = self.channel(self.configured) else { return };
+        let told = channel.model.as_deref();
+        let camera = self.camera(channel);
+        let setup = self.setup(channel);
+        let model = camera.model(told);
+        let mut models: Vec<&str> = self.models.keys().map(String::as_str).collect();
+        models.extend(told);
+        models.sort_unstable();
+        models.dedup();
+        let model_index = model.and_then(|m| models.iter().position(|o| *o == m));
+        let names = std::iter::once("No model").chain(models).map(slint::SharedString::from);
+        window.set_models(ModelRc::new(VecModel::from_iter(names)));
+        window.set_setup(Setup {
+            index: self.configured as i32,
+            name: channel.name.as_str().into(),
+            model: model.unwrap_or_default().into(),
+            model_index: model_index.map_or(0, |i| i as i32 + 1),
+            own: camera.own.is_some(),
+            moves: setup.moves.unwrap_or(false),
+            diagonals: match setup.diagonals {
+                Diagonals::None => 0,
+                Diagonals::Direct => 1,
+                Diagonals::Turns => 2,
+            },
+            zoom: setup.zoom,
+            focus: setup.focus,
+        });
+    }
+
+    /// The id and the model told by the device of the channel whose settings are open.
+    pub fn configured(&self) -> Option<(u16, Option<String>)> {
+        self.channel(self.configured).map(|c| (c.id.0, c.model.clone()))
+    }
+
+    pub fn models(&self) -> &Models {
+        &self.models
+    }
+
+    fn camera(&self, channel: &Channel) -> Camera {
+        self.layout.cameras.get(&channel.id.0).cloned().unwrap_or_default()
+    }
+
+    /// What a channel can do: what the user says or else what the device tells. When
+    /// nobody knows there are no buttons, as they might do nothing.
+    fn setup(&self, channel: &Channel) -> CameraSetup {
+        let able = self.device.as_ref().is_some_and(|d| d.ptz().is_some());
+        let setup = self.camera(channel).setup(channel.model.as_deref(), &self.models);
+        CameraSetup { moves: Some(able && setup.moves.or(channel.moves).unwrap_or(false)), ..setup }
     }
 
     fn list_channels(&self, window: &Main) {
@@ -141,8 +209,6 @@ impl Player {
             index: i as i32,
             name: self.name(i).into(),
             shown,
-            moves: self.moves(i),
-            lens: self.channel(i).is_some_and(|c| self.layout.motor(c.id.0).lens),
         };
         let all = self.layout.arrange(&self.channel_ids());
         window.set_channels(ModelRc::new(VecModel::from_iter(all.into_iter().map(entry))));
@@ -152,37 +218,31 @@ impl Player {
 
     /// Offers what the enlarged channel can do.
     fn sync_motor(&self, window: &Main) {
-        let channel = self.enlarged.map(|slot| self.shown[slot]);
-        let info = channel.and_then(|i| self.channel(i));
-        let motor = info.map(|c| self.layout.motor(c.id.0)).unwrap_or_default();
-        window.set_can_move(channel.is_some_and(|i| self.moves(i)));
-        window.set_has_lens(motor.lens);
-        window.set_moving(motor.open);
-        let presets = info.into_iter().flat_map(|c| &c.presets).map(|p| i32::from(*p));
+        let channel = self.enlarged_channel();
+        let setup = channel.map(|c| self.setup(c)).unwrap_or_default();
+        window.set_can_move(setup.moves == Some(true));
+        window.set_has_zoom(setup.zoom);
+        window.set_has_focus(setup.focus);
+        window.set_has_diagonals(setup.diagonals != Diagonals::None);
+        window.set_moving(channel.is_some_and(|c| self.camera(c).open));
+        let presets = channel.into_iter().flat_map(|c| &c.presets).map(|p| i32::from(*p));
         window.set_presets(ModelRc::new(VecModel::from_iter(presets)));
     }
 
-    /// The id of the enlarged channel.
-    pub fn enlarged_id(&self) -> Option<u16> {
-        Some(self.channel(*self.shown.get(self.enlarged?)?)?.id.0)
+    pub fn enlarged_channel(&self) -> Option<&Channel> {
+        self.channel(*self.shown.get(self.enlarged?)?)
     }
 
     fn channel(&self, i: usize) -> Option<&Channel> {
         self.device.as_ref()?.info().channels.get(i)
     }
 
-    /// Whether a channel has a motor: what the user says or else what the device tells.
-    /// When nobody knows there are no buttons, as they might do nothing.
-    pub fn moves(&self, i: usize) -> bool {
-        let able = self.device.as_ref().is_some_and(|d| d.ptz().is_some());
-        let Some(channel) = self.channel(i).filter(|_| able) else { return false };
-        self.layout.motor(channel.id.0).moves.or(channel.moves).unwrap_or(false)
-    }
-
     pub fn start_move(&mut self, window: &Main, to: Direction) {
         let speed = SPEEDS[(window.get_speed().max(0) as usize).min(SPEEDS.len() - 1)];
+        let setup = self.enlarged_channel().map(|c| self.setup(c)).unwrap_or_default();
+        let turns = setup.diagonals == Diagonals::Turns;
         if let Some(mover) = self.mover(window) {
-            mover.start(movement(to), speed);
+            mover.start(movement(to), speed, turns);
         }
     }
 
@@ -204,17 +264,18 @@ impl Player {
     }
 
     fn mover(&mut self, window: &Main) -> Option<&Mover> {
-        let i = *self.shown.get(self.enlarged?)?;
-        if !self.moves(i) {
+        let channel = self.enlarged_channel()?;
+        if self.setup(channel).moves != Some(true) {
             return None;
         }
+        let id = channel.id;
         if self.mover.is_none() {
             let (device, weak) = (self.device.clone()?, window.as_weak());
             let failed = move |e| {
                 let notice = format!("Cannot move the camera: {e}");
                 let _ = weak.upgrade_in_event_loop(move |w| w.invoke_show_notice(notice.into()));
             };
-            self.mover = Some(Mover::new(&self.rt, device, self.channel(i)?.id, failed));
+            self.mover = Some(Mover::new(&self.rt, device, id, failed));
         }
         self.mover.as_ref()
     }

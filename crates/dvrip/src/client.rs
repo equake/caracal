@@ -106,6 +106,18 @@ impl<S: AsyncRead + AsyncWrite + Unpin + Send + 'static> Connection<S> {
             .collect())
     }
 
+    /// The model, as the maker names it.
+    pub async fn hardware(&mut self) -> Result<Option<String>> {
+        match self.request(msg::SYSTEM_INFO, "SystemInfo", None).await {
+            Ok(resp) => {
+                let name = resp["SystemInfo"]["HardWare"].as_str().unwrap_or_default().trim();
+                Ok(Some(name.chars().take(64).collect()).filter(|n: &String| !n.is_empty()))
+            }
+            Err(Error::Ret(_)) => Ok(None),
+            Err(e) => Err(e),
+        }
+    }
+
     /// Starts live video. The connection is dedicated to it from here on.
     pub async fn monitor(mut self, channel: u16, stream: StreamType) -> Result<Monitor<S>> {
         let action = |action: &str| {
