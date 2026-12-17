@@ -27,6 +27,12 @@ pub enum Error {
     Unsupported,
     #[error("Connection error: {0}")]
     Io(#[from] std::io::Error),
+    /// The channel is not in use.
+    #[error("There is no camera in this channel")]
+    NoCamera,
+    /// The recorder has a camera for the channel, but cannot reach it.
+    #[error("The recorder cannot reach the camera")]
+    CameraOffline,
     #[error("It was changed by someone else in the meantime")]
     Outdated,
     #[error("The device accepted the change but did not apply it")]
