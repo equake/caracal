@@ -28,6 +28,16 @@ pub trait Details: Send + Sync {
     async fn change(&self, _change: &Change, _keep: &Keep<'_>) -> Result<Changed> {
         Err(Error::Unsupported)
     }
+
+    /// Whether the device can be restarted from here.
+    fn restarts(&self) -> bool {
+        false
+    }
+
+    /// Turns the whole device off and on again. Returns once it agrees, before it is back.
+    async fn restart(&self) -> Result<()> {
+        Err(Error::Unsupported)
+    }
 }
 
 #[derive(Debug, Clone, PartialEq)]

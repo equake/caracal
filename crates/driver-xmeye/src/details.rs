@@ -99,6 +99,20 @@ impl dev::Details for XmeyeDevice {
         };
         Ok(if restart { Changed::AfterRestart } else { Changed::Now })
     }
+
+    fn restarts(&self) -> bool {
+        true
+    }
+
+    async fn restart(&self) -> dev::Result<()> {
+        let mut conn = login(&self.endpoint).await?;
+        let what = json!({ "Action": "Reboot" });
+        match conn.request(msg::MACHINE, "OPMachine", Some(what)).await {
+            // Some go down before they answer.
+            Ok(_) | Err(dvrip::Error::Io(_)) => Ok(()),
+            Err(e) => Err(convert(e)),
+        }
+    }
 }
 
 /// Where the device may have the settings about a topic.

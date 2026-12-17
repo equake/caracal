@@ -199,8 +199,14 @@ impl Player {
     /// Shows what the device tells about itself.
     pub fn open_details(&mut self, window: &Main) {
         window.global::<Changes>().set_problem("".into());
+        let details = self.device.as_ref().and_then(|d| d.details());
+        window.global::<Changes>().set_can_restart(details.is_some_and(|d| d.restarts()));
         window.set_showing_details(true);
         self.read_details(window, None);
+    }
+
+    pub fn device(&self) -> Option<Arc<dyn Device>> {
+        self.device.clone()
     }
 
     /// What to ask of which device, for a change the user made to what is shown.

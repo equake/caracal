@@ -64,6 +64,8 @@ export global Changes {
     in-out property <bool> editing;
     // Counts the times that the device told how it is.
     in property <int> told;
+    in property <bool> can-restart;
+    callback restart;
     callback save(/* group */ int, /* item */ int, /* for a text */ string, /* otherwise */ int);
 }
 
@@ -261,6 +263,49 @@ component Editor inherits Rectangle {
                 text: @tr("Cancel");
                 enabled: !Changes.saving;
                 clicked => { root.close(); }
+            }
+        }
+    }
+}
+
+// Asks first, as there are no pictures nor recordings meanwhile.
+export component Restart inherits VerticalLayout {
+    property <bool> asking;
+    spacing: 8px;
+    if !root.asking: HorizontalLayout {
+        alignment: start;
+        Button {
+            text: @tr("Restart the device…");
+            enabled: !Changes.saving;
+            clicked => { root.asking = true; }
+        }
+    }
+    if root.asking: Rectangle {
+        border-radius: 6px;
+        background: #24282c;
+        VerticalLayout {
+            padding: 10px;
+            spacing: 8px;
+            Text {
+                text: @tr("For a few minutes there will be no pictures and nothing is recorded, for every camera of the device.");
+                color: white;
+                wrap: word-wrap;
+            }
+            HorizontalLayout {
+                spacing: 8px;
+                alignment: start;
+                Button {
+                    text: @tr("Restart now");
+                    enabled: !Changes.saving;
+                    clicked => {
+                        root.asking = false;
+                        Changes.restart();
+                    }
+                }
+                Button {
+                    text: @tr("Cancel");
+                    clicked => { root.asking = false; }
+                }
             }
         }
     }

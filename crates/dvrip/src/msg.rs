@@ -13,6 +13,8 @@ pub const MONITOR_START: u16 = 1410;
 pub const MONITOR_DATA: u16 = 1412;
 pub const MONITOR_CLAIM: u16 = 1413;
 pub const TIME_SET: u16 = 1450;
+/// Such as to restart.
+pub const MACHINE: u16 = 1450;
 pub const TIME_GET: u16 = 1452;
 pub const ALARM_SUBSCRIBE: u16 = 1500;
 /// Sent by the device on its own.

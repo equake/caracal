@@ -195,6 +195,17 @@ async fn changes_video_detection_and_recording() {
 }
 
 #[tokio::test]
+async fn restarts() {
+    let settings = Settings::default();
+    let device = start(settings.clone()).await;
+    let details = device.details().unwrap();
+    assert!(details.restarts());
+    details.restart().await.unwrap();
+    let asked = settings.changed.lock().unwrap().get("OPMachine").cloned();
+    assert_eq!(asked, Some(json!({"Action": "Reboot"})));
+}
+
+#[tokio::test]
 async fn nothing_changes_without_a_copy() {
     let settings = Settings::default();
     let device = start(settings.clone()).await;
