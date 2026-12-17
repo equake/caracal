@@ -3,6 +3,7 @@
 //! Works over any `AsyncRead + AsyncWrite`, so the LAN socket and a cloud
 //! tunnel share the same code.
 
+mod alarm;
 mod client;
 mod demux;
 mod hash;
@@ -11,6 +12,7 @@ mod packet;
 mod ptz;
 mod search;
 
+pub use alarm::{Alarm, Alarms};
 pub use client::{Connection, LoginInfo, Monitor, StreamType};
 pub use demux::{Audio, Codec, Demuxer, Frame};
 pub use hash::sofia_hash;

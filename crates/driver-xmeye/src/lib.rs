@@ -92,6 +92,62 @@ impl dev::Device for XmeyeDevice {
     fn ptz(&self) -> Option<&dyn dev::Ptz> {
         Some(self)
     }
+
+    fn events(&self) -> Option<&dyn dev::Events> {
+        Some(self)
+    }
+}
+
+#[async_trait]
+impl dev::Events for XmeyeDevice {
+    async fn open(&self) -> dev::Result<Box<dyn dev::EventStream>> {
+        let conn = login(&self.endpoint).await?;
+        Ok(Box::new(EventStream(conn.alarms().await.map_err(convert)?)))
+    }
+}
+
+struct EventStream(dvrip::Alarms<TcpStream>);
+
+#[async_trait]
+impl dev::EventStream for EventStream {
+    async fn next(&mut self) -> dev::Result<Option<dev::Event>> {
+        let alarm = self.0.next_alarm().await.map_err(|e| match e {
+            dvrip::Error::Ret(code) => {
+                log::warn!("the device refuses to send events (Ret {code})");
+                dev::Error::Unsupported
+            }
+            other => convert(other),
+        })?;
+        Ok(alarm.map(|a| dev::Event {
+            channel: a.channel.map(dev::ChannelId),
+            kind: event_kind(&a.event),
+            active: a.active,
+        }))
+    }
+}
+
+/// Each firmware has its own names for the same events.
+fn event_kind(name: &str) -> dev::EventKind {
+    use dev::EventKind::*;
+    let lower = name.to_ascii_lowercase();
+    let has = |parts: &[&str]| parts.iter().any(|p| lower.contains(p));
+    if has(&["human", "person", "people", "pedestrian", "face"]) {
+        Person
+    } else if has(&["motion"]) || lower.starts_with("pir") {
+        Motion
+    } else if has(&["crossline", "intrusion", "perimeter"]) || lower.starts_with("pea") {
+        Intrusion
+    } else if has(&["storage", "disk", "hdd"]) {
+        Storage
+    } else if has(&["videolos"]) {
+        VideoLost
+    } else if has(&["blind", "hide", "cover"]) {
+        Covered
+    } else if has(&["alarmlocal", "localalarm", "ioalarm"]) {
+        Sensor
+    } else {
+        Other(name.to_owned())
+    }
 }
 
 #[async_trait]
@@ -194,5 +250,33 @@ fn convert(e: dvrip::Error) -> dev::Error {
         dvrip::Error::Timeout(what) => dev::Error::Timeout(what),
         dvrip::Error::Io(e) => dev::Error::Io(e),
         other => dev::Error::Protocol(other.to_string()),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn event_names() {
+        use dev::EventKind::*;
+        for (name, kind) in [
+            ("MotionDetect", Motion),
+            ("VideoMotion", Motion),
+            ("appEventHumanDetectAlarm", Person),
+            ("FaceDetect", Person),
+            ("CrossLineDetection", Intrusion),
+            ("PEAAlarm", Intrusion),
+            ("VideoLost", VideoLost),
+            ("VideoLoss", VideoLost),
+            ("HideAlarm", Covered),
+            ("BlindDetect", Covered),
+            ("AlarmLocal", Sensor),
+            ("IOAlarm", Sensor),
+            ("StorageDeviceError", Storage),
+            ("NetAbort", Other("NetAbort".into())),
+        ] {
+            assert_eq!(event_kind(name), kind, "{name}");
+        }
     }
 }

@@ -142,6 +142,43 @@ pub trait Ptz: Send + Sync {
     async fn open(&self, channel: ChannelId) -> Result<Box<dyn PtzSession>>;
 }
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum EventKind {
+    Motion,
+    Person,
+    /// Someone crossed a line or entered an area.
+    Intrusion,
+    VideoLost,
+    /// Something blocks the view.
+    Covered,
+    /// A sensor wired to the device.
+    Sensor,
+    Storage,
+    /// By the name the device gives it.
+    Other(String),
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Event {
+    /// `None` when it is about the device itself.
+    pub channel: Option<ChannelId>,
+    pub kind: EventKind,
+    /// Whether it started or ended.
+    pub active: bool,
+}
+
+/// Dropping the stream closes it on the device.
+#[async_trait]
+pub trait EventStream: Send {
+    /// `None` when the device ended the stream.
+    async fn next(&mut self) -> Result<Option<Event>>;
+}
+
+#[async_trait]
+pub trait Events: Send + Sync {
+    async fn open(&self) -> Result<Box<dyn EventStream>>;
+}
+
 pub trait Device: Send + Sync {
     fn info(&self) -> &DeviceInfo;
 
@@ -150,6 +187,11 @@ pub trait Device: Send + Sync {
     }
 
     fn ptz(&self) -> Option<&dyn Ptz> {
+        None
+    }
+
+    /// Of all the channels.
+    fn events(&self) -> Option<&dyn Events> {
         None
     }
 }

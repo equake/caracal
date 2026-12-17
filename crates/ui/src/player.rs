@@ -5,15 +5,17 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
 use nvr_audio::Speaker;
-use nvr_core::{Camera, CameraSetup, Diagonals, Layout, LiveView, Models, Mover, State, page};
-use nvr_device::{Channel, Device, Move, StreamKind, VideoCodec};
+use nvr_core::{
+    Alarm, Alarms, Camera, CameraSetup, Diagonals, Layout, LiveView, Models, Mover, State, page,
+};
+use nvr_device::{Channel, Device, EventKind, Move, StreamKind, VideoCodec};
 use nvr_media::{FEW_HW_DECODERS, Frame, HwDevice};
 use slint::wgpu_30::wgpu;
 use slint::{ComponentHandle, Model, ModelRc, VecModel};
 use tokio::runtime::Handle;
 
 use crate::video::{Converter, Surface};
-use crate::{ChannelEntry, Direction, Main, SavePicture, Setup, Tile};
+use crate::{AlarmEntry, ChannelEntry, Direction, Main, SavePicture, Setup, Tile};
 
 /// Of movements, as the user sees them.
 const SPEEDS: [u8; 3] = [2, 5, 8];
@@ -52,6 +54,9 @@ pub struct Player {
     speaker: Option<Speaker>,
     /// Moves the enlarged channel, once the user wants it.
     mover: Option<Mover>,
+    alarms: Option<Alarms>,
+    /// The newest alarm the user has seen in the list.
+    seen_alarm: u64,
 }
 
 impl Player {
@@ -82,6 +87,8 @@ impl Player {
             sound: false,
             speaker: None,
             mover: None,
+            alarms: None,
+            seen_alarm: 0,
         }
     }
 
@@ -95,6 +102,13 @@ impl Player {
         focus: Option<usize>,
     ) {
         self.models = models;
+        let weak = window.as_weak();
+        let changed = move || drop(weak.upgrade_in_event_loop(|w| w.invoke_alarms_changed()));
+        self.alarms = Alarms::new(device.clone(), changed);
+        self.seen_alarm = 0;
+        if let Some(alarms) = &mut self.alarms {
+            alarms.resume(&self.rt);
+        }
         self.device = Some(device);
         self.page = 0;
         self.set_layout(window, layout);
@@ -106,6 +120,8 @@ impl Player {
     /// Disconnects from the device.
     pub fn close(&mut self, window: &Main) {
         self.device = None;
+        self.alarms = None;
+        window.set_showing_alarms(false);
         self.immersive = false;
         self.set_layout(window, Layout::default());
     }
@@ -280,6 +296,69 @@ impl Player {
         self.mover.as_ref()
     }
 
+    /// Enlarges a channel, by its position in the device's list.
+    pub fn open_channel(&mut self, window: &Main, channel: usize) {
+        if let Some(slot) = self.shown.iter().position(|c| *c == channel) {
+            self.enlarge(window, Some(slot));
+        }
+    }
+
+    /// Position in the device's list of the channel of an alarm, if it has one.
+    fn alarm_channel(&self, alarm: &Alarm) -> Option<usize> {
+        let id = alarm.channel?;
+        self.device.as_ref()?.info().channels.iter().position(|c| c.id == id)
+    }
+
+    /// Shows what is going on. Channels without a camera may complain all the time, so
+    /// those the user hid do not count.
+    pub fn sync_alarms(&mut self, window: &Main) {
+        let all = self.alarms.as_ref().map(Alarms::list).unwrap_or_default();
+        let visible = |a: &Alarm| match self.alarm_channel(a) {
+            Some(i) => self.shown.contains(&i),
+            None => a.channel.is_none(),
+        };
+        let all: Vec<Alarm> = all.into_iter().filter(visible).collect();
+
+        let active = |slot: usize| {
+            let channel = self.shown.get(slot);
+            let here = |a: &&Alarm| a.end.is_none() && self.alarm_channel(a).as_ref() == channel;
+            let mut names: Vec<_> = all.iter().filter(here).map(|a| alarm_name(&a.kind)).collect();
+            // They start in any order.
+            names.sort_unstable();
+            slint::SharedString::from(names.join(", "))
+        };
+        for i in 0..self.tiles.row_count() {
+            let alarm = active(self.first + i);
+            if let Some(tile) = self.tiles.row_data(i).filter(|t| t.alarm != alarm) {
+                self.tiles.set_row_data(i, Tile { alarm, ..tile });
+            }
+        }
+        if let Some(slot) = self.enlarged {
+            window.set_focused(Tile { alarm: active(slot), ..window.get_focused() });
+        }
+
+        let newest = all.first().map_or(0, |a| a.id);
+        if window.get_showing_alarms() {
+            self.seen_alarm = self.seen_alarm.max(newest);
+        }
+        window.set_unseen_alarms(newest > self.seen_alarm);
+        window.set_has_alarms(self.alarms.is_some());
+        let problem = self.alarms.as_ref().and_then(Alarms::problem);
+        window.set_alarm_problem(problem.unwrap_or_default().into());
+        let now = chrono::Local::now();
+        let entry = |a: &Alarm| {
+            let channel = self.alarm_channel(a);
+            AlarmEntry {
+                channel: channel.map_or(-1, |i| i as i32),
+                name: channel.map_or_else(|| window.get_device_name(), |i| self.name(i).into()),
+                what: alarm_name(&a.kind).into(),
+                when: alarm_time(a, now).into(),
+                active: a.end.is_none(),
+            }
+        };
+        window.set_alarms(ModelRc::new(VecModel::from_iter(all.iter().map(entry))));
+    }
+
     /// With a single channel there is nothing to list: it is always enlarged.
     pub fn single(&self) -> bool {
         self.shown.len() == 1
@@ -415,6 +494,7 @@ impl Player {
         self.grid = range.map(|_| None).collect();
         window.set_page_number(number as i32);
         window.set_pages(pages as i32);
+        self.sync_alarms(window);
         self.sync(window);
     }
 
@@ -480,6 +560,10 @@ impl Player {
         self.gpu = None;
         self.main = None;
         self.mover = None;
+        if let Some(alarms) = &mut self.alarms {
+            alarms.pause();
+        }
+        self.sync_alarms(window);
         self.sync_sound(window);
         self.grid.iter_mut().for_each(|w| *w = None);
         // Painting an image of a lost context would panic.
@@ -494,6 +578,9 @@ impl Player {
     /// A window appeared: (re)starts the streams.
     pub fn resume(&mut self, window: &Main, device: &wgpu::Device, queue: &wgpu::Queue) {
         self.gpu = Some(Converter::new(device, queue));
+        if let Some(alarms) = &mut self.alarms {
+            alarms.resume(&self.rt);
+        }
         self.sync(window);
     }
 
@@ -553,6 +640,32 @@ fn movement(direction: Direction) -> Move {
         Direction::ZoomOut => Move::ZoomOut,
         Direction::FocusNear => Move::FocusNear,
         Direction::FocusFar => Move::FocusFar,
+    }
+}
+
+fn alarm_name(kind: &EventKind) -> &str {
+    match kind {
+        EventKind::Motion => "Motion",
+        EventKind::Person => "Person",
+        EventKind::Intrusion => "Intrusion",
+        EventKind::VideoLost => "No video",
+        EventKind::Covered => "View blocked",
+        EventKind::Sensor => "Sensor",
+        EventKind::Storage => "Storage problem",
+        EventKind::Other(name) => name,
+    }
+}
+
+/// When it started and how long it took.
+fn alarm_time(alarm: &Alarm, now: chrono::DateTime<chrono::Local>) -> String {
+    let start = chrono::DateTime::<chrono::Local>::from(alarm.start);
+    let today = start.date_naive() == now.date_naive();
+    let start = start.format(if today { "%H:%M:%S" } else { "%Y-%m-%d %H:%M:%S" });
+    let Some(end) = alarm.end else { return format!("{start}  ·  now") };
+    match end.duration_since(alarm.start).unwrap_or_default().as_secs() {
+        s @ 0..=59 => format!("{start}  ·  {} s", s.max(1)),
+        s @ 60..=3599 => format!("{start}  ·  {} min", s / 60),
+        s => format!("{start}  ·  {} h {} min", s / 3600, s % 3600 / 60),
     }
 }
 
@@ -634,7 +747,23 @@ impl Watched {
 
 #[cfg(test)]
 mod tests {
-    use super::picture_name;
+    use std::time::Duration;
+
+    use super::*;
+
+    #[test]
+    fn alarm_times() {
+        use chrono::TimeZone;
+        let start = chrono::Local.with_ymd_and_hms(2026, 12, 17, 9, 5, 3).unwrap();
+        let mut alarm =
+            Alarm { id: 1, channel: None, kind: EventKind::Motion, start: start.into(), end: None };
+        assert_eq!(alarm_time(&alarm, start), "09:05:03  ·  now");
+        alarm.end = Some(alarm.start + Duration::from_secs(3 * 3600 + 125));
+        let tomorrow = start + Duration::from_secs(86400);
+        assert_eq!(alarm_time(&alarm, tomorrow), "2026-12-17 09:05:03  ·  3 h 2 min");
+        alarm.end = Some(alarm.start);
+        assert_eq!(alarm_time(&alarm, start), "09:05:03  ·  1 s");
+    }
 
     #[test]
     fn picture_names_are_safe() {

@@ -10,5 +10,8 @@ pub const PTZ: u16 = 1400;
 pub const MONITOR_START: u16 = 1410;
 pub const MONITOR_DATA: u16 = 1412;
 pub const MONITOR_CLAIM: u16 = 1413;
+pub const ALARM_SUBSCRIBE: u16 = 1500;
+/// Sent by the device on its own.
+pub const ALARM: u16 = 1504;
 /// Over UDP.
 pub const SEARCH: u16 = 1530;

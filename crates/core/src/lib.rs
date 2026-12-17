@@ -1,12 +1,14 @@
 //! App logic shared by every front end. No UI toolkit, vendor protocol or
 //! OS-specific API belongs here.
 
+mod alarms;
 mod camera;
 mod layout;
 mod live;
 mod ptz;
 mod registry;
 
+pub use alarms::{Alarm, Alarms};
 pub use camera::{Camera, CameraSetup, Diagonals, Models};
 pub use layout::{Layout, page};
 pub use live::{LiveView, State};

@@ -147,7 +147,7 @@ impl<S: AsyncRead + AsyncWrite + Unpin + Send + 'static> Connection<S> {
         })
     }
 
-    async fn send(&mut self, id: u16, body: &Value) -> Result<()> {
+    pub(crate) async fn send(&mut self, id: u16, body: &Value) -> Result<()> {
         let wire = encode(self.info.session, self.seq, id, &json_body(body)?);
         self.seq = self.seq.wrapping_add(1);
         Ok(self.io.write_all(&wire).await?)
@@ -190,7 +190,11 @@ impl<S> Drop for Monitor<S> {
     }
 }
 
-async fn keepalive<S: AsyncWrite>(mut writer: WriteHalf<S>, mut seq: u32, info: LoginInfo) {
+pub(crate) async fn keepalive<S: AsyncWrite>(
+    mut writer: WriteHalf<S>,
+    mut seq: u32,
+    info: LoginInfo,
+) {
     let body = json!({ "Name": "KeepAlive", "SessionID": session_hex(info.session) });
     let Ok(body) = json_body(&body) else { return };
     loop {
@@ -228,12 +232,12 @@ async fn read_reply<R: AsyncRead + Unpin>(r: &mut R, id: u16) -> Result<Value> {
 }
 
 /// Bodies end in `\n\0`, sometimes with extra padding.
-fn trim_padding(b: &[u8]) -> &[u8] {
+pub(crate) fn trim_padding(b: &[u8]) -> &[u8] {
     let end = b.iter().rposition(|c| *c != 0 && !c.is_ascii_whitespace()).map_or(0, |i| i + 1);
     &b[..end]
 }
 
-fn check_ret(v: &Value) -> Result<()> {
+pub(crate) fn check_ret(v: &Value) -> Result<()> {
     match v.get("Ret").and_then(Value::as_i64) {
         Some(100 | 515) | None => Ok(()),
         Some(code) => Err(Error::Ret(code)),

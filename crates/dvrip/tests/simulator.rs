@@ -1,7 +1,7 @@
 use std::sync::Arc;
 use std::time::Duration;
 
-use nvr_dvrip::{Codec, Connection, Error, Frame, Move, StreamType};
+use nvr_dvrip::{Alarm, Codec, Connection, Error, Frame, Move, StreamType};
 use nvr_dvrip_sim::{Clip, PtzCommand, Sim};
 use tokio::net::{TcpListener, TcpStream};
 use tokio::sync::mpsc::{UnboundedSender, unbounded_channel};
@@ -28,6 +28,12 @@ async fn start_with(motor: bool, ptz: Option<UnboundedSender<PtzCommand>>) -> Tc
         sub: Arc::new(clip(0x09, 0x67, 300)),
         motor,
         ptz,
+        events: if motor {
+            vec![(1, "VideoMotion", true), (1, "VideoMotion", false)]
+        } else {
+            vec![]
+        },
+        event_interval: Duration::from_millis(10),
     };
     tokio::spawn(sim.serve(listener));
     TcpStream::connect(addr).await.unwrap()
@@ -103,4 +109,17 @@ async fn ptz() {
         let expected = PtzCommand { channel: 4, command: command.into(), preset, step };
         assert_eq!(commands.recv().await, Some(expected));
     }
+}
+
+#[tokio::test]
+async fn alarms() {
+    let c = Connection::login(start_with(true, None).await, "admin", "").await.unwrap();
+    let mut alarms = c.alarms().await.unwrap();
+    for active in [true, false, true] {
+        let expected = Alarm { channel: Some(1), event: "VideoMotion".into(), active };
+        assert_eq!(alarms.next_alarm().await.unwrap(), Some(expected));
+    }
+    let c = Connection::login(start().await, "admin", "").await.unwrap();
+    let refused = c.alarms().await.unwrap().next_alarm().await;
+    assert!(matches!(refused, Err(Error::Ret(607))), "{refused:?}");
 }

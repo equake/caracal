@@ -1,12 +1,24 @@
 // The pictures of a connected device.
 
-import { Button, CheckBox, ComboBox, LineEdit, ScrollView } from "std-widgets.slint";
+import { Button, CheckBox, ComboBox, LineEdit, ListView, ScrollView } from "std-widgets.slint";
 import { Message } from "common.slint";
 
 export struct Tile {
     name: string,
     status: string,
+    // What is going on there, such as motion, or empty.
+    alarm: string,
     video: image,
+}
+
+export struct AlarmEntry {
+    // Position in the device's own list, or -1 for the device itself.
+    channel: int,
+    name: string,
+    what: string,
+    when: string,
+    // Still going on.
+    active: bool,
 }
 
 export struct ChannelEntry {
@@ -282,14 +294,28 @@ component Status inherits Rectangle {
     }
 }
 
+// Over a picture.
+component AlarmLabel inherits Rectangle {
+    in property <string> text;
+    width: label.preferred-width + 10px;
+    height: label.preferred-height + 4px;
+    border-radius: 3px;
+    background: #f0a030;
+    label := Text {
+        text: root.text;
+        color: black;
+        font-size: 12px;
+    }
+}
+
 component TileView inherits Rectangle {
     in property <Tile> tile;
     in property <bool> selected;
     callback clicked <=> touch.clicked;
     callback pointer-moved;
     background: #101214;
-    border-width: root.selected ? 2px : 1px;
-    border-color: root.selected ? #3d8bfd : #24282c;
+    border-width: root.selected || root.tile.alarm != "" ? 2px : 1px;
+    border-color: root.tile.alarm != "" ? #f0a030 : root.selected ? #3d8bfd : #24282c;
     clip: true;
     accessible-role: button;
     accessible-label: root.tile.name;
@@ -304,10 +330,15 @@ component TileView inherits Rectangle {
         image-fit: contain;
     }
     if root.tile.status != "": Status { text: root.tile.status; }
-    Caption {
+    caption := Caption {
         x: 6px;
         y: 6px;
         text: root.tile.name;
+    }
+    if root.tile.alarm != "": AlarmLabel {
+        x: 6px;
+        y: caption.y + caption.height + 4px;
+        text: root.tile.alarm;
     }
     touch := TouchArea {
         pointer-event(event) => { root.pointer-moved(); }
@@ -448,10 +479,15 @@ component ZoomView inherits Rectangle {
             }
         }
     }
-    Caption {
+    caption := Caption {
         x: root.button-room ? 56px : 6px;
         y: root.button-room ? 8px + (40px - self.height) / 2 : 6px;
         text: root.tile.name + (root.zoom > 1 ? "  " + round(root.zoom * 10) / 10 + "×" : "");
+    }
+    if root.tile.alarm != "": AlarmLabel {
+        x: caption.x;
+        y: caption.y + caption.height + 4px;
+        text: root.tile.alarm;
     }
 }
 
@@ -732,6 +768,62 @@ component CameraSettings inherits Rectangle {
     }
 }
 
+// What happened lately.
+component AlarmList inherits Rectangle {
+    in property <[AlarmEntry]> alarms;
+    in property <string> problem;
+    callback open(/* channel */ int);
+    background: #181b1e;
+
+    VerticalLayout {
+        padding: 10px;
+        spacing: 8px;
+        Text { text: "Events"; color: white; font-size: 16px; }
+        if root.problem != "": Message { text: "Not receiving events: " + root.problem; }
+        if root.alarms.length == 0 && root.problem == "": Text {
+            text: "Nothing yet. Events show up here while the device is open, such as motion, if it is set to detect them.";
+            color: #9aa4ad;
+            wrap: word-wrap;
+        }
+        ListView {
+            vertical-stretch: 1;
+            for alarm in root.alarms: Rectangle {
+                height: 52px;
+                border-radius: 4px;
+                background: touch.has-hover && touch.enabled ? #24282c : transparent;
+                accessible-role: button;
+                accessible-label: alarm.name + " " + alarm.what;
+                accessible-action-default => { touch.clicked(); }
+                touch := TouchArea {
+                    enabled: alarm.channel >= 0;
+                    clicked => { root.open(alarm.channel); }
+                }
+                Rectangle {
+                    x: 0;
+                    width: 3px;
+                    height: 36px;
+                    background: alarm.active ? #f0a030 : #3d444b;
+                }
+                VerticalLayout {
+                    padding-left: 12px;
+                    alignment: center;
+                    Text {
+                        text: alarm.name + "  ·  " + alarm.what;
+                        color: white;
+                        overflow: elide;
+                    }
+                    Text {
+                        text: alarm.when;
+                        color: alarm.active ? #f0a030 : #9aa4ad;
+                        font-size: 12px;
+                        overflow: elide;
+                    }
+                }
+            }
+        }
+    }
+}
+
 component StepButtons inherits HorizontalLayout {
     in property <bool> enlarged;
     in property <int> position;
@@ -835,6 +927,18 @@ export component Viewer inherits Rectangle {
     callback select(int);
     callback step(/* forward */ bool);
     callback set-immersive(bool);
+    // Events, if the device tells about them.
+    in property <bool> has-alarms;
+    in property <[AlarmEntry]> alarms;
+    in property <string> alarm-problem;
+    in property <bool> unseen-alarms;
+    in-out property <bool> showing-alarms;
+    callback open-alarm(/* channel */ int);
+    // Something takes the place of the pictures, or part of it.
+    property <bool> panel: root.arranging || root.showing-alarms;
+    property <length> panel-width: root.width > 700px ? 360px : root.width;
+    // Little room on a phone, where some buttons can wait for the list.
+    property <bool> roomy: root.enlarged < 0 || root.shown == 1 || root.width > 500px;
     callback toggle-channel(int);
     callback move-channel(int, /* later */ bool);
     callback set-per-page(int);
@@ -873,13 +977,13 @@ export component Viewer inherits Rectangle {
                 overflow: elide;
                 horizontal-stretch: 1;
             }
-            if root.step-count > 1 && !root.arranging: StepButtons {
+            if root.step-count > 1 && !root.panel: StepButtons {
                 enlarged: root.enlarged >= 0;
                 position: root.step-position;
                 count: root.step-count;
                 step(forward) => { root.step(forward); }
             }
-            if root.enlarged >= 0 && !root.arranging: CameraButtons {
+            if root.enlarged >= 0 && !root.panel: CameraButtons {
                 sound: root.sound;
                 has-sound: root.has-sound;
                 can-move: root.can-move;
@@ -888,19 +992,38 @@ export component Viewer inherits Rectangle {
                 set-sound(on) => { root.set-sound(on); }
                 take-picture => { root.take-picture(); }
             }
-            // Little room on a phone, where it can wait for the list.
-            if root.channels.length > 1
-                && (root.enlarged < 0 || root.shown == 1 || root.width > 500px): IconButton {
+            if root.has-alarms && root.roomy: IconButton {
+                label: root.unseen-alarms ? "New events" : "Events";
+                icon: "M 5 17 L 19 17 L 17 14 L 17 10 A 5 5 0 0 0 7 10 L 7 14 Z M 10 20 L 14 20";
+                checked: root.showing-alarms;
+                clicked => {
+                    root.arranging = false;
+                    root.showing-alarms = !root.showing-alarms;
+                }
+                if root.unseen-alarms: Rectangle {
+                    x: 25px;
+                    y: 4px;
+                    width: 9px;
+                    height: 9px;
+                    border-radius: 4.5px;
+                    background: #f0a030;
+                }
+            }
+            if root.channels.length > 1 && root.roomy: IconButton {
                 label: "Choose cameras";
                 icon: "M 9 6 L 21 6 M 9 12 L 21 12 M 9 18 L 21 18 M 3 6 L 5 6 M 3 12 L 5 12 M 3 18 L 5 18";
                 checked: root.arranging;
-                clicked => { root.arranging = !root.arranging; }
+                clicked => {
+                    root.showing-alarms = false;
+                    root.arranging = !root.arranging;
+                }
             }
             IconButton {
                 label: "Full screen";
                 icon: "M 4 9 L 4 4 L 9 4 M 15 4 L 20 4 L 20 9 M 20 15 L 20 20 L 15 20 M 9 20 L 4 20 L 4 15";
                 clicked => {
                     root.arranging = false;
+                    root.showing-alarms = false;
                     root.set-immersive(true);
                 }
             }
@@ -909,7 +1032,7 @@ export component Viewer inherits Rectangle {
             vertical-stretch: 1;
             pictures := Pictures {
                 horizontal-stretch: 1;
-                visible: !root.arranging || root.width > 700px;
+                visible: !root.panel || root.width > 700px;
                 tiles: root.tiles;
                 focused: root.focused;
                 enlarged: root.enlarged;
@@ -920,8 +1043,17 @@ export component Viewer inherits Rectangle {
                 select(i) => { root.select(i); }
                 pointer-moved => { if (root.immersive) { root.show-hint(); } }
             }
+            if root.showing-alarms: AlarmList {
+                width: root.panel-width;
+                alarms: root.alarms;
+                problem: root.alarm-problem;
+                open(channel) => {
+                    if (root.width <= 700px) { root.showing-alarms = false; }
+                    root.open-alarm(channel);
+                }
+            }
             if root.arranging && root.configuring: CameraSettings {
-                width: root.width > 700px ? 360px : root.width;
+                width: root.panel-width;
                 setup: root.setup;
                 models: root.models;
                 message: root.message;
@@ -931,7 +1063,7 @@ export component Viewer inherits Rectangle {
                 close => { root.configuring = false; }
             }
             if root.arranging && !root.configuring: Arrange {
-                width: root.width > 700px ? 360px : root.width;
+                width: root.panel-width;
                 channels: root.channels;
                 per-page: root.per-page;
                 message: root.message;
@@ -943,7 +1075,7 @@ export component Viewer inherits Rectangle {
             }
         }
     }
-    if root.moving && root.can-move && root.enlarged >= 0 && !root.arranging: MotorPad {
+    if root.moving && root.can-move && root.enlarged >= 0 && !root.panel: MotorPad {
         x: root.width - self.width - 12px;
         y: root.height - self.height - 12px;
         zooms: root.has-zoom;
