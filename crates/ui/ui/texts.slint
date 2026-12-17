@@ -33,4 +33,57 @@ export global Texts {
     public pure function sensor() -> string { @tr("Sensor") }
     public pure function storage() -> string { @tr("Storage problem") }
     public pure function now() -> string { @tr("now") }
+
+    // What the device tells about itself.
+    public pure function topic-device() -> string { @tr("Device") }
+    public pure function topic-clock() -> string { @tr("Clock") }
+    public pure function topic-recordings() -> string { @tr("Recordings") }
+    public pure function topic-main-stream() -> string { @tr("Main video") }
+    public pure function topic-sub-stream() -> string { @tr("Video for the grid") }
+    public pure function topic-motion() -> string { @tr("Motion detection") }
+    public pure function topic-people() -> string { @tr("People detection") }
+    public pure function field-name() -> string { @tr("Name") }
+    public pure function field-model() -> string { @tr("Model") }
+    public pure function field-firmware() -> string { @tr("Firmware") }
+    public pure function field-firmware-date() -> string { @tr("Firmware date") }
+    public pure function field-running() -> string { @tr("Running for") }
+    public pure function field-channels() -> string { @tr("Channels") }
+    public pure function field-time() -> string { @tr("Time") }
+    public pure function field-drift() -> string { @tr("Compared to here") }
+    public pure function field-size() -> string { @tr("Size") }
+    public pure function field-free() -> string { @tr("Free") }
+    public pure function field-when-full() -> string { @tr("When full") }
+    public pure function field-enabled() -> string { @tr("Enabled") }
+    public pure function field-codec() -> string { @tr("Codec") }
+    public pure function field-resolution() -> string { @tr("Resolution") }
+    public pure function field-frame-rate() -> string { @tr("Frame rate") }
+    public pure function field-bit-rate() -> string { @tr("Bit rate") }
+    public pure function field-bit-rate-control() -> string { @tr("Type of bit rate") }
+    public pure function field-quality() -> string { @tr("Quality") }
+    public pure function field-keyframe-interval() -> string { @tr("Between key frames") }
+    public pure function field-sound() -> string { @tr("Sound") }
+    public pure function field-sensitivity() -> string { @tr("Sensitivity") }
+    public pure function field-record-mode() -> string { @tr("Records") }
+    public pure function field-pre-record() -> string { @tr("From before events") }
+    public pure function field-file-length() -> string { @tr("Length of files") }
+    public pure function field-schedule() -> string { @tr("Schedule") }
+    public pure function yes() -> string { @tr("Yes") }
+    public pure function no() -> string { @tr("No") }
+    public pure function word-constant() -> string { @tr("Constant") }
+    public pure function word-variable() -> string { @tr("Variable") }
+    public pure function word-never() -> string { @tr("never") }
+    public pure function word-always() -> string { @tr("always") }
+    public pure function word-on-schedule() -> string { @tr("on schedule") }
+    public pure function word-overwrite() -> string { @tr("Replaces the oldest") }
+    public pure function word-stop-recording() -> string { @tr("Stops recording") }
+    public pure function on-motion() -> string { @tr("on motion") }
+    public pure function on-sensor() -> string { @tr("on sensor") }
+    public pure function on-motion-or-sensor() -> string { @tr("on motion or sensor") }
+    public pure function every-day() -> string { @tr("Every day") }
+    public pure function ahead(time: string) -> string { @tr("{} ahead", time) }
+    public pure function behind(time: string) -> string { @tr("{} behind", time) }
+    public pure function topic-disk(number: int) -> string { @tr("Disk {}", number) }
+    public pure function day(i: int) -> string {
+        [@tr("Sun"), @tr("Mon"), @tr("Tue"), @tr("Wed"), @tr("Thu"), @tr("Fri"), @tr("Sat")][i]
+    }
 }

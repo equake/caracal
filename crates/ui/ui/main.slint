@@ -1,5 +1,6 @@
 import { Button, LineEdit, Palette, ScrollView, VerticalBox } from "std-widgets.slint";
 import { IconButton, Message, Notice } from "common.slint";
+import { DetailGroup } from "details.slint";
 import { Settings } from "settings.slint";
 import { Texts } from "texts.slint";
 import { AlarmEntry, ChannelEntry, Direction, Setup, Tile, Viewer } from "viewer.slint";
@@ -354,6 +355,16 @@ export component Main inherits Window {
     in-out property <bool> configuring;
     in property <Setup> setup;
     in property <[string]> models;
+    // What the device tells about itself, or the camera whose settings are open.
+    in property <bool> has-details;
+    in property <[DetailGroup]> details;
+    in property <bool> reading-details;
+    // Why there are none, if so.
+    in property <string> details-problem;
+    in property <bool> weak-password;
+    // About the device, in place of the list of cameras.
+    in-out property <bool> showing-details;
+    callback open-details;
     callback configure(int);
     callback change-setup(Setup);
     callback set-model(string);
@@ -415,8 +426,13 @@ export component Main inherits Window {
     changed page => { keys.focus(); }
     // What had the focus may be gone with the panel.
     changed arranging => {
-        root.configuring = false;
-        if (root.arranging) { root.stop-all-moves(); } else { keys.focus(); }
+        if (root.arranging) {
+            root.stop-all-moves();
+        } else {
+            root.configuring = false;
+            root.showing-details = false;
+            keys.focus();
+        }
     }
 
     keys := FocusScope {
@@ -496,6 +512,13 @@ export component Main inherits Window {
                 configuring <=> root.configuring;
                 setup: root.setup;
                 models: root.models;
+                has-details: root.has-details;
+                details: root.details;
+                reading-details: root.reading-details;
+                details-problem: root.details-problem;
+                weak-password: root.weak-password;
+                showing-details <=> root.showing-details;
+                open-details => { root.open-details(); }
                 configure(i) => { root.configure(i); }
                 change-setup(setup) => { root.change-setup(setup); }
                 set-model(name) => { root.set-model(name); }

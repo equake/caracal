@@ -6,10 +6,14 @@
 //! The contract is shaped by its first driver (XMEye) and is expected to change
 //! when a second real protocol lands. It is not a stable API.
 
+mod details;
+
 use std::sync::Arc;
 
 use async_trait::async_trait;
 use bytes::Bytes;
+
+pub use details::{DateTime, Details, Field, Group, Span, Topic, Value, Word};
 
 #[derive(Debug, thiserror::Error)]
 pub enum Error {
@@ -192,6 +196,10 @@ pub trait Device: Send + Sync {
 
     /// Of all the channels.
     fn events(&self) -> Option<&dyn Events> {
+        None
+    }
+
+    fn details(&self) -> Option<&dyn Details> {
         None
     }
 }

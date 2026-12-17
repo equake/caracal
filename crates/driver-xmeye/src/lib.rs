@@ -1,5 +1,7 @@
 //! XMEye/Sofia driver: maps the DVRIP protocol onto the neutral contract.
 
+mod details;
+
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -94,6 +96,10 @@ impl dev::Device for XmeyeDevice {
     }
 
     fn events(&self) -> Option<&dyn dev::Events> {
+        Some(self)
+    }
+
+    fn details(&self) -> Option<&dyn dev::Details> {
         Some(self)
     }
 }

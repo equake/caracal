@@ -1,5 +1,6 @@
 //! Slint front end. Knows devices only through `nvr-device`.
 
+mod details;
 mod devices;
 mod language;
 mod player;

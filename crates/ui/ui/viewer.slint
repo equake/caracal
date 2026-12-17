@@ -1,6 +1,7 @@
 // The pictures of a connected device.
 
 import { Button, CheckBox, ComboBox, LineEdit, ListView, ScrollView } from "std-widgets.slint";
+import { DetailGroup, DetailList } from "details.slint";
 import { Choice, ChoiceBox, IconButton, Message } from "common.slint";
 
 export struct Tile {
@@ -516,13 +517,66 @@ component Pictures inherits Rectangle {
     }
 }
 
+// Calls attention.
+component Dot inherits Rectangle {
+    width: 9px;
+    height: 9px;
+    border-radius: 4.5px;
+    background: #f0a030;
+}
+
+// About the device itself.
+component DeviceDetails inherits Rectangle {
+    in property <string> device-name;
+    in property <[DetailGroup]> details;
+    in property <bool> reading-details;
+    in property <string> details-problem;
+    in property <bool> weak-password;
+    callback close;
+    background: #181b1e;
+    ScrollView {
+        VerticalLayout {
+            padding: 10px;
+            spacing: 12px;
+            alignment: start;
+            HorizontalLayout {
+                spacing: 6px;
+                IconButton {
+                    label: @tr("Back to the list");
+                    icon: "M 20 12 L 5 12 M 11 5 L 4 12 L 11 19";
+                    clicked => { root.close(); }
+                }
+                Text {
+                    text: root.device-name;
+                    color: white;
+                    font-size: 16px;
+                    vertical-alignment: center;
+                    overflow: elide;
+                    horizontal-stretch: 1;
+                }
+            }
+            if root.weak-password: Text {
+                text: @tr("The password of this device is empty or easy to guess. Anyone on the network can see the cameras and change the settings.");
+                color: #f0a030;
+                wrap: word-wrap;
+            }
+            DetailList {
+                groups: root.details;
+                reading: root.reading-details;
+                problem: root.details-problem;
+            }
+        }
+    }
+}
+
 // Chooses which cameras are shown and in what order.
 component Arrange inherits Rectangle {
     in property <[ChannelEntry]> channels;
     in property <int> per-page;
     in property <string> message;
-    // Whether there is anything to choose about each camera.
-    in property <bool> has-motors;
+    in property <bool> has-details;
+    in property <bool> weak-password;
+    callback open-details;
     callback toggle(int);
     callback configure(int);
     callback move(int, /* later */ bool);
@@ -533,7 +587,22 @@ component Arrange inherits Rectangle {
     VerticalLayout {
         padding: 10px;
         spacing: 8px;
-        HorizontalLayout {
+        if root.has-details: Rectangle {
+            height: 40px;
+            border-radius: 4px;
+            background: about.has-hover ? #3d444b : #24282c;
+            accessible-role: button;
+            accessible-label: @tr("About the device");
+            accessible-action-default => { about.clicked(); }
+            about := TouchArea { clicked => { root.open-details(); } }
+            Text {
+                x: 12px;
+                text: @tr("About the device");
+                color: white;
+            }
+            if root.weak-password: Dot { x: parent.width - 24px; }
+        }
+        if root.channels.length > 1: HorizontalLayout {
             spacing: 10px;
             Text {
                 text: @tr("Cameras per page");
@@ -565,7 +634,7 @@ component Arrange inherits Rectangle {
                             horizontal-stretch: 1;
                             toggled => { root.toggle(channel.index); }
                         }
-                        if root.has-motors: IconButton {
+                        IconButton {
                             label: @tr("Settings of {}", channel.name);
                             icon: "M 3 6 L 13 6 M 17 6 L 21 6 M 15 4 A 2 2 0 0 1 15 8 A 2 2 0 0 1 15 4 M 3 12 L 6 12 M 10 12 L 21 12 M 8 10 A 2 2 0 0 1 8 14 A 2 2 0 0 1 8 10 M 3 18 L 13 18 M 17 18 L 21 18 M 15 16 A 2 2 0 0 1 15 20 A 2 2 0 0 1 15 16";
                             clicked => { root.configure(channel.index); }
@@ -589,25 +658,137 @@ component Arrange inherits Rectangle {
     }
 }
 
+// What one camera can do, as the user says.
+component MotorSettings inherits VerticalLayout {
+    in property <Setup> setup;
+    // Those already in use.
+    in property <[string]> models;
+    callback change(Setup);
+    callback set-model(string);
+    callback set-own(bool);
+    property <bool> typing;
+    property <Setup> edited;
+    property <[string]> diagonals: [@tr("None"), @tr("Direct"), @tr("Alternating (jerky)")];
+
+    function typed() {
+        root.typing = false;
+        root.set-model(new-model.text);
+    }
+
+    spacing: 12px;
+    Text { text: @tr("Camera model"); color: white; }
+    if root.models.length > 1: ChoiceBox {
+        model: root.models;
+        value: root.setup.model-index;
+        selected(name) => {
+            root.typing = false;
+            root.set-model(self.current-index == 0 ? "" : name);
+        }
+    }
+    // Together, so that the hidden one leaves no gap.
+    VerticalLayout {
+        HorizontalLayout {
+            spacing: 6px;
+            visible: root.typing;
+            height: root.typing ? self.preferred-height : 0px;
+            new-model := LineEdit {
+                placeholder-text: @tr("Any name, such as Dome");
+                horizontal-stretch: 1;
+                accepted => { root.typed(); }
+            }
+            Button {
+                text: @tr("Add");
+                enabled: new-model.text != "";
+                clicked => { root.typed(); }
+            }
+        }
+        if !root.typing: HorizontalLayout {
+            alignment: start;
+            spacing: 6px;
+            Button {
+                text: @tr("New model…");
+                clicked => {
+                    new-model.text = "";
+                    root.typing = true;
+                    new-model.focus();
+                }
+            }
+        }
+    }
+    Text {
+        text: root.setup.model == "" ? @tr("Without a model, these settings are only for this camera.")
+            : root.setup.own ? @tr("These settings are only for this camera.")
+            : @tr("These settings are for every camera of this model.");
+        color: #9aa4ad;
+        font-size: 12px;
+        wrap: word-wrap;
+    }
+    if root.setup.model != "": Choice {
+        text: @tr("Different only for this camera");
+        value: root.setup.own;
+        toggled => { root.set-own(self.checked); }
+    }
+    Rectangle { height: 1px; background: #3d444b; }
+    Choice {
+        text: @tr("Moves (PTZ)");
+        value: root.setup.moves;
+        toggled => {
+            root.edited = root.setup;
+            root.edited.moves = self.checked;
+            root.change(root.edited);
+        }
+    }
+    if root.setup.moves: VerticalLayout {
+        padding-left: 28px;
+        spacing: 12px;
+        Choice {
+            text: @tr("Optical zoom");
+            value: root.setup.zoom;
+            toggled => {
+                root.edited = root.setup;
+                root.edited.zoom = self.checked;
+                root.change(root.edited);
+            }
+        }
+        Choice {
+            text: @tr("Focus");
+            value: root.setup.focus;
+            toggled => {
+                root.edited = root.setup;
+                root.edited.focus = self.checked;
+                root.change(root.edited);
+            }
+        }
+        Text { text: @tr("Diagonal movement"); color: white; }
+        ChoiceBox {
+            model: root.diagonals;
+            value: root.setup.diagonals;
+            selected => {
+                root.edited = root.setup;
+                root.edited.diagonals = self.current-index;
+                root.change(root.edited);
+            }
+        }
+    }
+}
+
 // Settings of one camera.
 component CameraSettings inherits Rectangle {
     in property <Setup> setup;
     // Those already in use.
     in property <[string]> models;
     in property <string> message;
+    // Whether the device can move cameras at all.
+    in property <bool> has-motors;
+    in property <bool> has-details;
+    in property <[DetailGroup]> details;
+    in property <bool> reading-details;
+    in property <string> details-problem;
     callback change(Setup);
     callback set-model(string);
     callback set-own(bool);
     callback close;
-    property <bool> typing;
-    property <Setup> edited;
-    property <[string]> diagonals: [@tr("None"), @tr("Direct"), @tr("Alternating (jerky)")];
     background: #181b1e;
-
-    function typed() {
-        root.typing = false;
-        root.set-model(new-model.text);
-    }
 
     ScrollView {
         VerticalLayout {
@@ -631,99 +812,18 @@ component CameraSettings inherits Rectangle {
                 }
             }
             if root.message != "": Message { text: root.message; }
-            Text { text: @tr("Camera model"); color: white; }
-            if root.models.length > 1: ChoiceBox {
-                model: root.models;
-                value: root.setup.model-index;
-                selected(name) => {
-                    root.typing = false;
-                    root.set-model(self.current-index == 0 ? "" : name);
-                }
+            if root.has-motors: MotorSettings {
+                setup: root.setup;
+                models: root.models;
+                change(setup) => { root.change(setup); }
+                set-model(name) => { root.set-model(name); }
+                set-own(own) => { root.set-own(own); }
             }
-            // Together, so that the hidden one leaves no gap.
-            VerticalLayout {
-                HorizontalLayout {
-                    spacing: 6px;
-                    visible: root.typing;
-                    height: root.typing ? self.preferred-height : 0px;
-                    new-model := LineEdit {
-                        placeholder-text: @tr("Any name, such as Dome");
-                        horizontal-stretch: 1;
-                        accepted => { root.typed(); }
-                    }
-                    Button {
-                        text: @tr("Add");
-                        enabled: new-model.text != "";
-                        clicked => { root.typed(); }
-                    }
-                }
-                if !root.typing: HorizontalLayout {
-                    alignment: start;
-                    spacing: 6px;
-                    Button {
-                        text: @tr("New model…");
-                        clicked => {
-                            new-model.text = "";
-                            root.typing = true;
-                            new-model.focus();
-                        }
-                    }
-                }
-            }
-            Text {
-                text: root.setup.model == "" ? @tr("Without a model, these settings are only for this camera.")
-                    : root.setup.own ? @tr("These settings are only for this camera.")
-                    : @tr("These settings are for every camera of this model.");
-                color: #9aa4ad;
-                font-size: 12px;
-                wrap: word-wrap;
-            }
-            if root.setup.model != "": Choice {
-                text: @tr("Different only for this camera");
-                value: root.setup.own;
-                toggled => { root.set-own(self.checked); }
-            }
-            Rectangle { height: 1px; background: #3d444b; }
-            Choice {
-                text: @tr("Moves (PTZ)");
-                value: root.setup.moves;
-                toggled => {
-                    root.edited = root.setup;
-                    root.edited.moves = self.checked;
-                    root.change(root.edited);
-                }
-            }
-            if root.setup.moves: VerticalLayout {
-                padding-left: 28px;
-                spacing: 12px;
-                Choice {
-                    text: @tr("Optical zoom");
-                    value: root.setup.zoom;
-                    toggled => {
-                        root.edited = root.setup;
-                        root.edited.zoom = self.checked;
-                        root.change(root.edited);
-                    }
-                }
-                Choice {
-                    text: @tr("Focus");
-                    value: root.setup.focus;
-                    toggled => {
-                        root.edited = root.setup;
-                        root.edited.focus = self.checked;
-                        root.change(root.edited);
-                    }
-                }
-                Text { text: @tr("Diagonal movement"); color: white; }
-                ChoiceBox {
-                    model: root.diagonals;
-                    value: root.setup.diagonals;
-                    selected => {
-                        root.edited = root.setup;
-                        root.edited.diagonals = self.current-index;
-                        root.change(root.edited);
-                    }
-                }
+            if root.has-motors && root.has-details: Rectangle { height: 1px; background: #3d444b; }
+            if root.has-details: DetailList {
+                groups: root.details;
+                reading: root.reading-details;
+                problem: root.details-problem;
             }
         }
     }
@@ -878,6 +978,14 @@ export component Viewer inherits Rectangle {
     in-out property <bool> configuring;
     in property <Setup> setup;
     in property <[string]> models;
+    // About the device, or the camera whose settings are open.
+    in property <bool> has-details;
+    in property <[DetailGroup]> details;
+    in property <bool> reading-details;
+    in property <string> details-problem;
+    in property <bool> weak-password;
+    in-out property <bool> showing-details;
+    callback open-details;
     callback configure(int);
     callback change-setup(Setup);
     callback set-model(string);
@@ -961,16 +1069,9 @@ export component Viewer inherits Rectangle {
                     root.arranging = false;
                     root.showing-alarms = !root.showing-alarms;
                 }
-                if root.unseen-alarms: Rectangle {
-                    x: 25px;
-                    y: 4px;
-                    width: 9px;
-                    height: 9px;
-                    border-radius: 4.5px;
-                    background: #f0a030;
-                }
+                if root.unseen-alarms: Dot { x: 25px; y: 4px; }
             }
-            if root.channels.length > 1 && root.roomy: IconButton {
+            if root.channels.length > 0 && root.roomy: IconButton {
                 label: @tr("Choose cameras");
                 icon: "M 9 6 L 21 6 M 9 12 L 21 12 M 9 18 L 21 18 M 3 6 L 5 6 M 3 12 L 5 12 M 3 18 L 5 18";
                 checked: root.arranging;
@@ -978,6 +1079,7 @@ export component Viewer inherits Rectangle {
                     root.showing-alarms = false;
                     root.arranging = !root.arranging;
                 }
+                if root.weak-password && root.has-details: Dot { x: 28px; y: 2px; }
             }
             IconButton {
                 label: @tr("Full screen");
@@ -1018,17 +1120,33 @@ export component Viewer inherits Rectangle {
                 setup: root.setup;
                 models: root.models;
                 message: root.message;
+                has-motors: root.has-motors;
+                has-details: root.has-details;
+                details: root.details;
+                reading-details: root.reading-details;
+                details-problem: root.details-problem;
                 change(setup) => { root.change-setup(setup); }
                 set-model(name) => { root.set-model(name); }
                 set-own(own) => { root.set-own(own); }
                 close => { root.configuring = false; }
             }
-            if root.arranging && !root.configuring: Arrange {
+            if root.arranging && root.showing-details: DeviceDetails {
+                width: root.panel-width;
+                device-name: root.device-name;
+                details: root.details;
+                reading-details: root.reading-details;
+                details-problem: root.details-problem;
+                weak-password: root.weak-password;
+                close => { root.showing-details = false; }
+            }
+            if root.arranging && !root.configuring && !root.showing-details: Arrange {
                 width: root.panel-width;
                 channels: root.channels;
                 per-page: root.per-page;
                 message: root.message;
-                has-motors: root.has-motors;
+                has-details: root.has-details;
+                weak-password: root.weak-password;
+                open-details => { root.open-details(); }
                 configure(i) => { root.configure(i); }
                 toggle(i) => { root.toggle-channel(i); }
                 move(i, later) => { root.move-channel(i, later); }
