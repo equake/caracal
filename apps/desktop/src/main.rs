@@ -4,6 +4,9 @@
 //! admin) and CARACAL_PASSWORD also apply, and an optional argument starts with that
 //! channel (from 1) enlarged.
 
+// Windows: do not open a console next to the window.
+#![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
+
 use std::env::var;
 use std::sync::Arc;
 

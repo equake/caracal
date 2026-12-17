@@ -4,44 +4,72 @@ on:
   pull_request:
 permissions:
   contents: read
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
 env:
-  RUSTFLAGS: -D warnings
+  CARGO_INCREMENTAL: 0
+  CARGO_PROFILE_DEV_DEBUG: 0
 
 jobs:
   desktop:
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-latest, macos-latest]
+        os: [ubuntu-latest, macos-latest, windows-latest]
     runs-on: ${{ matrix.os }}
+    timeout-minutes: 45
+    defaults:
+      run: { shell: bash }
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - if: runner.os == 'Linux'
-        run: sudo apt-get update && sudo apt-get install -y nasm clang libclang-dev libva-dev libdrm-dev pkg-config
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends nasm clang libclang-dev libva-dev \
+            libdrm-dev pkg-config xvfb mesa-vulkan-drivers libxkbcommon-x11-0 libxcursor1 libxi6
       - if: runner.os == 'macOS'
         run: brew install nasm pkg-config
-      - uses: actions/cache@v4
+
+      - id: ffmpeg
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: .deps/ffmpeg
           key: ffmpeg-${{ matrix.os }}-${{ hashFiles('scripts/build-ffmpeg.sh') }}
-      - run: test -d .deps/ffmpeg/lib || scripts/build-ffmpeg.sh
-      - run: cargo fmt --all --check
-      - run: cargo clippy --workspace --all-targets --locked
-      - run: cargo test --workspace --locked
-      - run: cargo build --release --locked
+      - if: steps.ffmpeg.outputs.cache-hit != 'true' && runner.os != 'Windows'
+        run: scripts/build-ffmpeg.sh
+      - if: steps.ffmpeg.outputs.cache-hit != 'true' && runner.os == 'Windows'
+        shell: cmd
+        run: |
+          for /f "usebackq delims=" %%i in (`"%ProgramFiles(x86)%\Microsoft Visual Studio\Installer\vswhere.exe" -latest -property installationPath`) do call "%%i\VC\Auxiliary\Build\vcvars64.bat" || exit /b 1
+          set MSYS2_PATH_TYPE=inherit
+          set CHERE_INVOKING=1
+          set MSYSTEM=MSYS
+          C:\msys64\usr\bin\bash.exe -lc "pacman -Sy --noconfirm --needed nasm make diffutils xz && scripts/build-ffmpeg.sh"
 
-  # FFmpeg is not set up for Windows yet, so only the pure Rust crates run there.
-  windows-protocol:
-    runs-on: windows-latest
-    steps:
-      - uses: actions/checkout@v4
-      - run: cargo test --locked -p nvr-device -p nvr-dvrip -p nvr-driver-xmeye
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with: { cache-on-failure: true }
+      - run: cargo fmt --all --check
+      - run: cargo clippy --workspace --all-targets --locked -- -D warnings
+      - run: cargo test --workspace --locked
+      - run: cargo build --release --workspace --locked
+      - name: Open the app and check that it shows video
+        run: ${{ runner.os == 'Linux' && 'xvfb-run -a' || '' }} scripts/smoke.sh
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: caracal-${{ runner.os }}
+          path: |
+            target/release/caracal
+            target/release/caracal.exe
+          retention-days: 7
 
   mobile-check:
     runs-on: ubuntu-latest
+    timeout-minutes: 15
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - run: rustup target add aarch64-linux-android aarch64-apple-ios
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
       - run: |
           for t in aarch64-linux-android aarch64-apple-ios; do
             cargo check --locked --target $t -p nvr-device -p nvr-dvrip -p nvr-driver-xmeye

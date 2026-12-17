@@ -18,6 +18,11 @@ fn main() {
                 println!("cargo:rustc-link-lib=dylib={lib}");
             }
         }
+        "windows" => {
+            for lib in ["bcrypt", "ole32", "user32"] {
+                println!("cargo:rustc-link-lib=dylib={lib}");
+            }
+        }
         "macos" | "ios" => {
             for f in ["VideoToolbox", "CoreMedia", "CoreVideo", "CoreFoundation"] {
                 println!("cargo:rustc-link-lib=framework={f}");

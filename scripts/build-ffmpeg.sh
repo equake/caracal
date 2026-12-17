@@ -3,6 +3,8 @@
 # Result: .deps/ffmpeg, or .deps/ffmpeg-android-<arch> for Android.
 #
 # build-ffmpeg.sh                          for this machine
+#                                          (Windows: from an MSYS2 shell that has the
+#                                          MSVC tools, nasm, make and diffutils)
 # build-ffmpeg.sh android aarch64|x86_64   needs ANDROID_NDK_HOME
 set -euo pipefail
 
@@ -49,7 +51,11 @@ case "$TARGET" in
   Darwin)
     hw=(--enable-videotoolbox --enable-hwaccel=h264_videotoolbox,hevc_videotoolbox) ;;
   MINGW*|MSYS*)
-    hw=(--enable-d3d11va --enable-hwaccel=h264_d3d11va2,hevc_d3d11va2) ;;
+    # MSYS2 has an unrelated link.exe, so the MSVC tools must come first.
+    PATH="$(dirname "$(command -v cl.exe)"):$PATH"
+    hw=(--toolchain=msvc --arch=x86_64 --target-os=win64
+      --enable-d3d11va # The "2" variants are used; their code is only built with the others.
+      --enable-hwaccel=h264_d3d11va,hevc_d3d11va,h264_d3d11va2,hevc_d3d11va2) ;;
 esac
 
 # One build directory per target, so that switching does not mix objects.
