@@ -68,11 +68,15 @@ impl From<(Field, Value)> for Item {
     }
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq)]
 pub enum Edit {
     /// Any text with up to so many characters.
     Text(usize),
-    Words(Vec<Word>),
+    Choice(Vec<Value>),
+    /// A number from the first to the last, of the same kind as the current value.
+    Range(u64, u64),
+    /// With up to so many parts in each day.
+    Week(usize),
     /// To the time of whoever asks.
     Clock,
 }

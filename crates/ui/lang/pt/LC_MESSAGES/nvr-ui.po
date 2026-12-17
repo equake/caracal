@@ -576,3 +576,36 @@ msgstr "Sem câmera"
 
 msgid "Offline"
 msgstr "Offline"
+
+msgid "Use a number from {} to {}"
+msgstr "Use um número de {} a {}"
+
+msgid "This user is not allowed to do it."
+msgstr "Este usuário não tem permissão para isso."
+
+msgid "Nothing is recorded on this day."
+msgstr "Nada é gravado neste dia."
+
+msgid "Start of period {}"
+msgstr "Início do período {}"
+
+msgid "End of period {}"
+msgstr "Fim do período {}"
+
+msgid "Remove period {}"
+msgstr "Remover o período {}"
+
+msgid "What to record in period {}"
+msgstr "O que gravar no período {}"
+
+msgid "Add a period"
+msgstr "Adicionar período"
+
+msgid "Use this day also for"
+msgstr "Usar este dia também para"
+
+msgid "Monday to Friday"
+msgstr "Segunda a sexta"
+
+msgid "A period must end after it starts. Split in two one that goes past midnight."
+msgstr "Um período precisa terminar depois de começar. Divida em dois o que passa da meia-noite."

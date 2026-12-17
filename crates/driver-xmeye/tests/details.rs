@@ -149,6 +149,52 @@ async fn changes() {
 }
 
 #[tokio::test]
+async fn changes_video_detection_and_recording() {
+    let settings = Settings::default();
+    let (device, kept) = (start(settings.clone()).await, Kept::default());
+    let details = device.details().unwrap();
+    let text = |t: &str| Value::Text(t.into());
+    let mut week: [Vec<Span>; 7] = Default::default();
+    week[2] = vec![Span { from: 480, to: 1080, always: false, motion: true, sensor: false }];
+    for (topic, field, to) in [
+        (Topic::MainStream, Field::Codec, text("H.264")),
+        (Topic::MainStream, Field::Resolution, text("1080P")),
+        (Topic::MainStream, Field::FrameRate, Value::PerSecond(10)),
+        (Topic::MainStream, Field::BitRateControl, Value::Word(Word::ConstantBitRate)),
+        (Topic::SubStream, Field::Resolution, text("CIF")),
+        (Topic::SubStream, Field::BitRate, Value::Kbps(300)),
+        (Topic::Motion, Field::Enabled, Value::On(true)),
+        (Topic::People, Field::Sensitivity, Value::Number(3)),
+        (Topic::Recordings, Field::Schedule, Value::Week(Box::new(week))),
+        (Topic::Recordings, Field::RecordMode, Value::Word(Word::RecordAlways)),
+        (Topic::Recordings, Field::FileLength, Value::Minutes(30)),
+    ] {
+        let groups = details.channel(ChannelId(1)).await.unwrap();
+        let items = &groups.iter().find(|g| g.topic == topic).unwrap().items;
+        let item = items.iter().find(|i| i.field == field).unwrap();
+        match item.edit.as_ref().unwrap() {
+            Edit::Choice(all) => assert!(all.contains(&to) && all.contains(&item.value), "{all:?}"),
+            Edit::Range(..) | Edit::Week(2) => {}
+            other => panic!("{other:?}"),
+        }
+        let from = item.value.clone();
+        let wanted = Change { channel: Some(ChannelId(1)), topic, field, from, to: to.clone() };
+        assert_eq!(change(&*device, &wanted, &kept).await.unwrap(), Changed::Now, "{field:?}");
+        let groups = details.channel(ChannelId(1)).await.unwrap();
+        assert_eq!(value(&groups, topic, field), Some(&to));
+    }
+    let changed = settings.changed.lock().unwrap().clone();
+    let video = &changed["NetUse.DigitalEncode.[1]"][0];
+    assert_eq!(video["MainFormat"]["Video"]["VirtualGOP"], 1, "the rest stays");
+    assert_eq!(video["ExtraFormat"]["Video"]["Compression"], "H.264");
+    // Only one of the channels.
+    assert_eq!(changed["Detect.MotionDetect"][0]["Enable"], false);
+    assert_eq!(changed["Record"][0]["RecordMode"], "ConfigRecord");
+    assert_eq!(changed["Record"][1]["RecordMode"], "ManualRecord");
+    assert_eq!(kept.lock().unwrap().len(), 11);
+}
+
+#[tokio::test]
 async fn nothing_changes_without_a_copy() {
     let settings = Settings::default();
     let device = start(settings.clone()).await;
@@ -171,13 +217,7 @@ async fn devices_that_do_not_apply_it() {
     assert_eq!(result.unwrap(), Changed::AfterRestart);
 }
 
-/// On a real device: renames a camera and puts the name back, then sets the clock to that of
-/// this computer. For devices that may be changed:
-///
-/// `CARACAL_CHANGE_HOST=... CARACAL_USER=... CARACAL_PASSWORD=... cargo test -p nvr-driver-xmeye --test details -- --ignored --nocapture`
-#[tokio::test]
-#[ignore = "changes a real device"]
-async fn changes_a_real_device() {
+async fn real_device() -> Arc<dyn Device> {
     let var = |name: &str| std::env::var(name).unwrap_or_default();
     let endpoint = Endpoint {
         host: std::env::var("CARACAL_CHANGE_HOST").expect("CARACAL_CHANGE_HOST"),
@@ -187,7 +227,17 @@ async fn changes_a_real_device() {
             password: var("CARACAL_PASSWORD"),
         },
     };
-    let device = XmeyeDriver.connect(&endpoint).await.unwrap();
+    XmeyeDriver.connect(&endpoint).await.unwrap()
+}
+
+/// On a real device: renames a camera and puts the name back, then sets the clock to that of
+/// this computer. For devices that may be changed:
+///
+/// `CARACAL_CHANGE_HOST=... CARACAL_USER=... CARACAL_PASSWORD=... cargo test -p nvr-driver-xmeye --test details -- --ignored --nocapture`
+#[tokio::test]
+#[ignore = "changes a real device"]
+async fn changes_a_real_device() {
+    let device = real_device().await;
     let details = device.details().unwrap();
     let name = async || {
         let groups = details.channel(ChannelId(0)).await.unwrap();
@@ -226,4 +276,46 @@ async fn changes_a_real_device() {
     let result = change(&*device, &clock, &kept).await;
     println!("set: {result:?}, and now it says {:?}", time().await);
     result.unwrap();
+}
+
+/// On a real device: changes some of the settings of the first camera, one at a time, and
+/// puts each back. Its video stops for a moment. Runs like the one above.
+#[tokio::test]
+#[ignore = "changes a real device"]
+async fn changes_the_video_of_a_real_device() {
+    let device = real_device().await;
+    let details = device.details().unwrap();
+    let kept = Kept::default();
+    let before = details.channel(ChannelId(0)).await.unwrap();
+    let mut failed = vec![];
+    for (topic, field, other) in [
+        (Topic::SubStream, Field::FrameRate, [Value::PerSecond(8), Value::PerSecond(9)]),
+        (Topic::SubStream, Field::BitRate, [Value::Kbps(300), Value::Kbps(310)]),
+        (Topic::Motion, Field::Sensitivity, [Value::Number(3), Value::Number(2)]),
+        (Topic::Recordings, Field::PreRecord, [Value::Seconds(4), Value::Seconds(6)]),
+    ] {
+        let Some(old) = value(&before, topic, field) else { continue };
+        let [a, b] = other;
+        let new = if a == *old { b } else { a };
+        let change_to = |from: &Value, to: &Value| Change {
+            channel: Some(ChannelId(0)),
+            topic,
+            field,
+            from: from.clone(),
+            to: to.clone(),
+        };
+        let done = change(&*device, &change_to(old, &new), &kept).await;
+        println!("{topic:?} {field:?}: {old:?} to {new:?}: {done:?}");
+        // Whatever happened.
+        let groups = details.channel(ChannelId(0)).await.unwrap();
+        let now = value(&groups, topic, field).unwrap();
+        if now != old {
+            println!("  and back: {:?}", change(&*device, &change_to(now, old), &kept).await);
+        }
+        if done.is_err() {
+            failed.push(field);
+        }
+    }
+    assert_eq!(details.channel(ChannelId(0)).await.unwrap(), before);
+    assert!(failed.is_empty(), "{failed:?}");
 }

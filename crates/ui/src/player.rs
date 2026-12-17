@@ -23,7 +23,7 @@ use tokio::runtime::Handle;
 use crate::video::{Converter, Surface};
 use crate::{
     AlarmEntry, Changes, ChannelEntry, Direction, Main, SavePicture, Setup, Texts, Tile, details,
-    language,
+    language, week,
 };
 
 /// Of movements, as the user sees them.
@@ -44,6 +44,8 @@ pub struct Player {
     details: Option<JoinHandle<()>>,
     /// What it told, about a channel or else about itself.
     told: Rc<RefCell<(Option<ChannelId>, Vec<Group>)>>,
+    /// The schedule being edited.
+    week: Rc<RefCell<week::Draft>>,
     /// The new names of channels, as the device only tells them when connecting.
     renamed: HashMap<ChannelId, String>,
     /// Present only while there is a window to draw on.
@@ -82,6 +84,7 @@ impl Player {
             .map(Arc::new);
         let tiles = Rc::new(VecModel::default());
         window.set_tiles(ModelRc::from(tiles.clone()));
+        let told = Rc::default();
         Self {
             rt,
             hw,
@@ -91,7 +94,8 @@ impl Player {
             models: Models::default(),
             configured: 0,
             details: None,
-            told: Rc::default(),
+            week: week::attach(window, Rc::clone(&told)),
+            told,
             renamed: HashMap::new(),
             gpu: None,
             shown: vec![],
@@ -207,7 +211,7 @@ impl Player {
         chosen: i32,
     ) -> Option<(Arc<dyn Device>, Change)> {
         let told = self.told.borrow();
-        let change = details::change(&told.1, told.0, place, typed, chosen)?;
+        let change = details::change(&told.1, told.0, place, typed, chosen, &self.week.borrow())?;
         Some((self.device.clone()?, change))
     }
 

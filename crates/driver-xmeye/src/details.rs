@@ -1,6 +1,8 @@
 //! Reads the settings of the device. The names and units come from the protocol notes in
 //! `docs/protocols`, from vms-next and python-dvr (both MIT) and from real devices.
 
+use std::time::Duration;
+
 use async_trait::async_trait;
 use dev::{Change, Changed, DateTime, Edit, Field, Group, Item, Span, Topic, Value, Word};
 use dvrip::msg;
@@ -17,6 +19,10 @@ const MAX_FAILURES: u8 = 2;
 const MAX_NAME: usize = 32;
 /// Between setting the clock and reading it, in seconds.
 const CLOCK_TOLERANCE: i64 = 30;
+/// In kbps, for one stream.
+const MAX_RATE: u64 = 16384;
+/// Before reading again something that was changed.
+const RECHECK: Duration = Duration::from_secs(1);
 
 #[async_trait]
 impl dev::Details for XmeyeDevice {
@@ -48,121 +54,385 @@ impl dev::Details for XmeyeDevice {
             .with(Field::Time, Edit::Clock),
         ];
         groups.extend(self::disks(&disks));
-        let mut recordings =
-            group(Topic::Recordings, [(Field::WhenFull, when_full(&general["OverWrite"]))]);
-        if recordings.items.iter().any(|i| matches!(i.value, Value::Word(_))) {
-            let words = WHEN_FULL.map(|(_, word)| word).to_vec();
-            recordings = recordings.with(Field::WhenFull, Edit::Words(words));
-        }
-        groups.push(recordings);
+        groups.push(settings(Topic::Recordings, &[Field::WhenFull], &general, None));
         Ok(filled(groups))
     }
 
     async fn channel(&self, channel: dev::ChannelId) -> dev::Result<Vec<Group>> {
         let mut reader = Reader::new(&self.endpoint).await?;
-        let titles = reader.get(msg::CHANNEL_TITLE_GET, "ChannelTitle").await?;
-        let title = titles[channel.0 as usize].as_str().map(|t| Value::Text(t.to_owned()));
-        // Unlike the others, it does not exist for a single channel.
-        let encode = reader.get(msg::CONFIG_GET, "Simplify.Encode").await?;
-        let mut encode = take(&mut { encode }, channel.0 as usize);
-        if encode.is_null() && self.info.channels.len() > 1 {
-            // Of a network camera, in recorders.
-            let name = format!("NetUse.DigitalEncode.[{}]", channel.0);
-            encode = take(&mut reader.get(msg::CONFIG_GET, &name).await?, 0);
-        }
-        let motion = reader.of_channel("Detect.MotionDetect", channel.0).await?;
-        let mut people = reader.of_channel("Detect.HumanDetection", channel.0).await?;
-        if people.is_null() {
-            // In recorders.
-            people = reader.of_channel("Detect.HumanDetectionDVR", channel.0).await?;
-        }
-        let record = reader.of_channel("Record", channel.0).await?;
+        let recorder = self.info.channels.len() > 1;
+        let of = |topic| places(topic, Some(channel.0), recorder);
+        let title = reader.find(&of(Topic::Camera)).await?;
+        let encode = reader.find(&of(Topic::MainStream)).await?;
+        let ability = if recorder {
+            let name = format!("NetUse.DigitalAbility.[{}]", channel.0);
+            reader.get(msg::CONFIG_GET, &name).await?
+        } else {
+            json!({ "ability": reader.get(msg::ABILITY_GET, "EncodeCapability").await? })
+        };
+        let ability = Ability::new(&ability, channel.0, &encode);
+        let motion = reader.find(&of(Topic::Motion)).await?;
+        let people = reader.find(&of(Topic::People)).await?;
+        let record = reader.find(&of(Topic::Recordings)).await?;
         Ok(filled(vec![
-            group(Topic::Camera, [(Field::Name, title)]).with(Field::Name, Edit::Text(MAX_NAME)),
-            stream(Topic::MainStream, &encode["MainFormat"]),
-            stream(Topic::SubStream, &encode["ExtraFormat"]),
-            group(
-                Topic::Motion,
-                [
-                    (Field::Enabled, on(&motion["Enable"])),
-                    (Field::Sensitivity, number(&motion["Level"]).map(Value::Number)),
-                ],
-            ),
-            group(
-                Topic::People,
-                [
-                    (Field::Enabled, on(&people["Enable"])),
-                    (Field::Sensitivity, number(&people["Sensitivity"]).map(Value::Number)),
-                ],
-            ),
-            recording(&record),
+            settings(Topic::Camera, &[Field::Name], &title, None),
+            settings(Topic::MainStream, &STREAM, &encode, Some(&ability)),
+            settings(Topic::SubStream, &STREAM, &encode, Some(&ability)),
+            settings(Topic::Motion, &DETECTION, &motion, None),
+            settings(Topic::People, &DETECTION, &people, None),
+            settings(Topic::Recordings, &RECORDING, &record, None),
         ]))
     }
 
     async fn change(&self, change: &Change, keep: &dev::Keep<'_>) -> dev::Result<Changed> {
-        let mut writer = Writer { conn: login(&self.endpoint).await?, keep };
-        let restart = match (change.channel, change.topic, change.field, &change.to) {
-            (Some(channel), Topic::Camera, Field::Name, Value::Text(name)) => {
-                // The device only takes all the names at once.
-                let (get, set) = (msg::CHANNEL_TITLE_GET, msg::CHANNEL_TITLE_SET);
-                let at = format!("/{}", channel.0);
-                let Value::Text(from) = &change.from else { return Err(dev::Error::Unsupported) };
-                let (from, to) = (json!(from), json!(name));
-                writer.replace(get, set, "ChannelTitle", |v| v.pointer_mut(&at), &from, to).await?
+        let mut writer =
+            Writer { endpoint: &self.endpoint, conn: login(&self.endpoint).await?, keep };
+        let restart = match (change.topic, &change.to) {
+            (Topic::Clock, Value::Time(to)) if change.field == Field::Time => {
+                writer.set_clock(to).await?
             }
-            (None, Topic::Recordings, Field::WhenFull, Value::Word(to)) => {
-                let name = |word: &Value| {
-                    let found = WHEN_FULL.iter().find(|(_, w)| Value::Word(*w) == *word);
-                    found.map(|(name, _)| json!(name)).ok_or(dev::Error::Unsupported)
-                };
-                let (from, to) = (name(&change.from)?, name(&Value::Word(*to))?);
-                let (get, set) = (msg::CONFIG_GET, msg::CONFIG_SET);
-                writer
-                    .replace(get, set, "General.General", |v| v.get_mut("OverWrite"), &from, to)
-                    .await?
+            _ => {
+                let recorder = self.info.channels.len() > 1;
+                let places = places(change.topic, change.channel.map(|c| c.0), recorder);
+                writer.replace(&places, change).await?
             }
-            (None, Topic::Clock, Field::Time, Value::Time(to)) => writer.set_clock(to).await?,
-            _ => return Err(dev::Error::Unsupported),
         };
         Ok(if restart { Changed::AfterRestart } else { Changed::Now })
     }
 }
 
+/// Where the device may have the settings about a topic.
+struct Place {
+    get: u16,
+    set: u16,
+    name: String,
+    /// Of the channel in question, as a JSON pointer.
+    at: String,
+}
+
+/// Some firmware answers about a single channel and some only about all of them, and
+/// recorders use other names. The first that exists counts.
+fn places(topic: Topic, channel: Option<u16>, recorder: bool) -> Vec<Place> {
+    let config = |name: String, at: String| {
+        let (get, set) = (msg::CONFIG_GET, msg::CONFIG_SET);
+        Place { get, set, name, at }
+    };
+    let Some(n) = channel else {
+        return match topic {
+            Topic::Recordings => vec![config("General.General".into(), String::new())],
+            _ => vec![],
+        };
+    };
+    let one = |name: &str| config(format!("{name}.[{n}]"), String::new());
+    let all = |name: &str| config(name.into(), format!("/{n}"));
+    match topic {
+        // The device only takes all the names at once.
+        Topic::Camera => {
+            let (get, set) = (msg::CHANNEL_TITLE_GET, msg::CHANNEL_TITLE_SET);
+            vec![Place { get, set, ..all("ChannelTitle") }]
+        }
+        Topic::MainStream | Topic::SubStream => {
+            let mut places = vec![all("Simplify.Encode")];
+            if recorder {
+                // Of a network camera.
+                places.push(Place { at: "/0".into(), ..one("NetUse.DigitalEncode") });
+            }
+            places
+        }
+        Topic::Motion => vec![one("Detect.MotionDetect"), all("Detect.MotionDetect")],
+        Topic::People => {
+            let (camera, other) = ("Detect.HumanDetection", "Detect.HumanDetectionDVR");
+            vec![one(camera), all(camera), one(other), all(other)]
+        }
+        Topic::Recordings => vec![one("Record"), all("Record")],
+        _ => vec![],
+    }
+}
+
+/// Where each field is inside of its place.
+fn path(topic: Topic, field: Field) -> Option<String> {
+    let stream = match topic {
+        Topic::MainStream => Some("/MainFormat"),
+        Topic::SubStream => Some("/ExtraFormat"),
+        _ => None,
+    };
+    let path = match (field, topic) {
+        (Field::Name, Topic::Camera) => "",
+        // In more than one place.
+        (Field::Schedule, Topic::Recordings) => "",
+        (Field::WhenFull, _) => "/OverWrite",
+        (Field::Enabled, _) if stream.is_some() => "/VideoEnable",
+        (Field::Enabled, _) => "/Enable",
+        (Field::Codec, _) => "/Video/Compression",
+        (Field::Resolution, _) => "/Video/Resolution",
+        (Field::FrameRate, _) => "/Video/FPS",
+        (Field::BitRate, _) => "/Video/BitRate",
+        (Field::BitRateControl, _) => "/Video/BitRateControl",
+        (Field::Quality, _) => "/Video/Quality",
+        (Field::KeyframeInterval, _) => "/Video/GOP",
+        (Field::Sound, _) => "/AudioEnable",
+        (Field::Sensitivity, Topic::Motion) => "/Level",
+        (Field::Sensitivity, Topic::People) => "/Sensitivity",
+        (Field::RecordMode, _) => "/RecordMode",
+        (Field::PreRecord, _) => "/PreRecord",
+        (Field::FileLength, _) => "/PacketLength",
+        _ => return None,
+    };
+    Some(format!("{}{path}", stream.unwrap_or_default()))
+}
+
+const STREAM: [Field; 9] = [
+    Field::Enabled,
+    Field::Codec,
+    Field::Resolution,
+    Field::FrameRate,
+    Field::BitRate,
+    Field::BitRateControl,
+    Field::Quality,
+    Field::KeyframeInterval,
+    Field::Sound,
+];
+const DETECTION: [Field; 2] = [Field::Enabled, Field::Sensitivity];
+const RECORDING: [Field; 4] =
+    [Field::RecordMode, Field::Schedule, Field::PreRecord, Field::FileLength];
+
+const WORDS: [(&str, Word); 7] = [
+    ("CBR", Word::ConstantBitRate),
+    ("VBR", Word::VariableBitRate),
+    ("ClosedRecord", Word::RecordNever),
+    ("ManualRecord", Word::RecordAlways),
+    ("ConfigRecord", Word::RecordOnSchedule),
+    ("OverWrite", Word::Overwrite),
+    ("StopRecord", Word::StopRecording),
+];
+
+/// What the device means by a setting.
+fn read(field: Field, v: &Json) -> Option<Value> {
+    match field {
+        Field::Enabled | Field::Sound => on(v),
+        Field::FrameRate => number(v).map(Value::PerSecond),
+        Field::BitRate => number(v).map(Value::Kbps),
+        Field::KeyframeInterval | Field::PreRecord => number(v).map(Value::Seconds),
+        Field::FileLength => number(v).map(Value::Minutes),
+        Field::Quality | Field::Sensitivity => number(v).map(Value::Number),
+        Field::BitRateControl | Field::RecordMode | Field::WhenFull => {
+            let known = WORDS.iter().find(|(name, _)| v == name);
+            known.map(|(_, word)| Value::Word(*word)).or_else(|| text(v))
+        }
+        Field::Schedule => week(v),
+        _ => text(v),
+    }
+}
+
+/// The opposite, written in the same way as the old one.
+fn written(to: &Value, old: &Json) -> Option<Json> {
+    match to {
+        Value::Week(to) => with_week(to, old),
+        Value::Text(text) => old.is_string().then(|| json!(text)),
+        Value::Word(word) => WORDS.iter().find(|(_, w)| w == word).map(|(name, _)| json!(name)),
+        Value::On(on) if old.is_boolean() => Some(json!(on)),
+        Value::On(on) => old.is_number().then(|| json!(u8::from(*on))),
+        Value::Number(n)
+        | Value::PerSecond(n)
+        | Value::Kbps(n)
+        | Value::Seconds(n)
+        | Value::Minutes(n) => match old.as_str() {
+            Some(hex) => {
+                let width = hex.trim().strip_prefix("0x")?.len();
+                Some(json!(format!("0x{n:0width$X}")))
+            }
+            None => Some(json!(n)),
+        },
+        _ => None,
+    }
+}
+
+/// The fields of a topic that the device has, and how each may change.
+fn settings(topic: Topic, fields: &[Field], block: &Json, ability: Option<&Ability>) -> Group {
+    let value = |field| match field {
+        // It only counts in that mode.
+        Field::Schedule => (block["RecordMode"] == "ConfigRecord").then(|| week(block)).flatten(),
+        _ => read(field, block.pointer(&path(topic, field)?)?),
+    };
+    let item = |field: &Field| {
+        let value = value(*field)?;
+        let edit = match field {
+            Field::Schedule => Some(Edit::Week(parts(block))),
+            _ => edit(topic, *field, &value, ability),
+        };
+        Some(Item { field: *field, value, edit })
+    };
+    Group { topic, items: fields.iter().filter_map(item).collect() }
+}
+
+fn edit(topic: Topic, field: Field, now: &Value, ability: Option<&Ability>) -> Option<Edit> {
+    let main = topic == Topic::MainStream;
+    let words = |words: &[Word]| {
+        let known = matches!(now, Value::Word(_));
+        known.then(|| Edit::Choice(words.iter().map(|w| Value::Word(*w)).collect()))
+    };
+    let numbers = |kind: fn(u64) -> Value, from: u64, to: u64| {
+        let mut all: Vec<Value> = (from..=to).map(kind).collect();
+        if !all.contains(now) {
+            all.insert(0, now.clone());
+        }
+        Some(Edit::Choice(all))
+    };
+    let texts = |names: &[&str]| {
+        let mut all: Vec<Value> = names.iter().map(|n| Value::Text((*n).into())).collect();
+        if !all.contains(now) {
+            all.insert(0, now.clone());
+        }
+        (all.len() > 1).then_some(Edit::Choice(all))
+    };
+    match field {
+        Field::Name if topic == Topic::Camera => Some(Edit::Text(MAX_NAME)),
+        Field::WhenFull => words(&[Word::Overwrite, Word::StopRecording]),
+        // Turning a stream off would leave the recorder, or this app, without pictures.
+        Field::Enabled if ability.is_some() => None,
+        Field::Enabled | Field::Sound => {
+            Some(Edit::Choice(vec![Value::On(true), Value::On(false)]))
+        }
+        Field::Codec => texts(&ability?.codecs),
+        Field::Resolution => texts(if main { &ability?.main } else { &ability?.sub }),
+        Field::FrameRate => numbers(Value::PerSecond, 1, 30),
+        Field::BitRate => Some(Edit::Range(32, ability?.max_rate)),
+        Field::BitRateControl => words(&[Word::ConstantBitRate, Word::VariableBitRate]),
+        Field::Quality => numbers(Value::Number, 1, 6),
+        Field::KeyframeInterval => {
+            let (from, to) = if main { ability?.main_interval } else { ability?.sub_interval };
+            numbers(Value::Seconds, from, to)
+        }
+        Field::Sensitivity if topic == Topic::Motion => numbers(Value::Number, 1, 6),
+        Field::Sensitivity => numbers(Value::Number, 1, 3),
+        Field::RecordMode => {
+            words(&[Word::RecordOnSchedule, Word::RecordAlways, Word::RecordNever])
+        }
+        Field::PreRecord => numbers(Value::Seconds, 0, 30),
+        Field::FileLength => Some(Edit::Range(1, 120)),
+        _ => None,
+    }
+}
+
+/// What the video may be set to.
+struct Ability {
+    codecs: Vec<&'static str>,
+    main: Vec<&'static str>,
+    /// Depends on the resolution of the main stream.
+    sub: Vec<&'static str>,
+    main_interval: (u64, u64),
+    sub_interval: (u64, u64),
+    max_rate: u64,
+}
+
+/// One bit for each, as found by vms-next. The empty ones are not known to work.
+const RESOLUTIONS: [&str; 25] = [
+    "D1", "HD1", "BCIF", "CIF", "QCIF", "VGA", "QVGA", "SVCD", "QQVGA", "ND1", "650TVL", "720P",
+    "1_3M", "UXGA", "1080P", "WUXGA", "2_5M", "3M", "5M", "1080N", "4M", "6M", "8M", "12M", "4K",
+];
+const CODECS: [&str; 9] = ["", "", "", "", "", "", "", "H.264", "H.265"];
+
+impl Ability {
+    fn new(told: &Json, channel: u16, encode: &Json) -> Self {
+        let ability = &told["ability"];
+        // Cameras give a list with each channel, and recorders a single one.
+        let of_channel = |v: &Json| match v.as_array() {
+            Some(all) => all.get(usize::from(channel)).or(all.first()).cloned().unwrap_or_default(),
+            None => v.clone(),
+        };
+        let named = |names: &[&'static str], mask: &Json| -> Vec<&'static str> {
+            let mask = number(mask).unwrap_or(0);
+            let set = names.iter().enumerate().filter(|(i, _)| mask & (1 << i) != 0);
+            set.map(|(_, name)| *name).filter(|name| !name.is_empty()).collect()
+        };
+        let main = &encode["MainFormat"]["Video"]["Resolution"];
+        let with_sub = of_channel(&ability["ExImageSizePerChannelEx"]);
+        let sub = RESOLUTIONS.iter().position(|r| main == r).map(|i| &with_sub[i]);
+        let interval = |from: &str, to: &str| {
+            let get = |name: &str| number(&told["IFrameRange"][name]);
+            let known = get(from).zip(get(to)).filter(|(a, b)| 0 < *a && a <= b && *b <= 100);
+            known.unwrap_or((1, 12))
+        };
+        let max_rate = number(&ability["MaxBitrate"]).filter(|n| *n >= 1000);
+        Self {
+            codecs: named(&CODECS, &of_channel(&ability["Compression"])),
+            main: named(&RESOLUTIONS, &of_channel(&ability["ImageSizePerChannel"])),
+            sub: sub.map(|mask| named(&RESOLUTIONS, mask)).unwrap_or_default(),
+            main_interval: interval("main_min", "main_max"),
+            sub_interval: interval("sub_min", "sub_max"),
+            // For all the channels together in some devices.
+            max_rate: max_rate.unwrap_or(MAX_RATE).min(MAX_RATE),
+        }
+    }
+}
+
 /// Unlike when reading for the user to see, here any doubt is an error.
 struct Writer<'a> {
+    endpoint: &'a dev::Endpoint,
     conn: dvrip::Connection<TcpStream>,
     keep: &'a dev::Keep<'a>,
 }
 
 impl Writer<'_> {
-    /// Replaces one value in what the device has under a name. `spot` finds it.
-    /// Returns whether the device has to be restarted.
-    async fn replace(
-        &mut self,
-        get: u16,
-        set: u16,
-        name: &str,
-        spot: impl Fn(&mut Json) -> Option<&mut Json>,
-        from: &Json,
-        to: Json,
-    ) -> dev::Result<bool> {
-        let mut settings = self.read(get, name).await?;
+    /// Replaces one value. Returns whether the device has to be restarted.
+    async fn replace(&mut self, places: &[Place], change: &Change) -> dev::Result<bool> {
+        let field = change.field;
+        let path = path(change.topic, field).ok_or(dev::Error::Unsupported)?;
+        let (place, mut settings) = self.find(places, &path).await?;
+        let at = format!("{}{path}", place.at);
+        let name = place.name.as_str();
         let old = serde_json::to_vec_pretty(&json!({ name: &settings }))
             .map_err(|e| dev::Error::Protocol(e.to_string()))?;
-        let value = spot(&mut settings).ok_or(dev::Error::Unsupported)?;
-        if value != from {
+        let value = settings.pointer_mut(&at).ok_or(dev::Error::Unsupported)?;
+        if read(field, value).as_ref() != Some(&change.from) {
             return Err(dev::Error::Outdated);
         }
-        *value = to.clone();
+        *value = written(&change.to, value).ok_or(dev::Error::Unsupported)?;
         (self.keep)(name, &old).map_err(dev::Error::NotKept)?;
-        let restart = self.conn.change(set, name, settings).await.map_err(convert)?;
-        let mut settings = self.read(get, name).await?;
-        match spot(&mut settings) {
-            Some(value) if *value == to => Ok(restart),
-            // It may only show up then.
-            _ if restart => Ok(true),
-            _ => Err(dev::Error::Ignored),
+        let restart = self.conn.change(place.set, name, settings).await.map_err(convert)?;
+        // Video takes a while to change, and until then some devices only repeat what they
+        // were told.
+        let video = matches!(change.topic, Topic::MainStream | Topic::SubStream);
+        if video {
+            tokio::time::sleep(RECHECK).await;
         }
+        for _ in 0..if video { 5 } else { 2 } {
+            let settings = self.read(place.get, name).await?;
+            let now = settings.pointer(&at).and_then(|v| read(field, v));
+            if now.as_ref() == Some(&change.to) {
+                return Ok(restart);
+            }
+            // It may only show up then.
+            if restart {
+                return Ok(true);
+            }
+            tokio::time::sleep(RECHECK).await;
+        }
+        Err(dev::Error::Ignored)
+    }
+
+    /// The first place that has something at `path`, with all that the device has there.
+    async fn find<'p>(
+        &mut self,
+        places: &'p [Place],
+        path: &str,
+    ) -> dev::Result<(&'p Place, Json)> {
+        let mut refused = dev::Error::Unsupported;
+        for place in places {
+            match self.conn.request(place.get, &place.name, None).await {
+                Ok(mut answer) => {
+                    let settings = take(&mut answer, place.name.as_str());
+                    if settings.pointer(&format!("{}{path}", place.at)).is_some() {
+                        return Ok((place, settings));
+                    }
+                }
+                Err(e @ dvrip::Error::Ret(107)) => refused = convert(e),
+                Err(dvrip::Error::Ret(_)) => {}
+                // Some firmware hangs up on what it does not know.
+                Err(_) => self.conn = login(self.endpoint).await?,
+            }
+        }
+        Err(refused)
     }
 
     async fn set_clock(&mut self, to: &DateTime) -> dev::Result<bool> {
@@ -180,14 +450,6 @@ impl Writer<'_> {
         let mut answer = self.conn.request(id, name, None).await.map_err(convert)?;
         Ok(take(&mut answer, name))
     }
-}
-
-const WHEN_FULL: [(&str, Word); 2] =
-    [("OverWrite", Word::Overwrite), ("StopRecord", Word::StopRecording)];
-
-fn when_full(v: &Json) -> Option<Value> {
-    let known = WHEN_FULL.iter().find(|(name, _)| v == name);
-    known.map(|(_, word)| Value::Word(*word)).or_else(|| text(v))
 }
 
 /// Only to compare: counts from an arbitrary day.
@@ -239,12 +501,14 @@ impl<'a> Reader<'a> {
         }
     }
 
-    async fn of_channel(&mut self, name: &str, channel: u16) -> dev::Result<Json> {
-        let one = self.get(msg::CONFIG_GET, &format!("{name}.[{channel}]")).await?;
-        if !one.is_null() {
-            return Ok(one);
+    async fn find(&mut self, places: &[Place]) -> dev::Result<Json> {
+        for place in places {
+            let settings = self.get(place.get, &place.name).await?;
+            if let Some(found) = settings.pointer(&place.at).filter(|v| !v.is_null()) {
+                return Ok(found.clone());
+            }
         }
-        Ok(take(&mut self.get(msg::CONFIG_GET, name).await?, channel as usize))
+        Ok(Json::Null)
     }
 }
 
@@ -276,49 +540,6 @@ fn filled(mut groups: Vec<Group>) -> Vec<Group> {
     groups
 }
 
-fn stream(topic: Topic, format: &Json) -> Group {
-    let video = &format["Video"];
-    let control = video["BitRateControl"].as_str().and_then(|c| match c {
-        "CBR" => Some(Value::Word(Word::ConstantBitRate)),
-        "VBR" => Some(Value::Word(Word::VariableBitRate)),
-        _ => text(&video["BitRateControl"]),
-    });
-    group(
-        topic,
-        [
-            (Field::Enabled, on(&format["VideoEnable"])),
-            (Field::Codec, text(&video["Compression"])),
-            (Field::Resolution, text(&video["Resolution"])),
-            (Field::FrameRate, number(&video["FPS"]).map(Value::PerSecond)),
-            (Field::BitRate, number(&video["BitRate"]).map(Value::Kbps)),
-            (Field::BitRateControl, control),
-            (Field::Quality, number(&video["Quality"]).map(Value::Number)),
-            (Field::KeyframeInterval, number(&video["GOP"]).map(Value::Seconds)),
-            (Field::Sound, on(&format["AudioEnable"])),
-        ],
-    )
-}
-
-fn recording(record: &Json) -> Group {
-    let mode = record["RecordMode"].as_str().and_then(|m| match m {
-        "ClosedRecord" => Some(Value::Word(Word::RecordNever)),
-        "ManualRecord" => Some(Value::Word(Word::RecordAlways)),
-        "ConfigRecord" => Some(Value::Word(Word::RecordOnSchedule)),
-        _ => text(&record["RecordMode"]),
-    });
-    // It only counts in that mode.
-    let scheduled = mode == Some(Value::Word(Word::RecordOnSchedule));
-    group(
-        Topic::Recordings,
-        [
-            (Field::RecordMode, mode),
-            (Field::Schedule, if scheduled { week(record) } else { None }),
-            (Field::PreRecord, number(&record["PreRecord"]).map(Value::Seconds)),
-            (Field::FileLength, number(&record["PacketLength"]).map(Value::Minutes)),
-        ],
-    )
-}
-
 /// `TimeSection` has up to six parts for each day, such as "1 08:00:00-18:00:00", where
 /// the first digit tells if it is in use. `Mask` has what to record in each.
 fn week(record: &Json) -> Option<Value> {
@@ -343,6 +564,40 @@ fn week(record: &Json) -> Option<Value> {
         week[i].sort_by_key(|s| s.from);
     }
     Some(Value::Week(Box::new(week)))
+}
+
+/// How many each day has room for.
+fn parts(record: &Json) -> usize {
+    let lists = |name: &str| record[name].as_array().into_iter().flatten();
+    let sizes = lists("TimeSection").chain(lists("Mask"));
+    sizes.map(|day| day.as_array().map_or(0, Vec::len)).min().unwrap_or(0)
+}
+
+/// Days that are the same stay as they were.
+fn with_week(to: &[Vec<Span>; 7], old: &Json) -> Option<Json> {
+    let Value::Week(now) = week(old)? else { return None };
+    let room = parts(old);
+    let mut record = old.clone();
+    for (i, spans) in to.iter().enumerate().filter(|(i, spans)| now[*i] != **spans) {
+        if spans.len() > room {
+            return None;
+        }
+        for j in 0..room {
+            let span = spans.get(j);
+            let (in_use, from, to) = span.map_or((0, 0, 24 * 60), |s| (1, s.from, s.to));
+            let time = |m: u16| format!("{:02}:{:02}:00", m / 60, m % 60);
+            let what = span.map_or(0, |s| {
+                u64::from(s.always) | u64::from(s.motion) << 1 | u64::from(s.sensor) << 2
+            });
+            let mask = record["Mask"].get_mut(i)?.get_mut(j)?;
+            // There may be more kinds than those known here.
+            let others = if span.is_some() { number(mask)? & !7 } else { 0 };
+            *mask = written(&Value::Number(others | what), mask)?;
+            *record["TimeSection"].get_mut(i)?.get_mut(j)? =
+                json!(format!("{in_use} {}-{}", time(from), time(to)));
+        }
+    }
+    Some(record)
 }
 
 fn minutes(time: &str) -> Option<u16> {
@@ -425,6 +680,24 @@ mod tests {
             week[6],
             [span(0, 360, false, false, true), span(1110, 1440, false, true, false)]
         );
+
+        // Only the days that change are written.
+        let mut new = week.clone();
+        new[1] = vec![span(480, 1080, false, true, false)];
+        new[2] = vec![];
+        let changed = with_week(&new, &record).unwrap();
+        assert_eq!(super::week(&changed), Some(Value::Week(new.clone())));
+        assert_eq!(
+            changed["TimeSection"][1],
+            json!(["1 08:00:00-18:00:00", "0 00:00:00-24:00:00"])
+        );
+        assert_eq!(changed["Mask"][1], json!(["0x00000002", "0x00000000"]));
+        for i in [0, 3, 4, 5, 6] {
+            assert_eq!(changed["TimeSection"][i], record["TimeSection"][i]);
+            assert_eq!(changed["Mask"][i], record["Mask"][i]);
+        }
+        new[1] = vec![span(0, 60, true, true, true); 3];
+        assert_eq!(with_week(&new, &record), None, "no room");
     }
 
     #[test]
@@ -441,12 +714,63 @@ mod tests {
         }
     }
 
+    /// As told by a real camera and a real recorder.
+    #[test]
+    fn video_choices() {
+        let encode = json!({"MainFormat": {"Video": {"Resolution": "4M"}}});
+        let mut sub = vec!["0x00000000"; 32];
+        sub[20] = "0x0000004B";
+        let camera = json!({"ability": {
+            "Compression": ["0x00000180"], "ImageSizePerChannel": ["0x00124800"],
+            "ExImageSizePerChannelEx": [sub], "MaxBitrate": 49152}});
+        let ability = Ability::new(&camera, 0, &encode);
+        assert_eq!(ability.codecs, ["H.264", "H.265"]);
+        assert_eq!(ability.main, ["720P", "1080P", "3M", "4M"]);
+        assert_eq!(ability.sub, ["D1", "HD1", "CIF", "QVGA"]);
+        assert_eq!((ability.main_interval, ability.max_rate), ((1, 12), MAX_RATE));
+        let recorder = json!({
+            "IFrameRange": {"main_max": 8, "main_min": 2, "sub_max": 0, "sub_min": 1},
+            "ability": {"Compression": "0x00000180", "ImageSizePerChannel": ["0x00144800"]}});
+        let ability = Ability::new(&recorder, 4, &encode);
+        assert_eq!(ability.codecs, ["H.264", "H.265"]);
+        assert_eq!(ability.main, ["720P", "1080P", "5M", "4M"]);
+        assert!(ability.sub.is_empty());
+        assert_eq!((ability.main_interval, ability.sub_interval), ((2, 8), (1, 12)));
+    }
+
+    #[test]
+    fn writes_as_it_was() {
+        for (field, old, to, new) in [
+            (Field::Enabled, json!(true), Value::On(false), json!(false)),
+            (Field::Enabled, json!(1), Value::On(false), json!(0)),
+            (Field::Quality, json!(3), Value::Number(6), json!(6)),
+            (Field::BitRate, json!("0x00000200"), Value::Kbps(1000), json!("0x000003E8")),
+            (
+                Field::RecordMode,
+                json!("ConfigRecord"),
+                Value::Word(Word::RecordNever),
+                json!("ClosedRecord"),
+            ),
+            (Field::Codec, json!("H.264"), Value::Text("H.265".into()), json!("H.265")),
+        ] {
+            assert!(read(field, &old).is_some_and(|v| v != to), "{old}");
+            let result = written(&to, &old).unwrap();
+            assert_eq!(result, new);
+            assert_eq!(read(field, &result), Some(to));
+        }
+        assert_eq!(written(&Value::On(true), &json!("yes")), None);
+        assert_eq!(written(&Value::Bytes(1), &json!(1)), None);
+    }
+
     #[test]
     fn hostile_values() {
         for mut other in [json!(null), json!([]), json!("x"), json!({"b": 1}), json!(3)] {
             assert_eq!(take(&mut other, "a"), Json::Null);
             assert_eq!(take(&mut other, 7), Json::Null);
-            assert!(filled(vec![stream(Topic::MainStream, &other), recording(&other)]).is_empty());
+            let ability = Ability::new(&other, 3, &other);
+            let video = settings(Topic::MainStream, &STREAM, &other, Some(&ability));
+            let record = settings(Topic::Recordings, &RECORDING, &other, None);
+            assert!(filled(vec![video, record]).is_empty());
             assert!(disks(&other).is_empty());
         }
         for bad in [json!(null), json!(-1), json!("12"), json!("0xZZ"), json!({}), json!([1])] {

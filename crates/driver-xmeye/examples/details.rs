@@ -30,6 +30,9 @@ async fn main() -> Result<(), Error> {
         println!("{:?}", group.topic);
         for item in group.items {
             println!("  {:?}: {:?}", item.field, item.value);
+            if let Some(edit) = item.edit {
+                println!("    may change to {edit:?}");
+            }
         }
     }
     Ok(())

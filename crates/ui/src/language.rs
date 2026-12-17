@@ -40,6 +40,7 @@ pub fn problem(texts: &Texts, problem: impl Into<Problem>) -> SharedString {
         Problem::Unsupported => texts.invoke_error_unsupported(),
         Problem::Ended => texts.invoke_error_ended(),
         Problem::Connection(e) => texts.invoke_error_connection(e.into()),
+        Problem::Forbidden => texts.invoke_error_forbidden(),
         Problem::NoCamera => texts.invoke_error_no_camera(),
         Problem::CameraOffline => texts.invoke_error_camera_offline(),
         Problem::Outdated => texts.invoke_error_outdated(),

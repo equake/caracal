@@ -5,6 +5,7 @@ mod devices;
 mod language;
 mod player;
 mod video;
+mod week;
 
 use std::any::Any;
 use std::cell::RefCell;
