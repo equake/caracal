@@ -1,11 +1,11 @@
 import { Button, LineEdit, Palette, ScrollView, VerticalBox } from "std-widgets.slint";
 import { IconButton, Message, Notice } from "common.slint";
-import { DetailGroup } from "details.slint";
+import { Changes, DetailGroup } from "details.slint";
 import { Settings } from "settings.slint";
 import { Texts } from "texts.slint";
 import { AlarmEntry, ChannelEntry, Direction, Setup, Tile, Viewer } from "viewer.slint";
 
-export { Texts }
+export { Changes, Texts }
 
 export enum Page { devices, form, viewer, settings }
 
@@ -424,6 +424,10 @@ export component Main inherits Window {
         keys.focus();
     }
     changed page => { keys.focus(); }
+    // The editor had the focus, and is gone.
+    property <bool> editing: Changes.editing && root.arranging
+        && (root.configuring || root.showing-details);
+    changed editing => { if (!root.editing) { keys.focus(); } }
     // What had the focus may be gone with the panel.
     changed arranging => {
         if (root.arranging) {

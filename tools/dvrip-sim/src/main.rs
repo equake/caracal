@@ -41,6 +41,7 @@ async fn main() -> Result<()> {
             (2, "VideoLoss", false),
         ],
         event_interval: Duration::from_secs(6),
+        settings: Default::default(),
     };
     let listener = tokio::net::TcpListener::bind(("127.0.0.1", PORT)).await?;
     println!("listening on {}", listener.local_addr()?);

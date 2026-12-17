@@ -1,18 +1,18 @@
 //! Turns what the device tells about itself into texts.
 
-use chrono::{NaiveDate, NaiveDateTime, TimeDelta};
-use nvr_device::{DateTime, Field, Group, Span, Topic, Value, Word};
-use slint::{ModelRc, SharedString, VecModel};
+use chrono::{Datelike, NaiveDate, NaiveDateTime, TimeDelta, Timelike};
+use nvr_device::{Change, ChannelId, DateTime, Edit, Field, Group, Item, Span, Topic, Value, Word};
+use slint::{Model, ModelRc, SharedString, VecModel};
 
-use crate::{DetailGroup, DetailRow, Texts};
+use crate::{DetailGroup, DetailRow, EditKind, Texts};
 
 /// `now` is the clock of this computer when the answer came.
 pub fn show(texts: &Texts, groups: &[Group], now: NaiveDateTime) -> ModelRc<DetailGroup> {
     let group = |g: &Group| {
         let mut rows = vec![];
-        for (field, value) in &g.items {
-            rows.push(DetailRow { label: label(texts, *field), value: text(texts, value) });
-            if let Value::Time(time) = value {
+        for (i, item) in g.items.iter().enumerate() {
+            rows.push(DetailRow { item: i as i32, ..row(texts, item) });
+            if let Value::Time(time) = &item.value {
                 rows.extend(drift(texts, time, now));
             }
         }
@@ -21,9 +21,88 @@ pub fn show(texts: &Texts, groups: &[Group], now: NaiveDateTime) -> ModelRc<Deta
     ModelRc::new(VecModel::from_iter(groups.iter().map(group)))
 }
 
+/// Shows the new texts in the place of the old ones, so that the list does not scroll back.
+/// Returns whether that was possible: it must have the same lines.
+pub fn refresh(old: &ModelRc<DetailGroup>, new: &ModelRc<DetailGroup>) -> bool {
+    let labels = |groups: &ModelRc<DetailGroup>| -> Vec<(SharedString, Vec<SharedString>)> {
+        groups.iter().map(|g| (g.title, g.rows.iter().map(|r| r.label).collect())).collect()
+    };
+    let same = labels(old) == labels(new);
+    if same {
+        for (old, new) in old.iter().zip(new.iter()) {
+            for (i, row) in new.rows.iter().enumerate() {
+                old.rows.set_row_data(i, row);
+            }
+        }
+    }
+    same
+}
+
+fn row(texts: &Texts, item: &Item) -> DetailRow {
+    let mut row = DetailRow {
+        label: label(texts, item.field),
+        value: text(texts, &item.value),
+        ..Default::default()
+    };
+    match &item.edit {
+        None => {}
+        Some(Edit::Text(limit)) => {
+            row.edit = EditKind::Text;
+            row.limit = *limit as i32;
+        }
+        Some(Edit::Words(words)) => {
+            row.edit = EditKind::Choice;
+            let current = words.iter().position(|w| Value::Word(*w) == item.value);
+            row.choice = current.map_or(-1, |i| i as i32);
+            let words = words.iter().map(|w| text(texts, &Value::Word(*w)));
+            row.choices = ModelRc::new(VecModel::from_iter(words));
+        }
+        Some(Edit::Clock) => row.edit = EditKind::Clock,
+    }
+    row
+}
+
+/// What the user asks for, or `None` if it makes no sense. `typed` is for texts and `chosen`
+/// for words. `channel` is whose `groups` are, or else the device's.
+pub fn change(
+    groups: &[Group],
+    channel: Option<ChannelId>,
+    (group, item): (i32, i32),
+    typed: &str,
+    chosen: i32,
+) -> Option<Change> {
+    let group = groups.get(usize::try_from(group).ok()?)?;
+    let item = group.items.get(usize::try_from(item).ok()?)?;
+    let to = match item.edit.as_ref()? {
+        Edit::Text(limit) => {
+            let text = typed.trim();
+            let fits = !text.is_empty() && text.chars().count() <= *limit;
+            Value::Text(fits.then(|| text.to_owned())?)
+        }
+        Edit::Words(words) => Value::Word(*words.get(usize::try_from(chosen).ok()?)?),
+        Edit::Clock => Value::Time(now()),
+    };
+    let (topic, field, from) = (group.topic, item.field, item.value.clone());
+    (from != to).then_some(Change { channel, topic, field, from, to })
+}
+
+/// On the clock of this computer.
+fn now() -> DateTime {
+    let now = chrono::Local::now();
+    DateTime {
+        year: now.year() as u16,
+        month: now.month() as u8,
+        day: now.day() as u8,
+        hour: now.hour() as u8,
+        minute: now.minute() as u8,
+        second: now.second() as u8,
+    }
+}
+
 fn title(t: &Texts, topic: Topic) -> SharedString {
     match topic {
         Topic::Device => t.invoke_topic_device(),
+        Topic::Camera => t.invoke_topic_camera(),
         Topic::Clock => t.invoke_topic_clock(),
         Topic::Disk(n) => t.invoke_topic_disk(n.into()),
         Topic::Recordings => t.invoke_topic_recordings(),
@@ -100,7 +179,7 @@ fn drift(t: &Texts, device: &DateTime, now: NaiveDateTime) -> Option<DetailRow> 
     let amount = elapsed(ahead.num_minutes().unsigned_abs()).into();
     let value =
         if ahead > TimeDelta::zero() { t.invoke_ahead(amount) } else { t.invoke_behind(amount) };
-    Some(DetailRow { label: t.invoke_field_drift(), value })
+    Some(DetailRow { label: t.invoke_field_drift(), value, ..Default::default() })
 }
 
 fn time_text(t: &DateTime) -> String {

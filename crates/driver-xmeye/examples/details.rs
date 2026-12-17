@@ -28,8 +28,8 @@ async fn main() -> Result<(), Error> {
     };
     for group in groups {
         println!("{:?}", group.topic);
-        for (field, value) in group.items {
-            println!("  {field:?}: {value:?}");
+        for item in group.items {
+            println!("  {:?}: {:?}", item.field, item.value);
         }
     }
     Ok(())

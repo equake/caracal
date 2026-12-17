@@ -534,3 +534,39 @@ msgstr "Sobre o dispositivo"
 
 msgid "The password of this device is empty or easy to guess. Anyone on the network can see the cameras and change the settings."
 msgstr "A senha deste dispositivo está vazia ou é fácil de adivinhar. Qualquer pessoa na rede pode ver as câmeras e mudar as configurações."
+
+msgid "It was changed somewhere else in the meantime. Nothing was done."
+msgstr "Isso foi alterado em outro lugar nesse meio-tempo. Nada foi feito."
+
+msgid "The device said it was done, but now has something else."
+msgstr "O dispositivo disse que alterou, mas agora mostra outra coisa."
+
+msgid "Nothing was changed, as the old settings could not be copied: {}"
+msgstr "Nada foi alterado, pois não foi possível copiar a configuração antiga: {}"
+
+msgid "Could not change it. {}"
+msgstr "Não foi possível alterar. {}"
+
+msgid "Changed on the device."
+msgstr "Alterado no dispositivo."
+
+msgid "Saved. The device needs a restart to use it."
+msgstr "Salvo. O dispositivo precisa reiniciar para usar."
+
+msgid "Camera"
+msgstr "Câmera"
+
+msgid "the time here, now"
+msgstr "a hora daqui, agora"
+
+msgid "Use up to {} characters"
+msgstr "Use até {} caracteres"
+
+msgid "Changing…"
+msgstr "Alterando…"
+
+msgid "Change on the device"
+msgstr "Alterar no dispositivo"
+
+msgid "Change {}"
+msgstr "Alterar {}"

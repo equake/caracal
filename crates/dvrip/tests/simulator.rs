@@ -34,6 +34,7 @@ async fn start_with(motor: bool, ptz: Option<UnboundedSender<PtzCommand>>) -> Tc
             vec![]
         },
         event_interval: Duration::from_millis(10),
+        settings: Default::default(),
     };
     tokio::spawn(sim.serve(listener));
     TcpStream::connect(addr).await.unwrap()
