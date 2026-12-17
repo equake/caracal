@@ -15,5 +15,6 @@ android_logger = { version = "0.15", default-features = false }
 libc = "0.2"
 log.workspace = true
 nvr-driver-xmeye.workspace = true
+nvr-secrets.workspace = true
 nvr-ui.workspace = true
 tokio.workspace = true

@@ -1,8 +1,8 @@
 # Caracal
 
 Light client for DVRs and NVRs, starting with XMEye/Sofia (Xiongmai,
-DVRIP protocol). **Status: phase 0, a technical prototype.** It only shows live
-video; administration, playback and cloud access are not implemented.
+DVRIP protocol). **Status: early development.** It keeps a list of devices and shows
+live video; administration, playback and cloud access are not implemented.
 
 ## Layout
 
@@ -12,7 +12,8 @@ video; administration, playback and cloud access are not implemented.
 | `crates/dvrip` | Xiongmai protocol |
 | `crates/driver-xmeye` | `device` on top of `dvrip` |
 | `crates/media` | FFmpeg decoding, GPU with software fallback |
-| `crates/core` | Sessions and reconnection, shared by every front end |
+| `crates/core` | Saved devices, sessions and reconnection, shared by every front end |
+| `crates/secrets` | Passwords in the operating system's vault |
 | `crates/ui` | Slint interface |
 | `apps/desktop` | Linux, macOS and Windows executable |
 | `apps/android` | Android app |
@@ -32,7 +33,12 @@ cargo build --release
 target/release/caracal
 ```
 
-To skip the connection screen, set `CARACAL_HOST`, `CARACAL_USER` and `CARACAL_PASSWORD`; an
+Devices are saved in `caracal/devices.json` under the user's configuration folder, and
+their passwords only in the system vault: Secret Service (GNOME Keyring, KWallet), macOS
+Keychain, Windows Credential Manager or Android Keystore. Without a vault the app asks
+for the password once per session.
+
+To skip the device list, set `CARACAL_HOST`, `CARACAL_USER` and `CARACAL_PASSWORD`; an
 argument (`caracal 1`) then starts with that channel enlarged. Click a camera to
 enlarge it. `RUST_LOG=nvr_ui=info` prints decoding statistics.
 
@@ -61,6 +67,7 @@ port 34567 to the internet.
 
 ```sh
 cargo test --workspace
+cargo test -p nvr-secrets -- --ignored  # writes a test entry to your real vault
 scripts/make-samples.sh      # needs a system ffmpeg with x264 and x265
 cargo build --release --workspace
 scripts/smoke.sh                       # opens the app and expects video

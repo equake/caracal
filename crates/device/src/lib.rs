@@ -13,13 +13,13 @@ use bytes::Bytes;
 
 #[derive(Debug, thiserror::Error)]
 pub enum Error {
-    #[error("credentials rejected by the device")]
+    #[error("Wrong user or password")]
     Auth,
-    #[error("timed out: {0}")]
+    #[error("Timed out: {0}")]
     Timeout(&'static str),
-    #[error("not supported by this device")]
+    #[error("Not supported by this device")]
     Unsupported,
-    #[error("connection error: {0}")]
+    #[error("Connection error: {0}")]
     Io(#[from] std::io::Error),
     #[error("{0}")]
     Protocol(String),

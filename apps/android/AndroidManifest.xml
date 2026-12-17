@@ -5,7 +5,9 @@
     android:versionName="0.1.0">
     <uses-sdk android:minSdkVersion="26" android:targetSdkVersion="36" />
     <uses-permission android:name="android.permission.INTERNET" />
+    <!-- With the back callback on, Slint reports the Back key twice: as a key and as a callback. -->
     <application
+        android:enableOnBackInvokedCallback="false"
         android:label="Caracal"
         android:hasCode="false"
         android:allowBackup="false"

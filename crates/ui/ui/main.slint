@@ -1,9 +1,30 @@
-import { Button, LineEdit, Palette, VerticalBox } from "std-widgets.slint";
+import { Button, LineEdit, Palette, ScrollView, VerticalBox } from "std-widgets.slint";
 
 export struct Tile {
     name: string,
     status: string,
     video: image,
+}
+
+export enum Page { devices, form, viewer }
+
+export struct DeviceEntry {
+    id: string,
+    name: string,
+    address: string,
+}
+
+export struct Form {
+    // Empty for a new device.
+    id: string,
+    name: string,
+    // May carry a port.
+    host: string,
+    username: string,
+    password: string,
+    // Whether the user touched the password. If not, the stored one is kept.
+    password-edited: bool,
+    has-password: bool,
 }
 
 component TileView inherits Rectangle {
@@ -46,46 +67,172 @@ component TileView inherits Rectangle {
     touch := TouchArea { }
 }
 
-component Connect inherits VerticalBox {
-    in property <string> error;
-    in property <bool> busy;
-    in-out property <string> host <=> host-edit.text;
-    in-out property <string> username <=> username-edit.text;
-    callback connect(string, string, string);
+component Message inherits Text {
+    color: #ff7b72;
+    wrap: word-wrap;
+}
 
-    function submit() {
-        if (!root.busy && host-edit.text != "") {
-            root.connect(host-edit.text, username-edit.text, password-edit.text);
+component DeviceRow inherits Rectangle {
+    in property <DeviceEntry> device;
+    in property <bool> busy;
+    in property <bool> enabled;
+    callback open;
+    callback edit;
+    height: 60px;
+    border-radius: 6px;
+    background: touch.has-hover || root.busy ? #24282c : #181b1e;
+    accessible-role: button;
+    accessible-label: root.device.name;
+    accessible-action-default => { touch.clicked(); }
+
+    touch := TouchArea {
+        enabled: root.enabled;
+        clicked => { root.open(); }
+    }
+    HorizontalLayout {
+        padding: 10px;
+        spacing: 10px;
+        VerticalLayout {
+            horizontal-stretch: 1;
+            alignment: center;
+            Text {
+                text: root.device.name;
+                color: white;
+                font-size: 15px;
+                overflow: elide;
+            }
+            Text {
+                text: root.busy ? "Connecting…" : root.device.address;
+                color: #9aa4ad;
+                font-size: 12px;
+                overflow: elide;
+            }
+        }
+        Button {
+            text: "Edit";
+            enabled: root.enabled;
+            clicked => { root.edit(); }
         }
     }
+}
 
-    alignment: center;
-    host-edit := LineEdit {
-        placeholder-text: "Address";
-        enabled: !root.busy;
-        accepted => { username-edit.focus(); }
+component DeviceList inherits VerticalBox {
+    in property <[DeviceEntry]> devices;
+    in property <string> message;
+    in property <bool> busy;
+    in property <string> busy-id;
+    callback open(string);
+    callback edit(string);
+    callback add;
+    callback cancel;
+
+    HorizontalLayout {
+        spacing: 10px;
+        Text {
+            text: "Devices";
+            color: white;
+            font-size: 20px;
+            vertical-alignment: center;
+            horizontal-stretch: 1;
+        }
+        Button {
+            text: root.busy ? "Cancel" : "Add";
+            primary: !root.busy;
+            clicked => { if (root.busy) { root.cancel(); } else { root.add(); } }
+        }
     }
-    username-edit := LineEdit {
-        placeholder-text: "User";
-        enabled: !root.busy;
-        accepted => { password-edit.focus(); }
-    }
-    password-edit := LineEdit {
-        placeholder-text: "Password";
-        input-type: password;
-        enabled: !root.busy;
-        accepted => { root.submit(); }
-    }
-    Button {
-        text: root.busy ? "Connecting…" : "Connect";
-        primary: true;
-        enabled: !root.busy;
-        clicked => { root.submit(); }
-    }
-    Text {
-        text: root.error;
-        color: #ff7b72;
+    if root.message != "": Message { text: root.message; }
+    if root.devices.length == 0: Text {
+        text: "No devices yet. Add your recorder to see its cameras.";
+        color: #9aa4ad;
         wrap: word-wrap;
+    }
+    ScrollView {
+        vertical-stretch: 1;
+        VerticalLayout {
+            alignment: start;
+            spacing: 6px;
+            for device in root.devices: DeviceRow {
+                device: device;
+                busy: root.busy && device.id == root.busy-id;
+                enabled: !root.busy;
+                open => { root.open(device.id); }
+                edit => { root.edit(device.id); }
+            }
+        }
+    }
+}
+
+component DeviceForm inherits ScrollView {
+    in-out property <Form> form;
+    in property <string> message;
+    in property <bool> busy;
+    callback save(/* then connect */ bool);
+    callback remove;
+    callback cancel;
+    property <bool> confirming;
+    property <bool> valid: root.form.host != "";
+
+    VerticalBox {
+        alignment: start;
+        Text {
+            text: root.form.id == "" ? "New device" : "Edit device";
+            color: white;
+            font-size: 20px;
+        }
+        host-edit := LineEdit {
+            placeholder-text: "Address, or address:port";
+            enabled: !root.busy;
+            text <=> root.form.host;
+            accepted => { name-edit.focus(); }
+        }
+        name-edit := LineEdit {
+            placeholder-text: "Name (optional)";
+            enabled: !root.busy;
+            text <=> root.form.name;
+            accepted => { username-edit.focus(); }
+        }
+        username-edit := LineEdit {
+            placeholder-text: "User";
+            enabled: !root.busy;
+            text <=> root.form.username;
+            accepted => { password-edit.focus(); }
+        }
+        password-edit := LineEdit {
+            placeholder-text: root.form.has-password && !root.form.password-edited
+                ? "Password (unchanged)" : "Password";
+            input-type: password;
+            enabled: !root.busy;
+            text <=> root.form.password;
+            edited => { root.form.password-edited = true; }
+            accepted => { if (root.valid) { root.save(true); } }
+        }
+        if root.message != "": Message { text: root.message; }
+        Button {
+            text: root.busy ? "Connecting…" : "Save and connect";
+            primary: true;
+            enabled: !root.busy && root.valid;
+            clicked => { root.save(true); }
+        }
+        HorizontalLayout {
+            spacing: 8px;
+            Button {
+                text: "Save";
+                enabled: !root.busy && root.valid;
+                clicked => { root.save(false); }
+            }
+            Button {
+                text: "Cancel";
+                clicked => { root.cancel(); }
+            }
+        }
+        if root.form.id != "": Button {
+            text: root.confirming ? "Remove it and its password?" : "Remove";
+            enabled: !root.busy;
+            clicked => {
+                if (root.confirming) { root.remove(); } else { root.confirming = true; }
+            }
+        }
     }
 }
 
@@ -131,47 +278,103 @@ component Viewer inherits Rectangle {
 }
 
 export component Main inherits Window {
+    in property <Page> page;
+    callback back;
+    callback back-key() -> bool;
+
+    in property <[DeviceEntry]> devices;
+    in-out property <Form> form;
+    in property <string> message;
+    in property <bool> busy;
+    // The saved device being opened, if any.
+    in property <string> busy-id;
+    callback add-device;
+    callback edit-device(string);
+    callback open-device(string);
+    callback save-device(/* then connect */ bool);
+    callback remove-device;
+
+    in property <string> device-name;
     in property <[Tile]> tiles;
     in property <Tile> focused;
     // Index of the enlarged channel, or -1 for the plain grid.
     in property <int> enlarged: -1;
     callback select(int);
 
-    in property <bool> connected;
-    in property <bool> connecting;
-    in property <string> connect-error;
-    in-out property <string> host;
-    in-out property <string> username: "admin";
-    callback connect(/* host */ string, /* user */ string, /* password */ string);
-
-    title: "Caracal";
+    title: root.page == Page.viewer ? root.device-name + " - Caracal" : "Caracal";
     background: black;
     preferred-width: 1280px;
     preferred-height: 720px;
     min-width: 300px;
     min-height: 270px;
-    init => { Palette.color-scheme = ColorScheme.dark; }
+    init => {
+        Palette.color-scheme = ColorScheme.dark;
+        keys.focus();
+    }
+    changed page => { keys.focus(); }
 
-    // Keeps clear of the status bar, camera cutout and on-screen keyboard.
-    Rectangle {
-        x: root.safe-area-insets.left;
-        y: root.safe-area-insets.top;
-        width: root.width - root.safe-area-insets.left - root.safe-area-insets.right;
-        height: root.height - root.safe-area-insets.top - root.safe-area-insets.bottom;
-
-        if root.connected: Viewer {
-            tiles: root.tiles;
-            focused: root.focused;
-            enlarged: root.enlarged;
-            select(i) => { root.select(i); }
+    keys := FocusScope {
+        capture-key-pressed(event) => {
+            if ((event.text == Key.Escape || event.text == Key.Back) && root.back-key()) {
+                return accept;
+            }
+            reject
         }
-        if !root.connected: Connect {
-            width: min(parent.width, 360px);
-            error: root.connect-error;
-            busy: root.connecting;
-            host <=> root.host;
-            username <=> root.username;
-            connect(h, u, p) => { root.connect(h, u, p); }
+
+        // Keeps clear of the status bar, camera cutout and on-screen keyboard.
+        Rectangle {
+            x: root.safe-area-insets.left;
+            y: root.safe-area-insets.top;
+            width: root.width - root.safe-area-insets.left - root.safe-area-insets.right;
+            height: root.height - root.safe-area-insets.top - root.safe-area-insets.bottom;
+
+            if root.page == Page.viewer: VerticalLayout {
+                HorizontalLayout {
+                    height: 40px;
+                    padding: 4px;
+                    spacing: 10px;
+                    Button {
+                        text: "Back";
+                        clicked => { root.back(); }
+                    }
+                    Text {
+                        text: root.device-name;
+                        color: white;
+                        vertical-alignment: center;
+                        overflow: elide;
+                        horizontal-stretch: 1;
+                    }
+                }
+                Viewer {
+                    vertical-stretch: 1;
+                    tiles: root.tiles;
+                    focused: root.focused;
+                    enlarged: root.enlarged;
+                    select(i) => { root.select(i); }
+                }
+            }
+            if root.page == Page.devices: DeviceList {
+                width: min(parent.width, 560px);
+                height: parent.height;
+                devices: root.devices;
+                message: root.message;
+                busy: root.busy;
+                busy-id: root.busy-id;
+                open(id) => { root.open-device(id); }
+                edit(id) => { root.edit-device(id); }
+                add => { root.add-device(); }
+                cancel => { root.back(); }
+            }
+            if root.page == Page.form: DeviceForm {
+                width: min(parent.width, 400px);
+                height: parent.height;
+                form <=> root.form;
+                message: root.message;
+                busy: root.busy;
+                save(connect) => { root.save-device(connect); }
+                remove => { root.remove-device(); }
+                cancel => { root.back(); }
+            }
         }
     }
 }

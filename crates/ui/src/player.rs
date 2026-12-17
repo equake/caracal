@@ -47,6 +47,14 @@ impl Player {
         self.start_grid();
     }
 
+    /// Disconnects from the device.
+    pub fn close(&mut self, window: &Main) {
+        self.device = None;
+        self.grid.clear();
+        self.tiles.clear();
+        self.select(window, None);
+    }
+
     /// Enlarges a channel, or none.
     pub fn select(&mut self, window: &Main, index: Option<usize>) {
         // The tile starts with the small picture, until the main stream delivers.

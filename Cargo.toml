@@ -16,6 +16,7 @@ nvr-dvrip = { path = "crates/dvrip" }
 nvr-driver-xmeye = { path = "crates/driver-xmeye" }
 nvr-media = { path = "crates/media" }
 nvr-core = { path = "crates/core" }
+nvr-secrets = { path = "crates/secrets" }
 nvr-ui = { path = "crates/ui" }
 nvr-dvrip-sim = { path = "tools/dvrip-sim" }
 anyhow = "1"
@@ -23,6 +24,7 @@ async-trait = "0.1"
 bytes = "1"
 log = "0.4"
 md-5 = "0.10"
+serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 thiserror = "2"
 tokio = { version = "1", features = ["rt-multi-thread", "net", "io-util", "time", "sync", "macros"] }

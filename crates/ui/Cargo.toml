@@ -17,6 +17,11 @@ tokio.workspace = true
 slint = { version = "~1.19", default-features = false, features = ["compat-1-2", "std", "unstable-wgpu-30"] }
 wgpu = { version = "30", default-features = false, features = ["wgsl"] }
 
+[dev-dependencies]
+async-trait.workspace = true
+i-slint-backend-testing = "~1.19"
+tempfile = "3"
+
 [build-dependencies]
 slint-build = "~1.19"
 

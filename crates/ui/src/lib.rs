@@ -1,18 +1,22 @@
 //! Slint front end. Knows devices only through `nvr-device`.
 
+mod devices;
 mod player;
 mod video;
 
 use std::cell::RefCell;
+use std::path::PathBuf;
 use std::rc::Rc;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
-use nvr_device::{Credentials, Device, Driver, Endpoint, Result};
+use nvr_core::Secrets;
+use nvr_device::{Driver, Endpoint};
 use slint::{ComponentHandle, GraphicsAPI, RenderingState};
 use tokio::runtime::Handle;
 
+use devices::Devices;
 use player::Player;
 
 /// Android entry points need types from here.
@@ -27,6 +31,16 @@ const REPAINT_GRID: Duration = Duration::from_millis(50);
 /// Main streams go up to 30 fps.
 const REPAINT_FOCUSED: Duration = Duration::from_millis(33);
 
+/// What the interface needs from the platform.
+pub struct Platform {
+    pub runtime: Handle,
+    /// The first one is used for new devices.
+    pub drivers: Vec<Arc<dyn Driver>>,
+    /// File with the saved devices.
+    pub registry: PathBuf,
+    pub secrets: Arc<dyn Secrets>,
+}
+
 /// What to open without asking.
 pub struct Start {
     pub endpoint: Endpoint,
@@ -34,17 +48,14 @@ pub struct Start {
     pub focus: Option<usize>,
 }
 
-/// Opens the window and blocks until it is closed. Without `start`, the user is
-/// asked for the device address.
-pub fn run(
-    rt: Handle,
-    driver: Arc<dyn Driver>,
-    start: Option<Start>,
-) -> std::result::Result<(), slint::PlatformError> {
+/// Opens the window and blocks until it is closed. Without `start`, the saved
+/// devices are listed.
+pub fn run(platform: Platform, start: Option<Start>) -> Result<(), slint::PlatformError> {
     video::select_backend()?;
     let window = Main::new()?;
     let dirty = Arc::new(AtomicBool::new(true));
-    let player = Rc::new(RefCell::new(Player::new(rt.clone(), dirty.clone(), &window)));
+    let player = Player::new(platform.runtime.clone(), dirty.clone(), &window);
+    let player = Rc::new(RefCell::new(player));
 
     window.on_select({
         let (player, window) = (player.clone(), window.as_weak());
@@ -54,46 +65,10 @@ pub fn run(
             }
         }
     });
-
-    let connect = {
-        let (player, window) = (player.clone(), window.as_weak());
-        move |endpoint: Endpoint, focus: Option<usize>| {
-            let (player, driver, rt) = (player.clone(), driver.clone(), rt.clone());
-            let Some(window) = window.upgrade() else { return };
-            window.set_connecting(true);
-            window.set_connect_error("".into());
-            let window = window.as_weak();
-            let connecting = rt.spawn(async move { driver.connect(&endpoint).await });
-            let finish = async move {
-                let result: Result<Arc<dyn Device>> = match connecting.await {
-                    Ok(result) => result,
-                    Err(e) => return log::error!("{e}"),
-                };
-                let Some(window) = window.upgrade() else { return };
-                window.set_connecting(false);
-                match result {
-                    Ok(device) => {
-                        player.borrow_mut().open(&window, device, focus);
-                        window.set_connected(true);
-                    }
-                    Err(e) => window.set_connect_error(e.to_string().into()),
-                }
-            };
-            if let Err(e) = slint::spawn_local(finish) {
-                log::error!("{e}");
-            }
-        }
-    };
+    let devices = Devices::new(platform, &window, player.clone());
     if let Some(Start { endpoint, focus }) = start {
-        window.set_host(endpoint.host.as_str().into());
-        window.set_username(endpoint.credentials.username.as_str().into());
-        connect(endpoint, focus);
+        devices.open_unsaved(endpoint, focus);
     }
-    window.on_connect(move |host, username, password| {
-        let (host, port) = split_port(host.trim());
-        let credentials = Credentials { username: username.into(), password: password.into() };
-        connect(Endpoint { host, port, credentials }, None);
-    });
 
     let (weak, renderer) = (window.as_weak(), player.clone());
     window
@@ -136,32 +111,4 @@ pub fn run(
     }
 
     window.run()
-}
-
-/// Splits an optional `:port` off; IPv6 addresses need brackets to carry one.
-fn split_port(host: &str) -> (String, Option<u16>) {
-    if let Some((name, port)) = host.rsplit_once(':')
-        && (!name.contains(':') || name.ends_with(']'))
-        && let Ok(port) = port.parse()
-    {
-        return (name.trim_matches(['[', ']']).to_owned(), Some(port));
-    }
-    (host.trim_matches(['[', ']']).to_owned(), None)
-}
-
-#[cfg(test)]
-mod tests {
-    use super::split_port;
-
-    #[test]
-    fn host_with_optional_port() {
-        for (input, host, port) in [
-            ("10.0.0.1", "10.0.0.1", None),
-            ("dvr.lan:8000", "dvr.lan", Some(8000)),
-            ("fe80::1", "fe80::1", None),
-            ("[fe80::1]:8000", "fe80::1", Some(8000)),
-        ] {
-            assert_eq!(split_port(input), (host.to_owned(), port));
-        }
-    }
 }
