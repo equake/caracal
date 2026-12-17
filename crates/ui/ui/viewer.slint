@@ -1,7 +1,7 @@
 // The pictures of a connected device.
 
 import { Button, CheckBox, ComboBox, LineEdit, ListView, ScrollView } from "std-widgets.slint";
-import { DetailGroup, DetailList } from "details.slint";
+import { Changes, DetailGroup, DetailList, Restart } from "details.slint";
 import { Choice, ChoiceBox, IconButton, Message } from "common.slint";
 
 export struct Tile {
@@ -573,6 +573,7 @@ component DeviceDetails inherits Rectangle {
                 reading: root.reading-details;
                 problem: root.details-problem;
             }
+            if Changes.can-restart && root.details.length > 0: Restart { }
         }
     }
 }

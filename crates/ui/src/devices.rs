@@ -104,6 +104,10 @@ impl Devices {
             let this = this.clone();
             move |group, item, typed, chosen| this.change_device((group, item), &typed, chosen)
         });
+        window.global::<Changes>().on_restart({
+            let this = this.clone();
+            move || this.restart_device()
+        });
         window.on_change_setup({
             let this = this.clone();
             move |new| {
@@ -319,6 +323,39 @@ impl Devices {
                 Ok(Changed::AfterRestart) => texts.invoke_changed_later(),
                 Err(e) => {
                     let problem = texts.invoke_cannot_change(language::problem(&texts, &e));
+                    changes.set_problem(problem.clone());
+                    problem
+                }
+            };
+            window.invoke_show_notice(notice);
+        };
+        if let Err(e) = slint::spawn_local(show) {
+            log::error!("{e}");
+        }
+    }
+
+    /// The pictures come back as after any lost connection.
+    fn restart_device(self: &Rc<Self>) {
+        let Some(window) = self.window.upgrade() else { return };
+        let changes = window.global::<Changes>();
+        let device = self.player.borrow().device();
+        let Some(device) = device.filter(|_| !changes.get_saving()) else { return };
+        changes.set_problem("".into());
+        changes.set_saving(true);
+        let run = self
+            .platform
+            .runtime
+            .spawn(async move { device.details().ok_or(Error::Unsupported)?.restart().await });
+        let weak = self.window.clone();
+        let show = async move {
+            let result = run.await.unwrap_or_else(|e| Err(Error::Protocol(e.to_string())));
+            let Some(window) = weak.upgrade() else { return };
+            let (changes, texts) = (window.global::<Changes>(), window.global::<Texts>());
+            changes.set_saving(false);
+            let notice = match result {
+                Ok(()) => texts.invoke_restarting(),
+                Err(e) => {
+                    let problem = texts.invoke_cannot_restart(language::problem(&texts, &e));
                     changes.set_problem(problem.clone());
                     problem
                 }
@@ -696,6 +733,7 @@ mod tests {
     use std::path::Path;
     use std::sync::Mutex;
     use std::sync::atomic::AtomicBool;
+    use std::sync::atomic::{AtomicUsize, Ordering};
     use std::time::Duration;
 
     use nvr_device::{
@@ -716,6 +754,7 @@ mod tests {
     static MOVES: Mutex<Vec<(u16, PtzAction)>> = Mutex::new(vec![]);
 
     /// Of camera 4.
+    static RESTARTS: AtomicUsize = AtomicUsize::new(0);
     static NAME: Mutex<String> = Mutex::new(String::new());
 
     struct FakePtz(u16);
@@ -789,6 +828,15 @@ mod tests {
             keep("Names", b"old").map_err(Error::NotKept)?;
             *NAME.lock().unwrap() = name.clone();
             Ok(Changed::Now)
+        }
+
+        fn restarts(&self) -> bool {
+            true
+        }
+
+        async fn restart(&self) -> Result<(), Error> {
+            RESTARTS.fetch_add(1, Ordering::Relaxed);
+            Ok(())
         }
     }
 
@@ -1124,6 +1172,21 @@ mod tests {
         let copies: Vec<_> = walk(&dir.join("backups"));
         assert_eq!(copies.len(), 1);
         assert_eq!(std::fs::read(&copies[0]).unwrap(), b"old");
+
+        w.set_configuring(false);
+        w.invoke_open_details();
+        until("the button to restart", || find("Restart the device…").is_some()).await;
+        press("Restart the device…");
+        until("the question", || find("Restart now").is_some()).await;
+        press("Cancel");
+        until("no question", || find("Restart now").is_none()).await;
+        assert_eq!(RESTARTS.load(Ordering::Relaxed), 0);
+        press("Restart the device…");
+        until("the question again", || find("Restart now").is_some()).await;
+        press("Restart now");
+        until("the restart", || w.get_notice().contains("restarting")).await;
+        assert_eq!(RESTARTS.load(Ordering::Relaxed), 1);
+        w.set_showing_details(false);
         w.set_arranging(false);
         w.set_notice("".into());
     }

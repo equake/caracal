@@ -144,6 +144,14 @@ impl Sim {
                     write(&mut tcp, 1049, &text(&json!({"Ret": 100, "ChannelTitle": names})))
                         .await?;
                 }
+                // Only notes it, and hangs up as if it did.
+                1450 if req["Name"] == "OPMachine" && req["OPMachine"]["Action"] == "Reboot" => {
+                    let asked = ("OPMachine".to_owned(), req["OPMachine"].clone());
+                    self.settings.changed.lock().unwrap().extend([asked]);
+                    let body = json!({"Ret": 100, "Name": "OPMachine"});
+                    write(&mut tcp, 1451, &text(&body)).await?;
+                    return Ok(());
+                }
                 1040 | 1046 | 1450 => {
                     let name = req["Name"].as_str().unwrap_or_default();
                     let known = match id {

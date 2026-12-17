@@ -14,6 +14,8 @@ export global Texts {
     public pure function cannot-change(e: string) -> string { @tr("Could not change it. {}", e) }
     public pure function changed-now() -> string { @tr("Changed on the device.") }
     public pure function changed-later() -> string { @tr("Saved. The device needs a restart to use it.") }
+    public pure function restarting() -> string { @tr("The device is restarting. The cameras come back by themselves.") }
+    public pure function cannot-restart(e: string) -> string { @tr("Could not restart it. {}", e) }
     public pure function connecting() -> string { @tr("Connecting…") }
     public pure function reconnecting(e: string) -> string { @tr("Reconnecting: {}", e) }
     public pure function cannot-read(e: string) -> string { @tr("Cannot read the saved devices: {}", e) }

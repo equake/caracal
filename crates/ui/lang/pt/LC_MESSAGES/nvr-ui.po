@@ -609,3 +609,18 @@ msgstr "Segunda a sexta"
 
 msgid "A period must end after it starts. Split in two one that goes past midnight."
 msgstr "Um período precisa terminar depois de começar. Divida em dois o que passa da meia-noite."
+
+msgid "Restart the device…"
+msgstr "Reiniciar o aparelho…"
+
+msgid "For a few minutes there will be no pictures and nothing is recorded, for every camera of the device."
+msgstr "Por alguns minutos não haverá imagem nem gravação, em todas as câmeras do aparelho."
+
+msgid "Restart now"
+msgstr "Reiniciar agora"
+
+msgid "The device is restarting. The cameras come back by themselves."
+msgstr "O aparelho está reiniciando. As câmeras voltam sozinhas."
+
+msgid "Could not restart it. {}"
+msgstr "Não foi possível reiniciar. {}"

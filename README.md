@@ -66,7 +66,7 @@ the video (only to what the device says it can do), the detection of motion and 
 to record and its weekly schedule, the clock and what to do when the disk is full. Before a change, the app copies the
 old settings to the folder `backups`, next to its list of devices, and without that copy it
 changes nothing (the clock has none). Afterwards it reads them again, since some devices
-accept a change and ignore it.
+accept a change and ignore it. "About the device" also restarts it.
 `cargo run -p nvr-driver-xmeye --example details [camera]` prints the same.
 
 While a device is open, a camera with something going on gets an orange outline that says
@@ -123,7 +123,7 @@ port 34567 to the internet.
 ## Test and measure
 
 ```sh
-cargo test --workspace
+scripts/check.sh             # what CI checks, tests included
 cargo test -p nvr-secrets -- --ignored  # writes a test entry to your real vault
 scripts/make-samples.sh      # needs a system ffmpeg with x264 and x265
 cargo build --release --workspace
