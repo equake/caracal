@@ -77,9 +77,13 @@ impl Devices {
         window.on_toggle_motor({
             let this = this.clone();
             move |i| {
-                let mut motors = this.player.borrow().layout().clone();
-                this.player.borrow().toggle_motor(&mut motors, i as usize);
-                this.arrange(|layout, _| *layout = motors);
+                let moves = !this.player.borrow().moves(i as usize);
+                this.arrange(|layout, ids| {
+                    let motor = layout.motors.entry(ids[i as usize]).or_default();
+                    motor.moves = Some(moves);
+                    // Whoever marks a camera wants to move it.
+                    motor.open = moves;
+                });
             }
         });
         window.on_toggle_lens({
@@ -87,8 +91,15 @@ impl Devices {
             move |i| {
                 this.arrange(|layout, ids| {
                     let motor = layout.motors.entry(ids[i as usize]).or_default();
-                    motor.zooms = !motor.zooms;
+                    motor.lens = !motor.lens;
                 });
+            }
+        });
+        window.on_set_moving({
+            let this = this.clone();
+            move |open| {
+                let Some(id) = this.player.borrow().enlarged_id() else { return };
+                this.arrange(|layout, _| layout.motors.entry(id).or_default().open = open);
             }
         });
         window.on_move_channel({
@@ -199,7 +210,7 @@ impl Devices {
         let mut player = self.player.borrow_mut();
         let mut layout = player.layout().clone();
         change(&mut layout, &player.channel_ids());
-        player.set_layout(&window, layout.clone());
+        player.change_layout(&window, layout.clone());
 
         let saved = self.current.borrow().as_ref().and_then(|id| self.find(id));
         if let Some(device) = saved
@@ -775,7 +786,7 @@ mod tests {
         assert!(find("Move camera up").is_none());
         press("Move the camera");
         until("buttons", || find("Move camera up").is_some()).await;
-        assert!(find("Zoom the lens in").is_none(), "nobody said it has one");
+        assert!(find("Focus nearer").is_none(), "nobody said it has one");
         press("Go to position 4");
         until("position", || done() == [(5, PtzAction::GoTo(4))]).await;
 
@@ -806,14 +817,18 @@ mod tests {
         // Until the user says so.
         let last = || w.get_channels().iter().find(|c| c.name == w.get_focused().name).unwrap();
         w.invoke_toggle_motor(last().index);
-        assert!(w.get_can_move() && last().moves && !w.get_can_zoom());
+        assert!(w.get_can_move() && last().moves && !w.get_has_lens());
+        assert!(w.get_moving(), "the controls open at once");
         w.invoke_toggle_lens(last().index);
-        assert!(w.get_can_zoom());
+        until("focus", || find("Focus nearer").is_some()).await;
+        press("Focus nearer");
+        until("focus", || done().last() == Some(&(4, PtzAction::Stop(Move::FocusNear)))).await;
         w.invoke_toggle_motor(last().index);
         assert!(!w.get_can_move());
         w.invoke_toggle_motor(last().index);
         w.invoke_step(true);
-        assert_eq!((w.get_focused().name.as_str(), done().len()), ("Cam 5", 5));
+        assert_eq!((w.get_focused().name.as_str(), done().len()), ("Cam 5", 7));
+        assert!(w.get_moving(), "each camera remembers whether its controls are open");
     }
 
     async fn scenario(rt: &tokio::runtime::Runtime, dir: &Path) {
@@ -906,6 +921,11 @@ mod tests {
         assert_eq!(names(&w), ["Cam 0", "Cam 2", "Cam 3", "Cam 5"]);
         let moving: Vec<_> = w.get_channels().iter().filter(|c| c.moves).map(|c| c.index).collect();
         assert_eq!(moving, [3, 5]);
+        w.invoke_select(3);
+        assert!(w.get_moving(), "left open");
+        w.invoke_select(0);
+        assert!(!w.get_moving() && !w.get_can_move());
+        w.invoke_select(-1);
         // A single camera is always enlarged, and going back leaves the device.
         for i in [0, 2, 3, 5] {
             w.invoke_toggle_channel(i);

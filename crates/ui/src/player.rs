@@ -116,21 +116,55 @@ impl Player {
         let enlarged = self.enlarged.map(|slot| self.shown[slot]);
         let all = layout.arrange(&self.channel_ids());
         self.shown = all.iter().filter(|(_, shown)| *shown).map(|(i, _)| *i).collect();
-        let entry = |&(i, shown): &(usize, bool)| ChannelEntry {
-            index: i as i32,
-            name: self.name(i).into(),
-            shown,
-            moves: self.moves(&layout, i),
-            zooms: self.channel(i).is_some_and(|c| layout.motor(c.id.0).zooms),
-        };
-        window.set_channels(ModelRc::new(VecModel::from_iter(all.iter().map(entry))));
-        window.set_per_page(layout.per_page.into());
-        window.set_has_motors(self.device.as_ref().is_some_and(|d| d.ptz().is_some()));
         self.layout = layout;
+        self.list_channels(window);
         self.enlarged = None;
         self.show_page(window, self.page);
         let slot = self.shown.iter().position(|c| Some(*c) == enlarged);
         self.enlarge(window, slot);
+    }
+
+    /// Applies a change made to the current layout.
+    pub fn change_layout(&mut self, window: &Main, layout: Layout) {
+        let motors = layout.motors.clone();
+        if (Layout { motors, ..self.layout.clone() }) != layout {
+            return self.set_layout(window, layout);
+        }
+        // Not worth restarting the streams.
+        self.layout = layout;
+        self.list_channels(window);
+        self.sync_motor(window);
+    }
+
+    fn list_channels(&self, window: &Main) {
+        let entry = |(i, shown): (usize, bool)| ChannelEntry {
+            index: i as i32,
+            name: self.name(i).into(),
+            shown,
+            moves: self.moves(i),
+            lens: self.channel(i).is_some_and(|c| self.layout.motor(c.id.0).lens),
+        };
+        let all = self.layout.arrange(&self.channel_ids());
+        window.set_channels(ModelRc::new(VecModel::from_iter(all.into_iter().map(entry))));
+        window.set_per_page(self.layout.per_page.into());
+        window.set_has_motors(self.device.as_ref().is_some_and(|d| d.ptz().is_some()));
+    }
+
+    /// Offers what the enlarged channel can do.
+    fn sync_motor(&self, window: &Main) {
+        let channel = self.enlarged.map(|slot| self.shown[slot]);
+        let info = channel.and_then(|i| self.channel(i));
+        let motor = info.map(|c| self.layout.motor(c.id.0)).unwrap_or_default();
+        window.set_can_move(channel.is_some_and(|i| self.moves(i)));
+        window.set_has_lens(motor.lens);
+        window.set_moving(motor.open);
+        let presets = info.into_iter().flat_map(|c| &c.presets).map(|p| i32::from(*p));
+        window.set_presets(ModelRc::new(VecModel::from_iter(presets)));
+    }
+
+    /// The id of the enlarged channel.
+    pub fn enlarged_id(&self) -> Option<u16> {
+        Some(self.channel(*self.shown.get(self.enlarged?)?)?.id.0)
     }
 
     fn channel(&self, i: usize) -> Option<&Channel> {
@@ -139,17 +173,10 @@ impl Player {
 
     /// Whether a channel has a motor: what the user says or else what the device tells.
     /// When nobody knows there are no buttons, as they might do nothing.
-    fn moves(&self, layout: &Layout, i: usize) -> bool {
+    pub fn moves(&self, i: usize) -> bool {
         let able = self.device.as_ref().is_some_and(|d| d.ptz().is_some());
         let Some(channel) = self.channel(i).filter(|_| able) else { return false };
-        layout.motor(channel.id.0).moves.or(channel.moves).unwrap_or(false)
-    }
-
-    /// Changes whether a channel has a motor, in a layout yet to be applied.
-    pub fn toggle_motor(&self, layout: &mut Layout, i: usize) {
-        let Some(channel) = self.channel(i) else { return };
-        let moves = !self.moves(layout, i);
-        layout.motors.entry(channel.id.0).or_default().moves = Some(moves);
+        self.layout.motor(channel.id.0).moves.or(channel.moves).unwrap_or(false)
     }
 
     pub fn start_move(&mut self, window: &Main, to: Direction) {
@@ -178,7 +205,7 @@ impl Player {
 
     fn mover(&mut self, window: &Main) -> Option<&Mover> {
         let i = *self.shown.get(self.enlarged?)?;
-        if !self.moves(&self.layout, i) {
+        if !self.moves(i) {
             return None;
         }
         if self.mover.is_none() {
@@ -297,12 +324,7 @@ impl Player {
             self.mover = None;
         }
         self.enlarged = slot.filter(|s| *s < self.shown.len());
-        let channel = self.enlarged.map(|slot| self.shown[slot]);
-        let info = channel.and_then(|i| self.channel(i));
-        window.set_can_move(channel.is_some_and(|i| self.moves(&self.layout, i)));
-        window.set_can_zoom(info.is_some_and(|c| self.layout.motor(c.id.0).zooms));
-        let presets = info.into_iter().flat_map(|c| &c.presets).map(|p| i32::from(*p));
-        window.set_presets(ModelRc::new(VecModel::from_iter(presets)));
+        self.sync_motor(window);
         if let Some(slot) = self.enlarged {
             let per_page = usize::from(self.layout.per_page);
             let page = slot.checked_div(per_page).unwrap_or(0);
@@ -468,6 +490,8 @@ fn movement(direction: Direction) -> Move {
         Direction::RightDown => Move::RightDown,
         Direction::ZoomIn => Move::ZoomIn,
         Direction::ZoomOut => Move::ZoomOut,
+        Direction::FocusNear => Move::FocusNear,
+        Direction::FocusFar => Move::FocusFar,
     }
 }
 

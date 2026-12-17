@@ -23,8 +23,10 @@ pub struct Layout {
 pub struct Motor {
     /// `None` goes by what the device tells.
     pub moves: Option<bool>,
-    /// Optical zoom. Devices do not tell.
-    pub zooms: bool,
+    /// Has motors for zoom and focus. Devices do not tell.
+    pub lens: bool,
+    /// Whether the controls are open when the camera is enlarged.
+    pub open: bool,
 }
 
 impl Layout {

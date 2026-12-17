@@ -126,6 +126,8 @@ fn movement(m: dev::Move) -> dvrip::Move {
         dev::Move::RightDown => dvrip::Move::RightDown,
         dev::Move::ZoomIn => dvrip::Move::ZoomIn,
         dev::Move::ZoomOut => dvrip::Move::ZoomOut,
+        dev::Move::FocusNear => dvrip::Move::FocusNear,
+        dev::Move::FocusFar => dvrip::Move::FocusFar,
     }
 }
 

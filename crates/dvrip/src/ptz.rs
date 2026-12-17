@@ -26,6 +26,8 @@ pub enum Move {
     RightDown,
     ZoomIn,
     ZoomOut,
+    FocusNear,
+    FocusFar,
 }
 
 impl Move {
@@ -42,6 +44,8 @@ impl Move {
             // Sic.
             Self::ZoomIn => "ZoomTile",
             Self::ZoomOut => "ZoomWide",
+            Self::FocusNear => "FocusNear",
+            Self::FocusFar => "FocusFar",
         }
     }
 }

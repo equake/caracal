@@ -14,13 +14,14 @@ export struct ChannelEntry {
     index: int,
     name: string,
     shown: bool,
-    // Has a motor, and optical zoom.
+    // Has a motor, and others for zoom and focus.
     moves: bool,
-    zooms: bool,
+    lens: bool,
 }
 
 export enum Direction {
     up, down, left, right, left-up, left-down, right-up, right-down, zoom-in, zoom-out,
+    focus-near, focus-far,
 }
 
 component IconButton inherits Rectangle {
@@ -95,9 +96,44 @@ component HoldButton inherits Rectangle {
     }
 }
 
+component LensRow inherits HorizontalLayout {
+    in property <string> text;
+    in property <string> less;
+    in property <Direction> less-direction;
+    in property <string> more;
+    in property <Direction> more-direction;
+    callback begin(Direction);
+    callback finish(Direction);
+    alignment: center;
+    HoldButton {
+        height: 40px;
+        label: root.less;
+        icon: "M 5 12 L 19 12";
+        direction: root.less-direction;
+        begin(d) => { root.begin(d); }
+        finish(d) => { root.finish(d); }
+    }
+    Text {
+        width: 48px;
+        text: root.text;
+        color: #c3cbd2;
+        font-size: 12px;
+        horizontal-alignment: center;
+        vertical-alignment: center;
+    }
+    HoldButton {
+        height: 40px;
+        label: root.more;
+        icon: "M 5 12 L 19 12 M 12 5 L 12 19";
+        direction: root.more-direction;
+        begin(d) => { root.begin(d); }
+        finish(d) => { root.finish(d); }
+    }
+}
+
 // Moves a camera that has a motor.
 component MotorPad inherits Rectangle {
-    in property <bool> zooms;
+    in property <bool> lens;
     in property <[int]> presets;
     in-out property <int> speed;
     callback begin(Direction);
@@ -157,18 +193,23 @@ component MotorPad inherits Rectangle {
             HoldButton { label: "Move camera down"; icon: "M 6 9 L 12 16 L 18 9"; direction: down; begin(d) => { root.begin(d); } finish(d) => { root.finish(d); } }
             HoldButton { label: "Move down and right"; icon: "M 7 7 L 17 17 M 17 10 L 17 17 L 10 17"; direction: right-down; begin(d) => { root.begin(d); } finish(d) => { root.finish(d); } }
         }
-        if root.zooms: HorizontalLayout {
-            alignment: center;
-            HoldButton { label: "Zoom the lens out"; icon: "M 5 12 L 19 12"; direction: zoom-out; begin(d) => { root.begin(d); } finish(d) => { root.finish(d); } }
-            Text {
-                width: 48px;
-                text: "lens";
-                color: #c3cbd2;
-                font-size: 12px;
-                horizontal-alignment: center;
-                vertical-alignment: center;
-            }
-            HoldButton { label: "Zoom the lens in"; icon: "M 5 12 L 19 12 M 12 5 L 12 19"; direction: zoom-in; begin(d) => { root.begin(d); } finish(d) => { root.finish(d); } }
+        if root.lens: LensRow {
+            text: "zoom";
+            less: "Zoom the lens out";
+            less-direction: zoom-out;
+            more: "Zoom the lens in";
+            more-direction: zoom-in;
+            begin(d) => { root.begin(d); }
+            finish(d) => { root.finish(d); }
+        }
+        if root.lens: LensRow {
+            text: "focus";
+            less: "Focus nearer";
+            less-direction: focus-near;
+            more: "Focus farther";
+            more-direction: focus-far;
+            begin(d) => { root.begin(d); }
+            finish(d) => { root.finish(d); }
         }
         // Three in each row; more would not fit a phone.
         for row in min(3, ceil(root.presets.length / 3)): HorizontalLayout {
@@ -484,7 +525,7 @@ component Arrange inherits Rectangle {
         }
         if root.message != "": Message { text: root.message; }
         if root.has-motors: Text {
-            text: "Use the four arrows to mark the cameras that can move. A lens then appears, to mark those with optical zoom.";
+            text: "Use the four arrows to mark the cameras that can move.";
             color: #9aa4ad;
             font-size: 12px;
             wrap: word-wrap;
@@ -493,42 +534,47 @@ component Arrange inherits Rectangle {
             vertical-stretch: 1;
             VerticalLayout {
                 alignment: start;
-                for channel[i] in root.channels: HorizontalLayout {
-                    height: 44px;
-                    padding-top: 6px;
-                    padding-bottom: 6px;
-                    spacing: 4px;
-                    CheckBox {
-                        text: channel.name;
-                        checked: channel.shown;
-                        horizontal-stretch: 1;
-                        toggled => { root.toggle(channel.index); }
+                for channel[i] in root.channels: VerticalLayout {
+                    HorizontalLayout {
+                        height: 44px;
+                        padding-top: 6px;
+                        padding-bottom: 6px;
+                        spacing: 4px;
+                        CheckBox {
+                            text: channel.name;
+                            checked: channel.shown;
+                            horizontal-stretch: 1;
+                            toggled => { root.toggle(channel.index); }
+                        }
+                        if root.has-motors: IconButton {
+                            label: "Can move: " + channel.name;
+                            icon: "M 12 3 L 12 21 M 3 12 L 21 12 M 9 6 L 12 3 L 15 6 M 9 18 L 12 21 L 15 18 M 6 9 L 3 12 L 6 15 M 18 9 L 21 12 L 18 15";
+                            mark: true;
+                            checked: channel.moves;
+                            clicked => { root.toggle-motor(channel.index); }
+                        }
+                        IconButton {
+                            label: "Move up";
+                            icon: "M 6 15 L 12 9 L 18 15";
+                            enabled: i > 0;
+                            clicked => { root.move(channel.index, false); }
+                        }
+                        IconButton {
+                            label: "Move down";
+                            icon: "M 6 9 L 12 15 L 18 9";
+                            enabled: i < root.channels.length - 1;
+                            clicked => { root.move(channel.index, true); }
+                        }
                     }
-                    if root.has-motors && channel.moves: IconButton {
-                        label: "Optical zoom: " + channel.name;
-                        icon: "M 10 4 A 6 6 0 0 1 10 16 A 6 6 0 0 1 10 4 M 14.5 14.5 L 20 20 M 7 10 L 13 10 M 10 7 L 10 13";
-                        mark: true;
-                        checked: channel.zooms;
-                        clicked => { root.toggle-lens(channel.index); }
-                    }
-                    if root.has-motors: IconButton {
-                        label: "Can move: " + channel.name;
-                        icon: "M 12 3 L 12 21 M 3 12 L 21 12 M 9 6 L 12 3 L 15 6 M 9 18 L 12 21 L 15 18 M 6 9 L 3 12 L 6 15 M 18 9 L 21 12 L 18 15";
-                        mark: true;
-                        checked: channel.moves;
-                        clicked => { root.toggle-motor(channel.index); }
-                    }
-                    IconButton {
-                        label: "Move up";
-                        icon: "M 6 15 L 12 9 L 18 15";
-                        enabled: i > 0;
-                        clicked => { root.move(channel.index, false); }
-                    }
-                    IconButton {
-                        label: "Move down";
-                        icon: "M 6 9 L 12 15 L 18 9";
-                        enabled: i < root.channels.length - 1;
-                        clicked => { root.move(channel.index, true); }
+                    if root.has-motors && channel.moves: HorizontalLayout {
+                        height: 36px;
+                        padding-left: 28px;
+                        CheckBox {
+                            text: "Zoom and focus";
+                            accessible-label: "Zoom and focus: " + channel.name;
+                            checked: channel.lens;
+                            toggled => { root.toggle-lens(channel.index); }
+                        }
                     }
                 }
             }
@@ -566,7 +612,8 @@ component CameraButtons inherits HorizontalLayout {
     in property <bool> sound;
     in property <bool> has-sound;
     in property <bool> can-move;
-    in-out property <bool> moving;
+    in property <bool> moving;
+    callback set-moving(bool);
     callback set-sound(bool);
     callback take-picture;
     spacing: 4px;
@@ -575,7 +622,7 @@ component CameraButtons inherits HorizontalLayout {
         label: "Move the camera";
         icon: "M 12 3 L 12 21 M 3 12 L 21 12 M 9 6 L 12 3 L 15 6 M 9 18 L 12 21 L 15 18 M 6 9 L 3 12 L 6 15 M 18 9 L 21 12 L 18 15";
         checked: root.moving;
-        clicked => { root.moving = !root.moving; }
+        clicked => { root.set-moving(!root.moving); }
     }
     IconButton {
         label: !root.has-sound ? "This camera sends no sound" : root.sound ? "Mute" : "Listen";
@@ -613,10 +660,11 @@ export component Viewer inherits Rectangle {
     in property <bool> has-motors;
     // About the enlarged camera.
     in property <bool> can-move;
-    in property <bool> can-zoom;
+    in property <bool> has-lens;
     in property <[int]> presets;
     // Whether the user wants the buttons that move it.
-    in-out property <bool> moving;
+    in property <bool> moving;
+    callback set-moving(bool);
     in-out property <int> speed;
     callback start-move(Direction);
     callback stop-move(Direction);
@@ -677,7 +725,8 @@ export component Viewer inherits Rectangle {
                 sound: root.sound;
                 has-sound: root.has-sound;
                 can-move: root.can-move;
-                moving <=> root.moving;
+                moving: root.moving;
+                set-moving(on) => { root.set-moving(on); }
                 set-sound(on) => { root.set-sound(on); }
                 take-picture => { root.take-picture(); }
             }
@@ -730,7 +779,7 @@ export component Viewer inherits Rectangle {
     if root.moving && root.can-move && root.enlarged >= 0 && !root.arranging: MotorPad {
         x: root.width - self.width - 12px;
         y: root.height - self.height - 12px;
-        zooms: root.can-zoom;
+        lens: root.has-lens;
         presets: root.presets;
         speed <=> root.speed;
         begin(d) => { root.start-move(d); }
@@ -776,7 +825,8 @@ export component Viewer inherits Rectangle {
                 sound: root.sound;
                 has-sound: root.has-sound;
                 can-move: root.can-move;
-                moving <=> root.moving;
+                moving: root.moving;
+                set-moving(on) => { root.set-moving(on); }
                 set-sound(on) => { root.show-hint(); root.set-sound(on); }
                 take-picture => { root.show-hint(); root.take-picture(); }
             }

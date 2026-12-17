@@ -115,6 +115,8 @@ pub enum Move {
     /// Optical zoom.
     ZoomIn,
     ZoomOut,
+    FocusNear,
+    FocusFar,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

@@ -319,10 +319,11 @@ export component Main inherits Window {
     in property <bool> has-motors;
     // What the enlarged camera can do.
     in property <bool> can-move;
-    in property <bool> can-zoom;
+    in property <bool> has-lens;
     in property <[int]> presets;
     // Whether the buttons that move it are shown.
-    in-out property <bool> moving;
+    in property <bool> moving;
+    callback set-moving(bool);
     changed moving => { if (!root.moving) { root.stop-all-moves(); } }
     // From 0 to 2.
     in-out property <int> speed: 1;
@@ -433,9 +434,10 @@ export component Main inherits Window {
                 has-sound: root.has-sound;
                 has-motors: root.has-motors;
                 can-move: root.can-move;
-                can-zoom: root.can-zoom;
+                has-lens: root.has-lens;
                 presets: root.presets;
-                moving <=> root.moving;
+                moving: root.moving;
+                set-moving(on) => { root.set-moving(on); }
                 speed <=> root.speed;
                 start-move(d) => { root.start-move(d); }
                 stop-move(d) => { root.stop-move(d); }
