@@ -16,5 +16,8 @@ nvr-secrets.workspace = true
 nvr-ui.workspace = true
 tokio.workspace = true
 
+[target.'cfg(windows)'.build-dependencies]
+winresource = "0.1"
+
 [dev-dependencies]
 tempfile = "3"

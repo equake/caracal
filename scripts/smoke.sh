@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Opens the release build against the fake recorder and checks that it really shows
+# Opens the release build, or the program in $APP, against the fake recorder and checks that it really shows
 # video: frames are only decoded once the window has a working GPU context.
 set -euo pipefail
 cd "$(dirname "$0")/.."
@@ -10,7 +10,7 @@ sim=$!
 trap 'kill $sim ${app:-} 2>/dev/null || true' EXIT
 sleep 2
 kill -0 $sim 2>/dev/null || { echo "the fake recorder did not start" >&2; exit 1; }
-CARACAL_HOST=127.0.0.1 RUST_LOG=info target/release/caracal 1 >"$log" 2>&1 &
+CARACAL_HOST=127.0.0.1 RUST_LOG=info "${APP:-target/release/caracal}" 1 >"$log" 2>&1 &
 app=$!
 for _ in $(seq 60); do
   sleep 1

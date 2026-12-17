@@ -1,7 +1,8 @@
 name: CI
 on:
-  push: { branches: [main] }
+  push: { branches: [main], tags: ["v*"] }
   pull_request:
+  workflow_dispatch: # Run by hand to have the packages of all systems.
 permissions:
   contents: read
 concurrency:
@@ -16,7 +17,9 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-latest, macos-latest, windows-latest]
+        # The package needs the glibc of where it is built, or newer: not the latest Ubuntu.
+        # macOS and Windows are slow and use up the quota: only for versions and by hand.
+        os: ${{ fromJSON((startsWith(github.ref, 'refs/tags/v') || github.event_name == 'workflow_dispatch') && '["ubuntu-24.04", "macos-latest", "windows-latest"]' || '["ubuntu-24.04"]') }}
     runs-on: ${{ matrix.os }}
     timeout-minutes: 45
     defaults:
@@ -48,7 +51,10 @@ jobs:
           C:\msys64\usr\bin\bash.exe -lc "pacman -Sy --noconfirm --needed nasm make diffutils xz && scripts/build-ffmpeg.sh"
 
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
-        with: { cache-on-failure: true }
+        with:
+          cache-on-failure: true
+          # By itself it mixes releases of Ubuntu, and what one builds does not load in an older one.
+          prefix-key: v0-rust-${{ matrix.os }}
       - run: cargo fmt --all --check
       - run: cargo clippy --workspace --all-targets --locked -- -D warnings
       - run: cargo test --workspace --locked
@@ -58,13 +64,52 @@ jobs:
       - run: cargo build --release --workspace --locked
       - name: Open the app and check that it shows video
         run: ${{ runner.os == 'Linux' && 'xvfb-run -a' || '' }} scripts/smoke.sh
+      - if: runner.os == 'Windows'
+        run: |
+          ls "/c/Program Files (x86)/Inno Setup 6/ISCC.exe" || choco install innosetup --no-progress -y
+      - run: scripts/package.sh
+        env:
+          MAX_GLIBC: "2.39" # Ubuntu 24.04, as the README says.
+      - name: Install the package and open the app from it
+        run: |
+          case "$RUNNER_OS" in
+            Linux)
+              sudo apt-get install -y ./target/packages/*.deb
+              APP=/usr/bin/caracal xvfb-run -a scripts/smoke.sh ;;
+            macOS)
+              hdiutil attach -quiet target/packages/*.dmg
+              APP=/Volumes/Caracal/Caracal.app/Contents/MacOS/caracal scripts/smoke.sh ;;
+            Windows)
+              MSYS_NO_PATHCONV=1 target/packages/*.exe /VERYSILENT /CURRENTUSER
+              APP="$LOCALAPPDATA/Programs/Caracal/caracal.exe" scripts/smoke.sh ;;
+          esac
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: caracal-${{ runner.os }}
-          path: |
-            target/release/caracal
-            target/release/caracal.exe
+          path: target/packages/*
+          if-no-files-found: error
           retention-days: 7
+
+  # A tag such as v0.2.0 leaves a draft, which someone has to publish.
+  release:
+    if: startsWith(github.ref, 'refs/tags/v')
+    needs: [desktop, mobile-check]
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: write
+      actions: read
+    env:
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - run: |
+          grep -qx "version = \"${GITHUB_REF_NAME#v}\"" Cargo.toml
+          gh run download "$GITHUB_RUN_ID" --dir packages --pattern 'caracal-*'
+          cd packages
+          mv */* .
+          sha256sum *.deb *.tar.gz *.dmg *.exe > SHA256SUMS
+          gh release create "$GITHUB_REF_NAME" --verify-tag --draft --generate-notes *.deb *.tar.gz *.dmg *.exe SHA256SUMS
 
   mobile-check:
     runs-on: ubuntu-latest

@@ -1,0 +1,34 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512">
+  <!-- A caracal, known by its tall ears with black tufts. -->
+  <rect x="16" y="16" width="480" height="480" rx="108" fill="#3b7a78"/>
+  <!-- tufts -->
+  <path d="M118 150 Q92 96 74 62 Q112 84 146 128 Z" fill="#0b0d0f"/>
+  <path d="M394 150 Q420 96 438 62 Q400 84 366 128 Z" fill="#0b0d0f"/>
+  <!-- ears -->
+  <path d="M106 118 Q108 232 138 296 L236 214 Q170 140 106 118 Z" fill="#c9803f"/>
+  <path d="M406 118 Q404 232 374 296 L276 214 Q342 140 406 118 Z" fill="#c9803f"/>
+  <path d="M130 158 Q136 222 154 262 L206 216 Q172 178 130 158 Z" fill="#2a1c12"/>
+  <path d="M382 158 Q376 222 358 262 L306 216 Q340 178 382 158 Z" fill="#2a1c12"/>
+  <!-- head -->
+  <path d="M256 196 Q352 196 382 280 Q392 344 340 396 Q300 440 256 440 Q212 440 172 396 Q120 344 130 280 Q160 196 256 196 Z" fill="#e09a52"/>
+  <path d="M256 352 Q306 352 318 384 Q296 432 256 432 Q216 432 194 384 Q206 352 256 352 Z" fill="#f6e7d3"/>
+  <!-- eyes -->
+  <circle cx="196" cy="300" r="36" fill="#f6e7d3"/>
+  <circle cx="196" cy="300" r="26" fill="#15803d"/>
+  <circle cx="196" cy="300" r="14" fill="#0b0d0f"/>
+  <circle cx="204" cy="291" r="6" fill="#ffffff"/>
+  <!-- the other eye is the lens of a camera -->
+  <circle cx="322" cy="296" r="58" fill="#15191d"/>
+  <path d="M373.0 296.0 L378.0 296.0 M369.9 313.4 L374.6 315.2 M361.1 328.8 L364.9 332.0 M347.5 340.2 L350.0 344.5 M330.9 346.2 L331.7 351.1 M313.1 346.2 L312.3 351.1 M296.5 340.2 L294.0 344.5 M282.9 328.8 L279.1 332.0 M274.1 313.4 L269.4 315.2 M271.0 296.0 L266.0 296.0 M274.1 278.6 L269.4 276.8 M282.9 263.2 L279.1 260.0 M296.5 251.8 L294.0 247.5 M313.1 245.8 L312.3 240.9 M330.9 245.8 L331.7 240.9 M347.5 251.8 L350.0 247.5 M361.1 263.2 L364.9 260.0 M369.9 278.6 L374.6 276.8" stroke="#6b757e" stroke-width="5"/>
+  <circle cx="322" cy="296" r="46" fill="#c3ccd3"/>
+  <circle cx="322" cy="296" r="40" fill="#15191d"/>
+  <circle cx="322" cy="296" r="34" fill="#2468b4"/>
+  <path d="M337.0 296.0 L343.2 321.3 M329.5 309.0 L310.7 327.0 M314.5 309.0 L289.5 301.7 M307.0 296.0 L300.8 270.7 M314.5 283.0 L333.3 265.0 M329.5 283.0 L354.5 290.3" stroke="#123a68" stroke-width="4"/>
+  <path d="M337.0 296.0 L329.5 309.0 L314.5 309.0 L307.0 296.0 L314.5 283.0 L329.5 283.0 Z" fill="#071019"/>
+  <path d="M295.9 289.0 A27 27 0 0 1 319.6 269.1" stroke="#d8efff" stroke-width="8" stroke-linecap="round" fill="none"/>
+  <circle cx="337" cy="312" r="5" fill="#9ad0ff"/>
+  <!-- brows and nose -->
+  <path d="M234 216 L239 248 M278 216 L273 248" stroke="#2a1c12" stroke-width="12" stroke-linecap="round"/>
+  <path d="M234 352 Q256 342 278 352 Q272 376 256 382 Q240 376 234 352 Z" fill="#2a1c12"/>
+  <path d="M256 380 L256 396 M256 396 Q240 412 222 404 M256 396 Q272 412 290 404" stroke="#2a1c12" stroke-width="7" stroke-linecap="round" fill="none"/>
+</svg>

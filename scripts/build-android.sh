@@ -34,9 +34,11 @@ cargo build --release --target "$target" -p caracal-android
 
 out="target/apk-$arch"
 rm -rf "$out"
-mkdir -p "$out/lib/$abi"
+mkdir -p "$out/lib/$abi" "$out/assets"
+python3 scripts/licences.py caracal-android "$target" "$out/assets/LICENCES.txt"
 cp "target/$target/release/libcaracal.so" "$out/lib/$abi/"
-"$tools/aapt2" link -o "$out/base.apk" -I "$platform" --manifest apps/android/AndroidManifest.xml
+"$tools/aapt2" compile --dir apps/android/res -o "$out/res.zip"
+"$tools/aapt2" link "$out/res.zip" -A "$out/assets" -o "$out/base.apk" -I "$platform" --manifest apps/android/AndroidManifest.xml
 # Native libraries stay uncompressed and page aligned: Android maps them directly.
 (cd "$out" && zip -q -0 base.apk "lib/$abi/libcaracal.so")
 "$tools/zipalign" -P 16 -f 4 "$out/base.apk" "$out/aligned.apk"
