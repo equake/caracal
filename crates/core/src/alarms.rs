@@ -7,6 +7,8 @@ use tokio::runtime::Handle;
 use tokio::task::JoinHandle;
 use tokio::time::Instant;
 
+use crate::Problem;
+
 const MAX_ALARMS: usize = 200;
 /// Motion comes and goes: what starts again this soon is still the same alarm.
 const MERGE: Duration = Duration::from_secs(10);
@@ -31,7 +33,7 @@ struct Log {
     /// Newest first.
     alarms: VecDeque<Alarm>,
     last_id: u64,
-    problem: Option<String>,
+    problem: Option<Problem>,
 }
 
 impl Log {
@@ -112,7 +114,7 @@ impl Alarms {
     }
 
     /// Why no events are coming, if so.
-    pub fn problem(&self) -> Option<String> {
+    pub fn problem(&self) -> Option<Problem> {
         lock(&self.log).problem.clone()
     }
 }
@@ -132,18 +134,20 @@ async fn follow(device: &dyn Device, log: &Mutex<Log>, changed: &(dyn Fn() + Sen
     loop {
         let started = Instant::now();
         let reason = match receive(device, log, changed).await {
-            Ok(()) => Error::Protocol("closed by the device".into()),
-            Err(e) => e,
+            Ok(()) => Problem::Ended,
+            Err(e) => {
+                log::warn!("events: {e}");
+                Problem::from(&e)
+            }
         };
-        log::warn!("events: {reason}");
         {
             let mut log = lock(log);
             log.end_all(SystemTime::now());
-            log.problem = Some(reason.to_string());
+            log.problem = Some(reason.clone());
         }
         changed();
         // Insisting cannot help, and could lock the account.
-        if matches!(reason, Error::Auth | Error::Unsupported) {
+        if matches!(reason, Problem::Auth | Problem::Unsupported) {
             return;
         }
         if started.elapsed() > STABLE {
@@ -250,6 +254,6 @@ mod tests {
         let list = alarms.list();
         assert_eq!(list.len(), 2);
         assert!(list.iter().all(|a| a.end.is_some()), "nobody would end them");
-        assert!(alarms.problem().is_some());
+        assert_eq!(alarms.problem(), Some(Problem::Unsupported));
     }
 }

@@ -6,7 +6,8 @@ use std::sync::atomic::{AtomicBool, Ordering};
 
 use nvr_audio::Speaker;
 use nvr_core::{
-    Alarm, Alarms, Camera, CameraSetup, Diagonals, Layout, LiveView, Models, Mover, State, page,
+    Alarm, Alarms, Camera, CameraSetup, Diagonals, Layout, LiveView, Models, Mover, Problem, State,
+    page,
 };
 use nvr_device::{Channel, Device, EventKind, Move, StreamKind, VideoCodec};
 use nvr_media::{FEW_HW_DECODERS, Frame, HwDevice};
@@ -15,7 +16,7 @@ use slint::{ComponentHandle, Model, ModelRc, VecModel};
 use tokio::runtime::Handle;
 
 use crate::video::{Converter, Surface};
-use crate::{AlarmEntry, ChannelEntry, Direction, Main, SavePicture, Setup, Tile};
+use crate::{AlarmEntry, ChannelEntry, Direction, Main, SavePicture, Setup, Texts, Tile, language};
 
 /// Of movements, as the user sees them.
 const SPEEDS: [u8; 3] = [2, 5, 8];
@@ -180,7 +181,8 @@ impl Player {
         models.sort_unstable();
         models.dedup();
         let model_index = model.and_then(|m| models.iter().position(|o| *o == m));
-        let names = std::iter::once("No model").chain(models).map(slint::SharedString::from);
+        let names = std::iter::once(window.global::<Texts>().invoke_no_model())
+            .chain(models.into_iter().map(slint::SharedString::from));
         window.set_models(ModelRc::new(VecModel::from_iter(names)));
         window.set_setup(Setup {
             index: self.configured as i32,
@@ -288,8 +290,12 @@ impl Player {
         if self.mover.is_none() {
             let (device, weak) = (self.device.clone()?, window.as_weak());
             let failed = move |e| {
-                let notice = format!("Cannot move the camera: {e}");
-                let _ = weak.upgrade_in_event_loop(move |w| w.invoke_show_notice(notice.into()));
+                let problem = Problem::from(&e);
+                let _ = weak.upgrade_in_event_loop(move |w| {
+                    let texts = w.global::<Texts>();
+                    let problem = language::problem(&texts, problem);
+                    w.invoke_show_notice(texts.invoke_cannot_move(problem));
+                });
             };
             self.mover = Some(Mover::new(&self.rt, device, id, failed));
         }
@@ -318,11 +324,13 @@ impl Player {
             None => a.channel.is_none(),
         };
         let all: Vec<Alarm> = all.into_iter().filter(visible).collect();
+        let texts = window.global::<Texts>();
 
         let active = |slot: usize| {
             let channel = self.shown.get(slot);
             let here = |a: &&Alarm| a.end.is_none() && self.alarm_channel(a).as_ref() == channel;
-            let mut names: Vec<_> = all.iter().filter(here).map(|a| alarm_name(&a.kind)).collect();
+            let mut names: Vec<_> =
+                all.iter().filter(here).map(|a| alarm_name(&texts, &a.kind)).collect();
             // They start in any order.
             names.sort_unstable();
             slint::SharedString::from(names.join(", "))
@@ -344,15 +352,16 @@ impl Player {
         window.set_unseen_alarms(newest > self.seen_alarm);
         window.set_has_alarms(self.alarms.is_some());
         let problem = self.alarms.as_ref().and_then(Alarms::problem);
-        window.set_alarm_problem(problem.unwrap_or_default().into());
+        let problem = problem.map(|p| language::problem(&texts, p));
+        window.set_alarm_problem(problem.unwrap_or_default());
         let now = chrono::Local::now();
         let entry = |a: &Alarm| {
             let channel = self.alarm_channel(a);
             AlarmEntry {
                 channel: channel.map_or(-1, |i| i as i32),
                 name: channel.map_or_else(|| window.get_device_name(), |i| self.name(i).into()),
-                what: alarm_name(&a.kind).into(),
-                when: alarm_time(a, now).into(),
+                what: alarm_name(&texts, &a.kind),
+                when: alarm_time(a, now, &texts.invoke_now()).into(),
                 active: a.end.is_none(),
             }
         };
@@ -384,7 +393,7 @@ impl Player {
             if !stable {
                 self.sound = false;
                 window.set_sound(false);
-                window.invoke_show_notice("The sound device stopped working.".into());
+                window.invoke_show_notice(window.global::<Texts>().invoke_sound_stopped());
             }
         }
         let Some(main) = audible else {
@@ -405,7 +414,8 @@ impl Player {
                 Err(e) => {
                     self.sound = false;
                     window.set_sound(false);
-                    window.invoke_show_notice(format!("Cannot play sound: {e}").into());
+                    let texts = window.global::<Texts>();
+                    window.invoke_show_notice(texts.invoke_cannot_play(e.to_string().into()));
                 }
             }
         }
@@ -419,7 +429,7 @@ impl Player {
     pub fn take_picture(&mut self, window: &Main, save: SavePicture) {
         let Some(main) = &mut self.main else { return };
         if !matches!(main.view.state(), State::Playing { .. }) {
-            return window.invoke_show_notice("There is no picture to save yet.".into());
+            return window.invoke_show_notice(window.global::<Texts>().invoke_no_picture());
         }
         let camera = window.get_focused().name;
         let name = picture_name(&window.get_device_name(), &camera, chrono::Local::now());
@@ -430,11 +440,13 @@ impl Player {
                     .to_jpeg(JPEG_QUALITY)
                     .map_err(|e| e.to_string())
                     .and_then(|file| save(&name, &file));
-                let notice = match saved {
-                    Ok(place) => format!("Picture saved: {place}"),
-                    Err(e) => format!("Cannot save the picture: {e}"),
-                };
-                let _ = window.upgrade_in_event_loop(move |w| w.invoke_show_notice(notice.into()));
+                let _ = window.upgrade_in_event_loop(move |w| {
+                    let texts = w.global::<Texts>();
+                    w.invoke_show_notice(match saved {
+                        Ok(place) => texts.invoke_picture_saved(place.into()),
+                        Err(e) => texts.invoke_cannot_save_picture(e.into()),
+                    });
+                });
             });
         }));
     }
@@ -590,18 +602,19 @@ impl Player {
         let Some(gpu) = &self.gpu else { return };
         let settled = self.main.as_ref().is_some_and(Watched::settled);
         let delivered = self.main.as_ref().is_some_and(|m| !m.surface.is_empty());
+        let texts = window.global::<Texts>();
         gpu.batch(|encoder| {
             for (i, watched) in self.grid.iter_mut().enumerate() {
                 let (Some(watched), Some(mut tile)) = (watched, self.tiles.row_data(i)) else {
                     continue;
                 };
-                if watched.refresh(gpu, encoder, &mut tile) {
+                if watched.refresh(gpu, encoder, &mut tile, &texts) {
                     self.tiles.set_row_data(i, tile);
                 }
             }
             if let Some(main) = &mut self.main {
                 let mut tile = window.get_focused();
-                if main.refresh(gpu, encoder, &mut tile) {
+                if main.refresh(gpu, encoder, &mut tile, &texts) {
                     // The small picture of this channel, if any, shows the same.
                     if let Some(i) = enlarged.filter(|_| !main.surface.is_empty()) {
                         self.tiles.set_row_data(i, tile.clone());
@@ -643,25 +656,25 @@ fn movement(direction: Direction) -> Move {
     }
 }
 
-fn alarm_name(kind: &EventKind) -> &str {
+fn alarm_name(texts: &Texts, kind: &EventKind) -> slint::SharedString {
     match kind {
-        EventKind::Motion => "Motion",
-        EventKind::Person => "Person",
-        EventKind::Intrusion => "Intrusion",
-        EventKind::VideoLost => "No video",
-        EventKind::Covered => "View blocked",
-        EventKind::Sensor => "Sensor",
-        EventKind::Storage => "Storage problem",
-        EventKind::Other(name) => name,
+        EventKind::Motion => texts.invoke_motion(),
+        EventKind::Person => texts.invoke_person(),
+        EventKind::Intrusion => texts.invoke_intrusion(),
+        EventKind::VideoLost => texts.invoke_video_lost(),
+        EventKind::Covered => texts.invoke_covered(),
+        EventKind::Sensor => texts.invoke_sensor(),
+        EventKind::Storage => texts.invoke_storage(),
+        EventKind::Other(name) => name.into(),
     }
 }
 
-/// When it started and how long it took.
-fn alarm_time(alarm: &Alarm, now: chrono::DateTime<chrono::Local>) -> String {
+/// When it started and how long it took, or `going` if it did not end.
+fn alarm_time(alarm: &Alarm, now: chrono::DateTime<chrono::Local>, going: &str) -> String {
     let start = chrono::DateTime::<chrono::Local>::from(alarm.start);
     let today = start.date_naive() == now.date_naive();
     let start = start.format(if today { "%H:%M:%S" } else { "%Y-%m-%d %H:%M:%S" });
-    let Some(end) = alarm.end else { return format!("{start}  ·  now") };
+    let Some(end) = alarm.end else { return format!("{start}  ·  {going}") };
     match end.duration_since(alarm.start).unwrap_or_default().as_secs() {
         s @ 0..=59 => format!("{start}  ·  {} s", s.max(1)),
         s @ 60..=3599 => format!("{start}  ·  {} min", s / 60),
@@ -703,6 +716,7 @@ impl Watched {
         gpu: &Converter,
         encoder: &mut wgpu::CommandEncoder,
         tile: &mut Tile,
+        texts: &Texts,
     ) -> bool {
         let mut changed = false;
         if let Some(frame) = self.view.take_frame() {
@@ -717,10 +731,10 @@ impl Watched {
         let status = match self.view.state() {
             // There is something better to look at.
             State::Connecting if tile.video.size().width > 0 => String::new(),
-            State::Connecting => "Connecting…".to_owned(),
+            State::Connecting => texts.invoke_connecting().into(),
             State::Playing { .. } => String::new(),
-            State::Retrying(e) => format!("Reconnecting: {e}"),
-            State::Failed(e) => e,
+            State::Retrying(e) => texts.invoke_reconnecting(language::problem(texts, e)).into(),
+            State::Failed(e) => language::problem(texts, e).into(),
         };
         if status != self.status || (status.is_empty() && !tile.status.is_empty()) {
             tile.status = status.as_str().into();
@@ -757,12 +771,12 @@ mod tests {
         let start = chrono::Local.with_ymd_and_hms(2026, 12, 17, 9, 5, 3).unwrap();
         let mut alarm =
             Alarm { id: 1, channel: None, kind: EventKind::Motion, start: start.into(), end: None };
-        assert_eq!(alarm_time(&alarm, start), "09:05:03  ·  now");
+        assert_eq!(alarm_time(&alarm, start, "now"), "09:05:03  ·  now");
         alarm.end = Some(alarm.start + Duration::from_secs(3 * 3600 + 125));
         let tomorrow = start + Duration::from_secs(86400);
-        assert_eq!(alarm_time(&alarm, tomorrow), "2026-12-17 09:05:03  ·  3 h 2 min");
+        assert_eq!(alarm_time(&alarm, tomorrow, "now"), "2026-12-17 09:05:03  ·  3 h 2 min");
         alarm.end = Some(alarm.start);
-        assert_eq!(alarm_time(&alarm, start), "09:05:03  ·  1 s");
+        assert_eq!(alarm_time(&alarm, start, "now"), "09:05:03  ·  1 s");
     }
 
     #[test]

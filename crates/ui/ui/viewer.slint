@@ -1,7 +1,7 @@
 // The pictures of a connected device.
 
 import { Button, CheckBox, ComboBox, LineEdit, ListView, ScrollView } from "std-widgets.slint";
-import { Message } from "common.slint";
+import { Choice, ChoiceBox, IconButton, Message } from "common.slint";
 
 export struct Tile {
     name: string,
@@ -48,35 +48,6 @@ export struct Setup {
 export enum Direction {
     up, down, left, right, left-up, left-down, right-up, right-down, zoom-in, zoom-out,
     focus-near, focus-far,
-}
-
-component IconButton inherits Rectangle {
-    in property <string> label;
-    // Drawn in a 24x24 box.
-    in property <string> icon;
-    in property <bool> enabled: true;
-    in property <bool> checked;
-    callback clicked <=> touch.clicked;
-    width: 40px;
-    height: 32px;
-    border-radius: 4px;
-    background: root.checked || touch.pressed ? #3d444b : touch.has-hover ? #24282c : transparent;
-    opacity: root.enabled ? 1 : 0.35;
-    accessible-role: button;
-    accessible-label: root.label;
-    accessible-enabled: root.enabled;
-    accessible-action-default => { touch.clicked(); }
-
-    touch := TouchArea { enabled: root.enabled; }
-    Path {
-        width: 24px;
-        height: 24px;
-        viewbox-width: 24;
-        viewbox-height: 24;
-        stroke: white;
-        stroke-width: 2px;
-        commands: root.icon;
-    }
 }
 
 // Acts for as long as it is held.
@@ -180,20 +151,20 @@ component MotorPad inherits Rectangle {
         alignment: start;
         HorizontalLayout {
             alignment: center;
-            HoldButton { label: "Move up and left"; icon: "M 17 17 L 7 7 M 7 14 L 7 7 L 14 7"; direction: left-up; shown: root.diagonals; begin(d) => { root.begin(d); } finish(d) => { root.finish(d); } }
-            HoldButton { label: "Move camera up"; icon: "M 6 15 L 12 8 L 18 15"; direction: up; begin(d) => { root.begin(d); } finish(d) => { root.finish(d); } }
-            HoldButton { label: "Move up and right"; icon: "M 7 17 L 17 7 M 10 7 L 17 7 L 17 14"; direction: right-up; shown: root.diagonals; begin(d) => { root.begin(d); } finish(d) => { root.finish(d); } }
+            HoldButton { label: @tr("Move up and left"); icon: "M 17 17 L 7 7 M 7 14 L 7 7 L 14 7"; direction: left-up; shown: root.diagonals; begin(d) => { root.begin(d); } finish(d) => { root.finish(d); } }
+            HoldButton { label: @tr("Move camera up"); icon: "M 6 15 L 12 8 L 18 15"; direction: up; begin(d) => { root.begin(d); } finish(d) => { root.finish(d); } }
+            HoldButton { label: @tr("Move up and right"); icon: "M 7 17 L 17 7 M 10 7 L 17 7 L 17 14"; direction: right-up; shown: root.diagonals; begin(d) => { root.begin(d); } finish(d) => { root.finish(d); } }
         }
         HorizontalLayout {
             alignment: center;
-            HoldButton { label: "Move camera left"; icon: "M 15 6 L 8 12 L 15 18"; direction: left; begin(d) => { root.begin(d); } finish(d) => { root.finish(d); } }
+            HoldButton { label: @tr("Move camera left"); icon: "M 15 6 L 8 12 L 15 18"; direction: left; begin(d) => { root.begin(d); } finish(d) => { root.finish(d); } }
             Rectangle {
                 width: 48px;
                 height: 48px;
                 border-radius: 6px;
                 background: speed-touch.has-hover ? #3d444b : transparent;
                 accessible-role: button;
-                accessible-label: "Speed " + (root.speed + 1) + " of 3";
+                accessible-label: @tr("Speed {} of 3", root.speed + 1);
                 accessible-action-default => { speed-touch.clicked(); }
                 speed-touch := TouchArea {
                     clicked => { root.speed = mod(root.speed + 1, 3); }
@@ -206,35 +177,35 @@ component MotorPad inherits Rectangle {
                         horizontal-alignment: center;
                     }
                     Text {
-                        text: "speed";
+                        text: @tr("speed");
                         color: #c3cbd2;
                         font-size: 10px;
                         horizontal-alignment: center;
                     }
                 }
             }
-            HoldButton { label: "Move camera right"; icon: "M 9 6 L 16 12 L 9 18"; direction: right; begin(d) => { root.begin(d); } finish(d) => { root.finish(d); } }
+            HoldButton { label: @tr("Move camera right"); icon: "M 9 6 L 16 12 L 9 18"; direction: right; begin(d) => { root.begin(d); } finish(d) => { root.finish(d); } }
         }
         HorizontalLayout {
             alignment: center;
-            HoldButton { label: "Move down and left"; icon: "M 17 7 L 7 17 M 7 10 L 7 17 L 14 17"; direction: left-down; shown: root.diagonals; begin(d) => { root.begin(d); } finish(d) => { root.finish(d); } }
-            HoldButton { label: "Move camera down"; icon: "M 6 9 L 12 16 L 18 9"; direction: down; begin(d) => { root.begin(d); } finish(d) => { root.finish(d); } }
-            HoldButton { label: "Move down and right"; icon: "M 7 7 L 17 17 M 17 10 L 17 17 L 10 17"; direction: right-down; shown: root.diagonals; begin(d) => { root.begin(d); } finish(d) => { root.finish(d); } }
+            HoldButton { label: @tr("Move down and left"); icon: "M 17 7 L 7 17 M 7 10 L 7 17 L 14 17"; direction: left-down; shown: root.diagonals; begin(d) => { root.begin(d); } finish(d) => { root.finish(d); } }
+            HoldButton { label: @tr("Move camera down"); icon: "M 6 9 L 12 16 L 18 9"; direction: down; begin(d) => { root.begin(d); } finish(d) => { root.finish(d); } }
+            HoldButton { label: @tr("Move down and right"); icon: "M 7 7 L 17 17 M 17 10 L 17 17 L 10 17"; direction: right-down; shown: root.diagonals; begin(d) => { root.begin(d); } finish(d) => { root.finish(d); } }
         }
         if root.zooms: LensRow {
-            text: "zoom";
-            less: "Zoom the lens out";
+            text: @tr("zoom");
+            less: @tr("Zoom the lens out");
             less-direction: zoom-out;
-            more: "Zoom the lens in";
+            more: @tr("Zoom the lens in");
             more-direction: zoom-in;
             begin(d) => { root.begin(d); }
             finish(d) => { root.finish(d); }
         }
         if root.focuses: LensRow {
-            text: "focus";
-            less: "Focus nearer";
+            text: @tr("focus");
+            less: @tr("Focus nearer");
             less-direction: focus-near;
-            more: "Focus farther";
+            more: @tr("Focus farther");
             more-direction: focus-far;
             begin(d) => { root.begin(d); }
             finish(d) => { root.finish(d); }
@@ -251,7 +222,7 @@ component MotorPad inherits Rectangle {
                 border-width: 1px;
                 border-color: black;
                 accessible-role: button;
-                accessible-label: "Go to position " + self.preset;
+                accessible-label: @tr("Go to position {}", self.preset);
                 accessible-action-default => { preset-touch.clicked(); }
                 preset-touch := TouchArea { clicked => { root.go-to(parent.preset); } }
                 Text {
@@ -562,13 +533,13 @@ component Arrange inherits Rectangle {
         HorizontalLayout {
             spacing: 10px;
             Text {
-                text: "Cameras per page";
+                text: @tr("Cameras per page");
                 color: white;
                 vertical-alignment: center;
                 horizontal-stretch: 1;
             }
             ComboBox {
-                model: ["All", "4", "9", "16"];
+                model: [@tr("All"), "4", "9", "16"];
                 current-index: root.per-page == 4 ? 1 : root.per-page == 9 ? 2
                     : root.per-page == 16 ? 3 : 0;
                 selected => { root.set-per-page(root.sizes[self.current-index]); }
@@ -592,18 +563,18 @@ component Arrange inherits Rectangle {
                             toggled => { root.toggle(channel.index); }
                         }
                         if root.has-motors: IconButton {
-                            label: "Settings of " + channel.name;
+                            label: @tr("Settings of {}", channel.name);
                             icon: "M 3 6 L 13 6 M 17 6 L 21 6 M 15 4 A 2 2 0 0 1 15 8 A 2 2 0 0 1 15 4 M 3 12 L 6 12 M 10 12 L 21 12 M 8 10 A 2 2 0 0 1 8 14 A 2 2 0 0 1 8 10 M 3 18 L 13 18 M 17 18 L 21 18 M 15 16 A 2 2 0 0 1 15 20 A 2 2 0 0 1 15 16";
                             clicked => { root.configure(channel.index); }
                         }
                         IconButton {
-                            label: "Move up";
+                            label: @tr("Move up");
                             icon: "M 6 15 L 12 9 L 18 15";
                             enabled: i > 0;
                             clicked => { root.move(channel.index, false); }
                         }
                         IconButton {
-                            label: "Move down";
+                            label: @tr("Move down");
                             icon: "M 6 9 L 12 15 L 18 9";
                             enabled: i < root.channels.length - 1;
                             clicked => { root.move(channel.index, true); }
@@ -613,19 +584,6 @@ component Arrange inherits Rectangle {
             }
         }
     }
-}
-
-// The widgets stop following a binding once the user touches them.
-component Choice inherits CheckBox {
-    in property <bool> value;
-    checked: root.value;
-    changed value => { root.checked = root.value; }
-}
-
-component ChoiceBox inherits ComboBox {
-    in property <int> value;
-    current-index: root.value;
-    changed value => { root.current-index = root.value; }
 }
 
 // Settings of one camera.
@@ -640,7 +598,7 @@ component CameraSettings inherits Rectangle {
     callback close;
     property <bool> typing;
     property <Setup> edited;
-    property <[string]> diagonals: ["None", "Direct", "Alternating (jerky)"];
+    property <[string]> diagonals: [@tr("None"), @tr("Direct"), @tr("Alternating (jerky)")];
     background: #181b1e;
 
     function typed() {
@@ -656,7 +614,7 @@ component CameraSettings inherits Rectangle {
             HorizontalLayout {
                 spacing: 6px;
                 IconButton {
-                    label: "Back to the list";
+                    label: @tr("Back to the list");
                     icon: "M 20 12 L 5 12 M 11 5 L 4 12 L 11 19";
                     clicked => { root.close(); }
                 }
@@ -670,7 +628,7 @@ component CameraSettings inherits Rectangle {
                 }
             }
             if root.message != "": Message { text: root.message; }
-            Text { text: "Camera model"; color: white; }
+            Text { text: @tr("Camera model"); color: white; }
             if root.models.length > 1: ChoiceBox {
                 model: root.models;
                 value: root.setup.model-index;
@@ -686,12 +644,12 @@ component CameraSettings inherits Rectangle {
                     visible: root.typing;
                     height: root.typing ? self.preferred-height : 0px;
                     new-model := LineEdit {
-                        placeholder-text: "Any name, such as Dome";
+                        placeholder-text: @tr("Any name, such as Dome");
                         horizontal-stretch: 1;
                         accepted => { root.typed(); }
                     }
                     Button {
-                        text: "Add";
+                        text: @tr("Add");
                         enabled: new-model.text != "";
                         clicked => { root.typed(); }
                     }
@@ -700,7 +658,7 @@ component CameraSettings inherits Rectangle {
                     alignment: start;
                     spacing: 6px;
                     Button {
-                        text: "New model…";
+                        text: @tr("New model…");
                         clicked => {
                             new-model.text = "";
                             root.typing = true;
@@ -710,21 +668,21 @@ component CameraSettings inherits Rectangle {
                 }
             }
             Text {
-                text: root.setup.model == "" ? "Without a model, these settings are only for this camera."
-                    : root.setup.own ? "These settings are only for this camera."
-                    : "These settings are for every camera of this model.";
+                text: root.setup.model == "" ? @tr("Without a model, these settings are only for this camera.")
+                    : root.setup.own ? @tr("These settings are only for this camera.")
+                    : @tr("These settings are for every camera of this model.");
                 color: #9aa4ad;
                 font-size: 12px;
                 wrap: word-wrap;
             }
             if root.setup.model != "": Choice {
-                text: "Different only for this camera";
+                text: @tr("Different only for this camera");
                 value: root.setup.own;
                 toggled => { root.set-own(self.checked); }
             }
             Rectangle { height: 1px; background: #3d444b; }
             Choice {
-                text: "Moves (PTZ)";
+                text: @tr("Moves (PTZ)");
                 value: root.setup.moves;
                 toggled => {
                     root.edited = root.setup;
@@ -736,7 +694,7 @@ component CameraSettings inherits Rectangle {
                 padding-left: 28px;
                 spacing: 12px;
                 Choice {
-                    text: "Optical zoom";
+                    text: @tr("Optical zoom");
                     value: root.setup.zoom;
                     toggled => {
                         root.edited = root.setup;
@@ -745,7 +703,7 @@ component CameraSettings inherits Rectangle {
                     }
                 }
                 Choice {
-                    text: "Focus";
+                    text: @tr("Focus");
                     value: root.setup.focus;
                     toggled => {
                         root.edited = root.setup;
@@ -753,7 +711,7 @@ component CameraSettings inherits Rectangle {
                         root.change(root.edited);
                     }
                 }
-                Text { text: "Diagonal movement"; color: white; }
+                Text { text: @tr("Diagonal movement"); color: white; }
                 ChoiceBox {
                     model: root.diagonals;
                     value: root.setup.diagonals;
@@ -778,10 +736,10 @@ component AlarmList inherits Rectangle {
     VerticalLayout {
         padding: 10px;
         spacing: 8px;
-        Text { text: "Events"; color: white; font-size: 16px; }
-        if root.problem != "": Message { text: "Not receiving events: " + root.problem; }
+        Text { text: @tr("Events"); color: white; font-size: 16px; }
+        if root.problem != "": Message { text: @tr("Not receiving events: {}", root.problem); }
         if root.alarms.length == 0 && root.problem == "": Text {
-            text: "Nothing yet. Events show up here while the device is open, such as motion, if it is set to detect them.";
+            text: @tr("Nothing yet. Events show up here while the device is open, such as motion, if it is set to detect them.");
             color: #9aa4ad;
             wrap: word-wrap;
         }
@@ -831,7 +789,7 @@ component StepButtons inherits HorizontalLayout {
     callback step(/* forward */ bool);
     width: self.preferred-width;
     IconButton {
-        label: root.enlarged ? "Previous camera" : "Previous page";
+        label: root.enlarged ? @tr("Previous camera") : @tr("Previous page");
         icon: "M 15 5 L 8 12 L 15 19";
         enabled: root.position > 0;
         clicked => { root.step(false); }
@@ -842,7 +800,7 @@ component StepButtons inherits HorizontalLayout {
         vertical-alignment: center;
     }
     IconButton {
-        label: root.enlarged ? "Next camera" : "Next page";
+        label: root.enlarged ? @tr("Next camera") : @tr("Next page");
         icon: "M 9 5 L 16 12 L 9 19";
         enabled: root.position < root.count - 1;
         clicked => { root.step(true); }
@@ -861,13 +819,13 @@ component CameraButtons inherits HorizontalLayout {
     spacing: 4px;
     width: self.preferred-width;
     if root.can-move: IconButton {
-        label: "Move the camera";
+        label: @tr("Move the camera");
         icon: "M 12 3 L 12 21 M 3 12 L 21 12 M 9 6 L 12 3 L 15 6 M 9 18 L 12 21 L 15 18 M 6 9 L 3 12 L 6 15 M 18 9 L 21 12 L 18 15";
         checked: root.moving;
         clicked => { root.set-moving(!root.moving); }
     }
     IconButton {
-        label: !root.has-sound ? "This camera sends no sound" : root.sound ? "Mute" : "Listen";
+        label: !root.has-sound ? @tr("This camera sends no sound") : root.sound ? @tr("Mute") : @tr("Listen");
         icon: "M 3 9 L 7 9 L 12 5 L 12 19 L 7 15 L 3 15 Z " + (root.sound && root.has-sound
             ? "M 15 9 A 4 4 0 0 1 15 15 M 17.5 6.5 A 7.5 7.5 0 0 1 17.5 17.5"
             : "M 16 9.5 L 21 14.5 M 21 9.5 L 16 14.5");
@@ -875,7 +833,7 @@ component CameraButtons inherits HorizontalLayout {
         clicked => { root.set-sound(!root.sound); }
     }
     IconButton {
-        label: "Take a picture";
+        label: @tr("Take a picture");
         icon: "M 3 8 L 7 8 L 9 5 L 15 5 L 17 8 L 21 8 L 21 19 L 3 19 Z M 12 9.5 A 3.5 3.5 0 0 1 12 16.5 A 3.5 3.5 0 0 1 12 9.5";
         clicked => { root.take-picture(); }
     }
@@ -966,7 +924,7 @@ export component Viewer inherits Rectangle {
             padding: 4px;
             spacing: 4px;
             IconButton {
-                label: "Back";
+                label: @tr("Back");
                 icon: "M 20 12 L 5 12 M 11 5 L 4 12 L 11 19";
                 clicked => { root.back(); }
             }
@@ -993,7 +951,7 @@ export component Viewer inherits Rectangle {
                 take-picture => { root.take-picture(); }
             }
             if root.has-alarms && root.roomy: IconButton {
-                label: root.unseen-alarms ? "New events" : "Events";
+                label: root.unseen-alarms ? @tr("New events") : @tr("Events");
                 icon: "M 5 17 L 19 17 L 17 14 L 17 10 A 5 5 0 0 0 7 10 L 7 14 Z M 10 20 L 14 20";
                 checked: root.showing-alarms;
                 clicked => {
@@ -1010,7 +968,7 @@ export component Viewer inherits Rectangle {
                 }
             }
             if root.channels.length > 1 && root.roomy: IconButton {
-                label: "Choose cameras";
+                label: @tr("Choose cameras");
                 icon: "M 9 6 L 21 6 M 9 12 L 21 12 M 9 18 L 21 18 M 3 6 L 5 6 M 3 12 L 5 12 M 3 18 L 5 18";
                 checked: root.arranging;
                 clicked => {
@@ -1019,7 +977,7 @@ export component Viewer inherits Rectangle {
                 }
             }
             IconButton {
-                label: "Full screen";
+                label: @tr("Full screen");
                 icon: "M 4 9 L 4 4 L 9 4 M 15 4 L 20 4 L 20 9 M 20 15 L 20 20 L 15 20 M 9 20 L 4 20 L 4 15";
                 clicked => {
                     root.arranging = false;
@@ -1087,7 +1045,7 @@ export component Viewer inherits Rectangle {
         finish(d) => { root.stop-move(d); }
         go-to(n) => { root.go-to(n); }
     }
-    if root.shown == 0: Status { text: "No cameras to show."; }
+    if root.shown == 0: Status { text: @tr("No cameras to show."); }
     if root.back-button: Rectangle {
         x: 8px;
         y: 8px;
@@ -1096,7 +1054,7 @@ export component Viewer inherits Rectangle {
         border-radius: 6px;
         background: #000000a0;
         IconButton {
-            label: "Back to all cameras";
+            label: @tr("Back to all cameras");
             icon: "M 20 12 L 5 12 M 11 5 L 4 12 L 11 19";
             clicked => {
                 root.show-hint();
@@ -1132,7 +1090,7 @@ export component Viewer inherits Rectangle {
                 take-picture => { root.show-hint(); root.take-picture(); }
             }
             IconButton {
-                label: "Leave full screen";
+                label: @tr("Leave full screen");
                 icon: "M 4 9 L 9 9 L 9 4 M 15 4 L 15 9 L 20 9 M 20 15 L 15 15 L 15 20 M 9 20 L 9 15 L 4 15";
                 clicked => { root.set-immersive(false); }
             }

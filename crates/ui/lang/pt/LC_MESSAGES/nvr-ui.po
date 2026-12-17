@@ -1,0 +1,359 @@
+msgid ""
+msgstr ""
+"Language: pt\n"
+"Content-Type: text/plain; charset=UTF-8\n"
+"Plural-Forms: nplurals=2; plural=n>1;\n"
+
+msgid "About"
+msgstr "Sobre"
+
+msgid "Add"
+msgstr "Adicionar"
+
+msgid "Address, or address:port"
+msgstr "Endereço, ou endereço:porta"
+
+msgid "All"
+msgstr "Todas"
+
+msgid "Already added"
+msgstr "Já adicionado"
+
+msgid "Alternating (jerky)"
+msgstr "Alternado (aos trancos)"
+
+msgid "Any name, such as Dome"
+msgstr "Qualquer nome, como Dome"
+
+msgid "Back"
+msgstr "Voltar"
+
+msgid "Back to all cameras"
+msgstr "Voltar a todas as câmeras"
+
+msgid "Back to the list"
+msgstr "Voltar à lista"
+
+msgid "Camera model"
+msgstr "Modelo da câmera"
+
+msgid "Cameras per page"
+msgstr "Câmeras por página"
+
+msgid "Cancel"
+msgstr "Cancelar"
+
+msgid "Cannot move the camera: {}"
+msgstr "Não foi possível mover a câmera: {}"
+
+msgid "Cannot play sound: {}"
+msgstr "Não foi possível reproduzir o som: {}"
+
+msgid "Cannot read the saved devices: {}"
+msgstr "Não foi possível ler os dispositivos salvos: {}"
+
+msgid "Cannot save the picture: {}"
+msgstr "Não foi possível salvar a foto: {}"
+
+msgid "Choose cameras"
+msgstr "Escolher câmeras"
+
+msgid "Connecting…"
+msgstr "Conectando…"
+
+msgid "Connection error: {}"
+msgstr "Erro de conexão: {}"
+
+msgid "Could not remove: {}"
+msgstr "Não foi possível remover: {}"
+
+msgid "Could not save: {}"
+msgstr "Não foi possível salvar: {}"
+
+msgid "Could not search the network. {}"
+msgstr "Não foi possível procurar na rede. {}"
+
+msgid "Devices"
+msgstr "Dispositivos"
+
+msgid "Diagonal movement"
+msgstr "Movimento diagonal"
+
+msgid "Different only for this camera"
+msgstr "Diferente só para esta câmera"
+
+msgid "Direct"
+msgstr "Direto"
+
+msgid "Edit"
+msgstr "Editar"
+
+msgid "Edit device"
+msgstr "Editar dispositivo"
+
+msgid "Enter the address of the device."
+msgstr "Digite o endereço do dispositivo."
+
+msgid "Enter the password to connect."
+msgstr "Digite a senha para conectar."
+
+msgid "Enter the password: the system vault is unavailable ({})."
+msgstr "Digite a senha: o cofre de senhas do sistema não está disponível ({})."
+
+msgid "Events"
+msgstr "Eventos"
+
+msgid "Focus"
+msgstr "Foco"
+
+msgid "Focus farther"
+msgstr "Focar mais longe"
+
+msgid "Focus nearer"
+msgstr "Focar mais perto"
+
+msgid "Full screen"
+msgstr "Tela cheia"
+
+msgid "Go to position {}"
+msgstr "Ir para a posição {}"
+
+msgid "Intrusion"
+msgstr "Intrusão"
+
+msgid "Language"
+msgstr "Idioma"
+
+msgid "Leave full screen"
+msgstr "Sair da tela cheia"
+
+msgid "Light client for DVRs and NVRs. Free software, under the MIT licence."
+msgstr "Cliente leve para DVRs e NVRs. Software livre, sob a licença MIT."
+
+msgid "Listen"
+msgstr "Ouvir"
+
+msgid "Made with"
+msgstr "Feito com"
+
+msgid "Motion"
+msgstr "Movimento"
+
+msgid "Move camera down"
+msgstr "Mover a câmera para baixo"
+
+msgid "Move camera left"
+msgstr "Mover a câmera para a esquerda"
+
+msgid "Move camera right"
+msgstr "Mover a câmera para a direita"
+
+msgid "Move camera up"
+msgstr "Mover a câmera para cima"
+
+msgid "Move down"
+msgstr "Mover para baixo"
+
+msgid "Move down and left"
+msgstr "Mover para baixo e à esquerda"
+
+msgid "Move down and right"
+msgstr "Mover para baixo e à direita"
+
+msgid "Move the camera"
+msgstr "Mover a câmera"
+
+msgid "Move up"
+msgstr "Mover para cima"
+
+msgid "Move up and left"
+msgstr "Mover para cima e à esquerda"
+
+msgid "Move up and right"
+msgstr "Mover para cima e à direita"
+
+msgid "Moves (PTZ)"
+msgstr "Move-se (PTZ)"
+
+msgid "Mute"
+msgstr "Silenciar"
+
+msgid "Name (optional)"
+msgstr "Nome (opcional)"
+
+msgid "New device"
+msgstr "Novo dispositivo"
+
+msgid "New events"
+msgstr "Novos eventos"
+
+msgid "New model…"
+msgstr "Novo modelo…"
+
+msgid "Next camera"
+msgstr "Próxima câmera"
+
+msgid "Next page"
+msgstr "Próxima página"
+
+msgid "No cameras to show."
+msgstr "Nenhuma câmera para mostrar."
+
+msgid "No device answered on the local network. You can still type the address."
+msgstr "Nenhum dispositivo respondeu na rede local. Você ainda pode digitar o endereço."
+
+msgid "No devices yet. Add your recorder to see its cameras."
+msgstr "Nenhum dispositivo ainda. Adicione seu gravador para ver as câmeras."
+
+msgid "No model"
+msgstr "Sem modelo"
+
+msgid "No video"
+msgstr "Sem vídeo"
+
+msgid "None"
+msgstr "Nenhum"
+
+msgid "Not receiving events: {}"
+msgstr "Sem receber eventos: {}"
+
+msgid "Not supported by this device"
+msgstr "Este dispositivo não oferece isso"
+
+msgid "Nothing yet. Events show up here while the device is open, such as motion, if it is set to detect them."
+msgstr "Nada ainda. Os eventos, como movimento, aparecem aqui enquanto o dispositivo está aberto, se ele estiver configurado para detectá-los."
+
+msgid "On the local network"
+msgstr "Na rede local"
+
+msgid "Optical zoom"
+msgstr "Zoom óptico"
+
+msgid "Password"
+msgstr "Senha"
+
+msgid "Password (unchanged)"
+msgstr "Senha (sem alteração)"
+
+msgid "Person"
+msgstr "Pessoa"
+
+msgid "Picture saved: {}"
+msgstr "Foto salva: {}"
+
+msgid "Previous camera"
+msgstr "Câmera anterior"
+
+msgid "Previous page"
+msgstr "Página anterior"
+
+msgid "Reconnecting: {}"
+msgstr "Reconectando: {}"
+
+msgid "Remove"
+msgstr "Remover"
+
+msgid "Remove it and its password?"
+msgstr "Remover, com a senha?"
+
+msgid "Same as the system"
+msgstr "O mesmo do sistema"
+
+msgid "Save"
+msgstr "Salvar"
+
+msgid "Save and connect"
+msgstr "Salvar e conectar"
+
+msgid "Search again"
+msgstr "Procurar de novo"
+
+msgid "Searching the local network…"
+msgstr "Procurando na rede local…"
+
+msgid "Sensor"
+msgstr "Sensor"
+
+msgid "Settings"
+msgstr "Configurações"
+
+msgid "Settings of {}"
+msgstr "Configurações de {}"
+
+msgid "Speed {} of 3"
+msgstr "Velocidade {} de 3"
+
+msgid "Storage problem"
+msgstr "Problema no disco"
+
+msgid "Take a picture"
+msgstr "Tirar uma foto"
+
+msgid "The device closed the connection"
+msgstr "O dispositivo encerrou a conexão"
+
+msgid "The device takes too long to answer"
+msgstr "O dispositivo demora demais para responder"
+
+msgid "The password may still be in the system vault: {}"
+msgstr "A senha pode continuar no cofre do sistema: {}"
+
+msgid "The password will be asked again next time: {}"
+msgstr "A senha será pedida de novo na próxima vez: {}"
+
+msgid "The sound device stopped working."
+msgstr "O dispositivo de som parou de funcionar."
+
+msgid "The system password vault is unavailable: {}"
+msgstr "O cofre de senhas do sistema não está disponível: {}"
+
+msgid "There is no picture to save yet."
+msgstr "Ainda não há imagem para salvar."
+
+msgid "These settings are for every camera of this model."
+msgstr "Estas configurações valem para todas as câmeras deste modelo."
+
+msgid "These settings are only for this camera."
+msgstr "Estas configurações valem só para esta câmera."
+
+msgid "This camera sends no sound"
+msgstr "Esta câmera não envia som"
+
+msgid "This version of the app does not support this device."
+msgstr "Esta versão do app não funciona com este dispositivo."
+
+msgid "User"
+msgstr "Usuário"
+
+msgid "Version {}"
+msgstr "Versão {}"
+
+msgid "Video is decoded by FFmpeg, under the LGPL 2.1 or later. The source of this app has the script that builds the version in it."
+msgstr "O vídeo é decodificado pelo FFmpeg, sob a LGPL 2.1 ou posterior. O código-fonte deste app tem o script que compila a versão usada aqui."
+
+msgid "View blocked"
+msgstr "Visão bloqueada"
+
+msgid "Without a model, these settings are only for this camera."
+msgstr "Sem um modelo, estas configurações valem só para esta câmera."
+
+msgid "Wrong user or password"
+msgstr "Usuário ou senha incorretos"
+
+msgid "Zoom the lens in"
+msgstr "Aproximar o zoom da lente"
+
+msgid "Zoom the lens out"
+msgstr "Afastar o zoom da lente"
+
+msgid "focus"
+msgstr "foco"
+
+msgid "now"
+msgstr "agora"
+
+msgid "speed"
+msgstr "velocidade"
+
+msgid "zoom"
+msgstr "zoom"

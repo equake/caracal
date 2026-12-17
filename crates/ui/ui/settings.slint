@@ -1,0 +1,81 @@
+import { AboutSlint, ScrollView } from "std-widgets.slint";
+import { ChoiceBox, IconButton, Message } from "common.slint";
+
+component Credit inherits Text {
+    color: #c3cbd2;
+    font-size: 13px;
+    wrap: word-wrap;
+}
+
+component Link inherits Text {
+    in property <string> url;
+    text: root.url;
+    color: #6ea8fe;
+    font-size: 13px;
+    wrap: char-wrap;
+    accessible-role: button;
+    accessible-label: root.url;
+    accessible-action-default => { touch.clicked(); }
+    touch := TouchArea {
+        mouse-cursor: pointer;
+        clicked => { Platform.open-url(root.url); }
+    }
+}
+
+// Of the app itself, and who made what is in it.
+export component Settings inherits Rectangle {
+    in property <string> version;
+    in property <string> message;
+    // Position in the list, where the first is the system's.
+    in property <int> language;
+    callback set-language(int);
+    callback back;
+
+    ScrollView {
+        VerticalLayout {
+            padding: 10px;
+            spacing: 12px;
+            alignment: start;
+            HorizontalLayout {
+                spacing: 6px;
+                IconButton {
+                    label: @tr("Back");
+                    icon: "M 20 12 L 5 12 M 11 5 L 4 12 L 11 19";
+                    clicked => { root.back(); }
+                }
+                Text {
+                    text: @tr("Settings");
+                    color: white;
+                    font-size: 20px;
+                    vertical-alignment: center;
+                    horizontal-stretch: 1;
+                }
+            }
+            if root.message != "": Message { text: root.message; }
+            Text { text: @tr("Language"); color: white; }
+            ChoiceBox {
+                // Each in its own language, for whoever is lost in another one.
+                model: [@tr("Same as the system"), "English", "Português"];
+                value: root.language;
+                selected => { root.set-language(self.current-index); }
+            }
+            Rectangle { height: 1px; background: #3d444b; }
+            Text { text: @tr("About"); color: white; font-size: 16px; }
+            Text {
+                text: "Caracal  ·  " + @tr("Version {}", root.version);
+                color: white;
+            }
+            Credit { text: @tr("Light client for DVRs and NVRs. Free software, under the MIT licence."); }
+            Link { url: "https://github.com/equake/caracal"; }
+            Credit { text: @tr("Made with"); }
+            HorizontalLayout {
+                alignment: start;
+                AboutSlint { width: 280px; height: self.min-height; }
+            }
+            Credit { text: @tr("Video is decoded by FFmpeg, under the LGPL 2.1 or later. The source of this app has the script that builds the version in it."); }
+            Link { url: "https://ffmpeg.org"; }
+            // Required as is by its licence.
+            Credit { text: "This software is based in part on the work of the Independent JPEG Group."; }
+        }
+    }
+}
