@@ -5,16 +5,18 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
 use nvr_audio::Speaker;
-use nvr_core::{Layout, LiveView, State, page};
-use nvr_device::{Device, StreamKind, VideoCodec};
+use nvr_core::{Camera, CameraSetup, Diagonals, Layout, LiveView, Models, Mover, State, page};
+use nvr_device::{Channel, Device, Move, StreamKind, VideoCodec};
 use nvr_media::{FEW_HW_DECODERS, Frame, HwDevice};
 use slint::wgpu_30::wgpu;
 use slint::{ComponentHandle, Model, ModelRc, VecModel};
 use tokio::runtime::Handle;
 
 use crate::video::{Converter, Surface};
-use crate::{ChannelEntry, Main, SavePicture, Tile};
+use crate::{ChannelEntry, Direction, Main, SavePicture, Setup, Tile};
 
+/// Of movements, as the user sees them.
+const SPEEDS: [u8; 3] = [2, 5, 8];
 const JPEG_QUALITY: u8 = 92;
 
 pub struct Player {
@@ -23,6 +25,10 @@ pub struct Player {
     dirty: Arc<AtomicBool>,
     device: Option<Arc<dyn Device>>,
     layout: Layout,
+    /// What each model of camera can do.
+    models: Models,
+    /// Position in the device's list of the channel whose settings are open.
+    configured: usize,
     /// Present only while there is a window to draw on.
     gpu: Option<Converter>,
 
@@ -44,6 +50,8 @@ pub struct Player {
     sound: bool,
     /// Open only while there is something to hear.
     speaker: Option<Speaker>,
+    /// Moves the enlarged channel, once the user wants it.
+    mover: Option<Mover>,
 }
 
 impl Player {
@@ -60,6 +68,8 @@ impl Player {
             dirty,
             device: None,
             layout: Layout::default(),
+            models: Models::default(),
+            configured: 0,
             gpu: None,
             shown: vec![],
             page: 0,
@@ -71,6 +81,7 @@ impl Player {
             immersive: false,
             sound: false,
             speaker: None,
+            mover: None,
         }
     }
 
@@ -80,8 +91,10 @@ impl Player {
         window: &Main,
         device: Arc<dyn Device>,
         layout: Layout,
+        models: Models,
         focus: Option<usize>,
     ) {
+        self.models = models;
         self.device = Some(device);
         self.page = 0;
         self.set_layout(window, layout);
@@ -111,18 +124,160 @@ impl Player {
         let enlarged = self.enlarged.map(|slot| self.shown[slot]);
         let all = layout.arrange(&self.channel_ids());
         self.shown = all.iter().filter(|(_, shown)| *shown).map(|(i, _)| *i).collect();
-        let entry = |&(i, shown): &(usize, bool)| ChannelEntry {
-            index: i as i32,
-            name: self.name(i).into(),
-            shown,
-        };
-        window.set_channels(ModelRc::new(VecModel::from_iter(all.iter().map(entry))));
-        window.set_per_page(layout.per_page.into());
         self.layout = layout;
+        self.list_channels(window);
         self.enlarged = None;
         self.show_page(window, self.page);
         let slot = self.shown.iter().position(|c| Some(*c) == enlarged);
         self.enlarge(window, slot);
+    }
+
+    /// Applies a change made to the current layout or models.
+    pub fn change(&mut self, window: &Main, layout: Layout, models: Models) {
+        self.models = models;
+        let cameras = layout.cameras.clone();
+        if (Layout { cameras, ..self.layout.clone() }) != layout {
+            self.set_layout(window, layout);
+        } else {
+            // Not worth restarting the streams.
+            self.layout = layout;
+            self.sync_motor(window);
+        }
+        self.show_setup(window);
+    }
+
+    /// Opens the settings of a channel.
+    pub fn configure(&mut self, window: &Main, i: usize) {
+        self.configured = i;
+        self.show_setup(window);
+        window.set_configuring(true);
+    }
+
+    fn show_setup(&self, window: &Main) {
+        let Some(channel) = self.channel(self.configured) else { return };
+        let told = channel.model.as_deref();
+        let camera = self.camera(channel);
+        let setup = self.setup(channel);
+        let model = camera.model(told);
+        let mut models: Vec<&str> = self.models.keys().map(String::as_str).collect();
+        models.extend(told);
+        models.sort_unstable();
+        models.dedup();
+        let model_index = model.and_then(|m| models.iter().position(|o| *o == m));
+        let names = std::iter::once("No model").chain(models).map(slint::SharedString::from);
+        window.set_models(ModelRc::new(VecModel::from_iter(names)));
+        window.set_setup(Setup {
+            index: self.configured as i32,
+            name: channel.name.as_str().into(),
+            model: model.unwrap_or_default().into(),
+            model_index: model_index.map_or(0, |i| i as i32 + 1),
+            own: camera.own.is_some(),
+            moves: setup.moves.unwrap_or(false),
+            diagonals: match setup.diagonals {
+                Diagonals::None => 0,
+                Diagonals::Direct => 1,
+                Diagonals::Turns => 2,
+            },
+            zoom: setup.zoom,
+            focus: setup.focus,
+        });
+    }
+
+    /// The id and the model told by the device of the channel whose settings are open.
+    pub fn configured(&self) -> Option<(u16, Option<String>)> {
+        self.channel(self.configured).map(|c| (c.id.0, c.model.clone()))
+    }
+
+    pub fn models(&self) -> &Models {
+        &self.models
+    }
+
+    fn camera(&self, channel: &Channel) -> Camera {
+        self.layout.cameras.get(&channel.id.0).cloned().unwrap_or_default()
+    }
+
+    /// What a channel can do: what the user says or else what the device tells. When
+    /// nobody knows there are no buttons, as they might do nothing.
+    fn setup(&self, channel: &Channel) -> CameraSetup {
+        let able = self.device.as_ref().is_some_and(|d| d.ptz().is_some());
+        let setup = self.camera(channel).setup(channel.model.as_deref(), &self.models);
+        CameraSetup { moves: Some(able && setup.moves.or(channel.moves).unwrap_or(false)), ..setup }
+    }
+
+    fn list_channels(&self, window: &Main) {
+        let entry = |(i, shown): (usize, bool)| ChannelEntry {
+            index: i as i32,
+            name: self.name(i).into(),
+            shown,
+        };
+        let all = self.layout.arrange(&self.channel_ids());
+        window.set_channels(ModelRc::new(VecModel::from_iter(all.into_iter().map(entry))));
+        window.set_per_page(self.layout.per_page.into());
+        window.set_has_motors(self.device.as_ref().is_some_and(|d| d.ptz().is_some()));
+    }
+
+    /// Offers what the enlarged channel can do.
+    fn sync_motor(&self, window: &Main) {
+        let channel = self.enlarged_channel();
+        let setup = channel.map(|c| self.setup(c)).unwrap_or_default();
+        window.set_can_move(setup.moves == Some(true));
+        window.set_has_zoom(setup.zoom);
+        window.set_has_focus(setup.focus);
+        window.set_has_diagonals(setup.diagonals != Diagonals::None);
+        window.set_moving(channel.is_some_and(|c| self.camera(c).open));
+        let presets = channel.into_iter().flat_map(|c| &c.presets).map(|p| i32::from(*p));
+        window.set_presets(ModelRc::new(VecModel::from_iter(presets)));
+    }
+
+    pub fn enlarged_channel(&self) -> Option<&Channel> {
+        self.channel(*self.shown.get(self.enlarged?)?)
+    }
+
+    fn channel(&self, i: usize) -> Option<&Channel> {
+        self.device.as_ref()?.info().channels.get(i)
+    }
+
+    pub fn start_move(&mut self, window: &Main, to: Direction) {
+        let speed = SPEEDS[(window.get_speed().max(0) as usize).min(SPEEDS.len() - 1)];
+        let setup = self.enlarged_channel().map(|c| self.setup(c)).unwrap_or_default();
+        let turns = setup.diagonals == Diagonals::Turns;
+        if let Some(mover) = self.mover(window) {
+            mover.start(movement(to), speed, turns);
+        }
+    }
+
+    pub fn stop_move(&self, from: Direction) {
+        if let Some(mover) = &self.mover {
+            mover.stop(movement(from));
+        }
+    }
+
+    pub fn stop_all_moves(&mut self) {
+        self.mover = None;
+    }
+
+    /// To a saved position.
+    pub fn go_to(&mut self, window: &Main, preset: u8) {
+        if let Some(mover) = self.mover(window) {
+            mover.go_to(preset);
+        }
+    }
+
+    fn mover(&mut self, window: &Main) -> Option<&Mover> {
+        let channel = self.enlarged_channel()?;
+        if self.setup(channel).moves != Some(true) {
+            return None;
+        }
+        let id = channel.id;
+        if self.mover.is_none() {
+            let (device, weak) = (self.device.clone()?, window.as_weak());
+            let failed = move |e| {
+                let notice = format!("Cannot move the camera: {e}");
+                let _ = weak.upgrade_in_event_loop(move |w| w.invoke_show_notice(notice.into()));
+            };
+            self.mover = Some(Mover::new(&self.rt, device, id, failed));
+        }
+        self.mover.as_ref()
     }
 
     /// With a single channel there is nothing to list: it is always enlarged.
@@ -227,8 +382,10 @@ impl Player {
         let slot = if self.single() { Some(0) } else { slot };
         if slot != self.enlarged || slot.is_none() {
             self.main = None;
+            self.mover = None;
         }
         self.enlarged = slot.filter(|s| *s < self.shown.len());
+        self.sync_motor(window);
         if let Some(slot) = self.enlarged {
             let per_page = usize::from(self.layout.per_page);
             let page = slot.checked_div(per_page).unwrap_or(0);
@@ -322,6 +479,7 @@ impl Player {
     pub fn suspend(&mut self, window: &Main) {
         self.gpu = None;
         self.main = None;
+        self.mover = None;
         self.sync_sound(window);
         self.grid.iter_mut().for_each(|w| *w = None);
         // Painting an image of a lost context would panic.
@@ -378,6 +536,23 @@ impl Player {
     pub fn stats(&self) -> String {
         let all = self.grid.iter().flatten().chain(&self.main);
         all.map(Watched::stats).collect::<Vec<_>>().join(", ")
+    }
+}
+
+fn movement(direction: Direction) -> Move {
+    match direction {
+        Direction::Up => Move::Up,
+        Direction::Down => Move::Down,
+        Direction::Left => Move::Left,
+        Direction::Right => Move::Right,
+        Direction::LeftUp => Move::LeftUp,
+        Direction::LeftDown => Move::LeftDown,
+        Direction::RightUp => Move::RightUp,
+        Direction::RightDown => Move::RightDown,
+        Direction::ZoomIn => Move::ZoomIn,
+        Direction::ZoomOut => Move::ZoomOut,
+        Direction::FocusNear => Move::FocusNear,
+        Direction::FocusFar => Move::FocusFar,
     }
 }
 

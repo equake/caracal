@@ -18,11 +18,19 @@ async fn main() -> Result<()> {
     let channels = rest.first().map_or(Ok(9), |s| s.parse()).context("channels")?;
     let fps = rest.get(1).map_or(Ok(15), |s| s.parse()).context("fps")?;
     let load = |p: &str| Clip::parse(&std::fs::read(p).with_context(|| p.to_owned())?, fps);
+    let (ptz, mut commands) = tokio::sync::mpsc::unbounded_channel();
+    tokio::spawn(async move {
+        while let Some(command) = commands.recv().await {
+            println!("{command:?}");
+        }
+    });
     let sim = Sim {
         channels,
         password_hash: "tlJwpbo6".into(),
         main: Arc::new(load(main)?),
         sub: Arc::new(load(sub)?),
+        motor: channels == 1,
+        ptz: Some(ptz),
     };
     let listener = tokio::net::TcpListener::bind(("127.0.0.1", PORT)).await?;
     println!("listening on {}", listener.local_addr()?);

@@ -76,6 +76,30 @@ fn connect_viewer(window: &Main, player: &Rc<RefCell<Player>>, save_picture: Sav
             }
         }
     });
+    window.on_start_move({
+        let (player, window) = (player.clone(), window.as_weak());
+        move |to| {
+            if let Some(window) = window.upgrade() {
+                player.borrow_mut().start_move(&window, to);
+            }
+        }
+    });
+    window.on_stop_move({
+        let player = player.clone();
+        move |from| player.borrow().stop_move(from)
+    });
+    window.on_stop_all_moves({
+        let player = player.clone();
+        move || player.borrow_mut().stop_all_moves()
+    });
+    window.on_go_to({
+        let (player, window) = (player.clone(), window.as_weak());
+        move |preset| {
+            if let (Some(window), Ok(preset)) = (window.upgrade(), u8::try_from(preset)) {
+                player.borrow_mut().go_to(&window, preset);
+            }
+        }
+    });
     window.on_select({
         let (player, window) = (player.clone(), window.as_weak());
         move |index| {

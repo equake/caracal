@@ -6,7 +6,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 use serde::{Deserialize, Serialize};
 
-use crate::Layout;
+use crate::{Layout, Models};
 
 const VERSION: u32 = 1;
 
@@ -40,11 +40,14 @@ pub struct SavedDevice {
 struct File {
     version: u32,
     devices: Vec<SavedDevice>,
+    #[serde(default, skip_serializing_if = "Models::is_empty")]
+    models: Models,
 }
 
 pub struct Registry {
     path: PathBuf,
     devices: Vec<SavedDevice>,
+    models: Models,
 }
 
 impl Registry {
@@ -52,16 +55,25 @@ impl Registry {
     /// error, and is left alone.
     pub fn open(path: impl Into<PathBuf>) -> io::Result<Self> {
         let path = path.into();
-        let devices = match std::fs::read(&path) {
+        let (devices, models) = match std::fs::read(&path) {
             Ok(data) => parse(&data)?,
-            Err(e) if e.kind() == ErrorKind::NotFound => Vec::new(),
+            Err(e) if e.kind() == ErrorKind::NotFound => Default::default(),
             Err(e) => return Err(e),
         };
-        Ok(Self { path, devices })
+        Ok(Self { path, devices, models })
     }
 
     pub fn devices(&self) -> &[SavedDevice] {
         &self.devices
+    }
+
+    /// What each model of camera can do.
+    pub fn models(&self) -> &Models {
+        &self.models
+    }
+
+    pub fn save_models(&mut self, models: Models) -> io::Result<()> {
+        self.write(self.devices.clone(), models)
     }
 
     /// Adds the device, or replaces the one with the same id. Returns the id.
@@ -75,18 +87,18 @@ impl Registry {
             Some(old) => *old = device,
             None => devices.push(device),
         }
-        self.write(devices)?;
+        self.write(devices, self.models.clone())?;
         Ok(id)
     }
 
     pub fn remove(&mut self, id: &str) -> io::Result<()> {
         let devices = self.devices.iter().filter(|d| d.id != id).cloned().collect();
-        self.write(devices)
+        self.write(devices, self.models.clone())
     }
 
     /// Replaces the file in one step, so a crash leaves the old or the new one.
-    fn write(&mut self, devices: Vec<SavedDevice>) -> io::Result<()> {
-        let file = File { version: VERSION, devices };
+    fn write(&mut self, devices: Vec<SavedDevice>, models: Models) -> io::Result<()> {
+        let file = File { version: VERSION, devices, models };
         if let Some(dir) = self.path.parent() {
             std::fs::create_dir_all(dir)?;
         }
@@ -97,6 +109,7 @@ impl Registry {
         drop(out);
         std::fs::rename(&temp, &self.path)?;
         self.devices = file.devices;
+        self.models = file.models;
         Ok(())
     }
 
@@ -105,13 +118,13 @@ impl Registry {
     }
 }
 
-fn parse(data: &[u8]) -> io::Result<Vec<SavedDevice>> {
+fn parse(data: &[u8]) -> io::Result<(Vec<SavedDevice>, Models)> {
     let file: File = serde_json::from_slice(data)?;
     if file.version != VERSION {
         let message = format!("saved by another version of the app (format {})", file.version);
         return Err(io::Error::new(ErrorKind::InvalidData, message));
     }
-    Ok(file.devices)
+    Ok((file.devices, file.models))
 }
 
 fn new_id(devices: &[SavedDevice]) -> String {
@@ -138,12 +151,17 @@ mod tests {
         let layout = Layout { per_page: 4, ..Default::default() };
         reg.save(SavedDevice { id: a.clone(), port: Some(8000), layout, ..device("a2") }).unwrap();
 
+        let models = Models::from([("Dome".to_owned(), Default::default())]);
+        reg.save_models(models.clone()).unwrap();
+
         let mut reg = Registry::open(&path).unwrap();
+        assert_eq!(reg.models(), &models);
         assert_eq!(reg.devices().len(), 2);
         assert_eq!((reg.devices()[0].name.as_str(), reg.devices()[0].port), ("a2", Some(8000)));
         assert_eq!((reg.devices()[0].layout.per_page, reg.devices()[1].layout.per_page), (4, 0));
         reg.remove(&a).unwrap();
         let reg = Registry::open(&path).unwrap();
+        assert_eq!(reg.models(), &models);
         assert_eq!(reg.devices().iter().map(|d| &d.id).collect::<Vec<_>>(), [&b]);
     }
 

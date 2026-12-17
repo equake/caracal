@@ -9,6 +9,8 @@ use nvr_dvrip as dvrip;
 use tokio::net::TcpStream;
 
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
+/// Not worth delaying the pictures for longer.
+const ABOUT_TIMEOUT: Duration = Duration::from_secs(3);
 const SEARCH_TIME: Duration = Duration::from_secs(4);
 
 pub struct XmeyeDriver;
@@ -26,6 +28,22 @@ impl dev::Driver for XmeyeDriver {
             log::warn!("channel titles unavailable: {e}");
             Vec::new()
         });
+        // A recorder takes PTZ commands for any camera, and has no way to tell about them.
+        let mut camera = (None, None, vec![]);
+        if conn.info().channels == 1 {
+            let ask = async {
+                camera.0 = conn.hardware().await?;
+                let (moves, presets) = conn.motor().await?;
+                (camera.1, camera.2) = (Some(moves), presets);
+                Ok::<_, dvrip::Error>(())
+            };
+            match tokio::time::timeout(ABOUT_TIMEOUT, ask).await {
+                Ok(Ok(())) => {}
+                Ok(Err(e)) => log::warn!("the camera does not tell about itself: {e}"),
+                Err(_) => log::warn!("the camera takes too long to tell about itself"),
+            }
+        }
+        let (model, moves, presets) = camera;
         let channels = (0..conn.info().channels)
             .map(|i| dev::Channel {
                 id: dev::ChannelId(i),
@@ -34,6 +52,9 @@ impl dev::Driver for XmeyeDriver {
                     .filter(|t| !t.trim().is_empty())
                     .cloned()
                     .unwrap_or_else(|| format!("CH{}", i + 1)),
+                model: model.clone(),
+                moves,
+                presets: presets.clone(),
             })
             .collect();
         Ok(Arc::new(XmeyeDevice {
@@ -66,6 +87,48 @@ impl dev::Device for XmeyeDevice {
 
     fn live(&self) -> Option<&dyn dev::Live> {
         Some(self)
+    }
+
+    fn ptz(&self) -> Option<&dyn dev::Ptz> {
+        Some(self)
+    }
+}
+
+#[async_trait]
+impl dev::Ptz for XmeyeDevice {
+    async fn open(&self, channel: dev::ChannelId) -> dev::Result<Box<dyn dev::PtzSession>> {
+        Ok(Box::new(PtzSession(login(&self.endpoint).await?.ptz(channel.0))))
+    }
+}
+
+struct PtzSession(dvrip::Ptz<TcpStream>);
+
+#[async_trait]
+impl dev::PtzSession for PtzSession {
+    async fn act(&mut self, action: dev::PtzAction) -> dev::Result<()> {
+        match action {
+            dev::PtzAction::Start(to, speed) => self.0.start(movement(to), speed).await,
+            dev::PtzAction::Stop(from) => self.0.stop(movement(from)).await,
+            dev::PtzAction::GoTo(preset) => self.0.go_to(preset).await,
+        }
+        .map_err(convert)
+    }
+}
+
+fn movement(m: dev::Move) -> dvrip::Move {
+    match m {
+        dev::Move::Up => dvrip::Move::Up,
+        dev::Move::Down => dvrip::Move::Down,
+        dev::Move::Left => dvrip::Move::Left,
+        dev::Move::Right => dvrip::Move::Right,
+        dev::Move::LeftUp => dvrip::Move::LeftUp,
+        dev::Move::LeftDown => dvrip::Move::LeftDown,
+        dev::Move::RightUp => dvrip::Move::RightUp,
+        dev::Move::RightDown => dvrip::Move::RightDown,
+        dev::Move::ZoomIn => dvrip::Move::ZoomIn,
+        dev::Move::ZoomOut => dvrip::Move::ZoomOut,
+        dev::Move::FocusNear => dvrip::Move::FocusNear,
+        dev::Move::FocusFar => dvrip::Move::FocusFar,
     }
 }
 

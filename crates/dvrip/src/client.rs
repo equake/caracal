@@ -76,6 +76,10 @@ impl<S: AsyncRead + AsyncWrite + Unpin + Send + 'static> Connection<S> {
         Ok(Self { io, seq: 1, info })
     }
 
+    pub(crate) fn into_parts(self) -> (S, u32, LoginInfo) {
+        (self.io, self.seq, self.info)
+    }
+
     pub fn info(&self) -> &LoginInfo {
         &self.info
     }
@@ -100,6 +104,18 @@ impl<S: AsyncRead + AsyncWrite + Unpin + Send + 'static> Connection<S> {
             .flatten()
             .map(|t| t.as_str().unwrap_or_default().to_owned())
             .collect())
+    }
+
+    /// The model, as the maker names it.
+    pub async fn hardware(&mut self) -> Result<Option<String>> {
+        match self.request(msg::SYSTEM_INFO, "SystemInfo", None).await {
+            Ok(resp) => {
+                let name = resp["SystemInfo"]["HardWare"].as_str().unwrap_or_default().trim();
+                Ok(Some(name.chars().take(64).collect()).filter(|n: &String| !n.is_empty()))
+            }
+            Err(Error::Ret(_)) => Ok(None),
+            Err(e) => Err(e),
+        }
     }
 
     /// Starts live video. The connection is dedicated to it from here on.
@@ -187,11 +203,11 @@ async fn keepalive<S: AsyncWrite>(mut writer: WriteHalf<S>, mut seq: u32, info: 
     }
 }
 
-fn session_hex(session: u32) -> String {
+pub(crate) fn session_hex(session: u32) -> String {
     format!("0x{session:08X}")
 }
 
-fn json_body(v: &Value) -> Result<Vec<u8>> {
+pub(crate) fn json_body(v: &Value) -> Result<Vec<u8>> {
     let mut b = serde_json::to_vec(v)?;
     b.extend_from_slice(b"\n\0");
     Ok(b)

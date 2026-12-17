@@ -77,6 +77,13 @@ pub enum MediaPacket {
 pub struct Channel {
     pub id: ChannelId,
     pub name: String,
+    /// Of the camera, if known.
+    pub model: Option<String>,
+    /// Whether it has a motor, or `None` if the device cannot tell. Drivers must not
+    /// guess: the user is then asked.
+    pub moves: Option<bool>,
+    /// Saved positions, if known.
+    pub presets: Vec<u8>,
 }
 
 #[derive(Debug, Clone)]
@@ -97,10 +104,52 @@ pub trait Live: Send + Sync {
     async fn open(&self, channel: ChannelId, stream: StreamKind) -> Result<Box<dyn MediaStream>>;
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Move {
+    Up,
+    Down,
+    Left,
+    Right,
+    LeftUp,
+    LeftDown,
+    RightUp,
+    RightDown,
+    /// Optical zoom.
+    ZoomIn,
+    ZoomOut,
+    FocusNear,
+    FocusFar,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PtzAction {
+    /// Goes on until stopped. The speed goes from 1 to 8.
+    Start(Move, u8),
+    Stop(Move),
+    /// To a saved position, numbered from 1.
+    GoTo(u8),
+}
+
+/// A session that moves one camera.
+#[async_trait]
+pub trait PtzSession: Send {
+    /// Success only means that it was sent.
+    async fn act(&mut self, action: PtzAction) -> Result<()>;
+}
+
+#[async_trait]
+pub trait Ptz: Send + Sync {
+    async fn open(&self, channel: ChannelId) -> Result<Box<dyn PtzSession>>;
+}
+
 pub trait Device: Send + Sync {
     fn info(&self) -> &DeviceInfo;
 
     fn live(&self) -> Option<&dyn Live> {
+        None
+    }
+
+    fn ptz(&self) -> Option<&dyn Ptz> {
         None
     }
 }

@@ -1,6 +1,10 @@
-//! Which channels of a device are shown, and in what order.
+//! What the user chose for the channels of a device.
+
+use std::collections::BTreeMap;
 
 use serde::{Deserialize, Serialize};
+
+use crate::Camera;
 
 /// Refers to channels by id. Those it does not mention, such as a camera installed
 /// later, are shown after the others.
@@ -11,6 +15,8 @@ pub struct Layout {
     pub hidden: Vec<u16>,
     /// 0 shows every channel in one page.
     pub per_page: u16,
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    pub cameras: BTreeMap<u16, Camera>,
 }
 
 impl Layout {

@@ -5,7 +5,7 @@ use std::collections::HashMap;
 use std::rc::Rc;
 use std::sync::Arc;
 
-use nvr_core::{Layout, Registry, SavedDevice, Secrets};
+use nvr_core::{Camera, CameraSetup, Diagonals, Layout, Models, Registry, SavedDevice, Secrets};
 use nvr_device::{Credentials, Device, Driver, Endpoint, Error, Found};
 use slint::{ComponentHandle, JoinHandle, ModelRc, SharedString, VecModel, Weak};
 use tokio::sync::mpsc;
@@ -73,6 +73,53 @@ impl Devices {
         window.on_toggle_channel({
             let this = this.clone();
             move |i| this.arrange(|layout, ids| layout.toggle(ids[i as usize]))
+        });
+        window.on_configure({
+            let this = this.clone();
+            move |i| {
+                if let Some(window) = this.window.upgrade() {
+                    this.player.borrow_mut().configure(&window, i as usize);
+                }
+            }
+        });
+        window.on_change_setup({
+            let this = this.clone();
+            move |new| {
+                this.configure(|camera, told, models| {
+                    let setup = CameraSetup {
+                        moves: Some(new.moves),
+                        diagonals: match new.diagonals {
+                            1 => Diagonals::Direct,
+                            2 => Diagonals::Turns,
+                            _ => Diagonals::None,
+                        },
+                        zoom: new.zoom,
+                        focus: new.focus,
+                    };
+                    // Whoever says that a camera moves wants to move it.
+                    if new.moves && camera.setup(told, models).moves != Some(true) {
+                        camera.open = true;
+                    }
+                    camera.change(told, models, setup);
+                });
+            }
+        });
+        window.on_set_model({
+            let this = this.clone();
+            move |name| this.configure(|camera, told, models| camera.set_model(told, models, &name))
+        });
+        window.on_set_own({
+            let this = this.clone();
+            move |own| this.configure(|camera, told, models| camera.set_own(told, models, own))
+        });
+        window.on_set_moving({
+            let this = this.clone();
+            move |open| {
+                let Some(id) = this.player.borrow().enlarged_channel().map(|c| c.id.0) else {
+                    return;
+                };
+                this.arrange(|layout, _| layout.cameras.entry(id).or_default().open = open);
+            }
         });
         window.on_move_channel({
             let this = this.clone();
@@ -154,6 +201,7 @@ impl Devices {
         self.advance();
         window.set_busy(false);
         match window.get_page() {
+            Page::Viewer if window.get_configuring() => window.set_configuring(false),
             Page::Viewer if window.get_arranging() => window.set_arranging(false),
             Page::Viewer if window.get_immersive() => {
                 crate::set_immersive(window, &self.player, false);
@@ -178,20 +226,37 @@ impl Devices {
 
     /// Changes which channels are shown, and saves it.
     fn arrange(&self, change: impl FnOnce(&mut Layout, &[u16])) {
+        let ids = self.player.borrow().channel_ids();
+        self.change(|layout, _| change(layout, &ids));
+    }
+
+    /// Changes the settings of one camera, or of its model, and saves them.
+    fn configure(&self, change: impl FnOnce(&mut Camera, Option<&str>, &mut Models)) {
+        let Some((id, told)) = self.player.borrow().configured() else { return };
+        self.change(|layout, models| {
+            change(layout.cameras.entry(id).or_default(), told.as_deref(), models);
+        });
+    }
+
+    fn change(&self, change: impl FnOnce(&mut Layout, &mut Models)) {
         let Some(window) = self.window.upgrade() else { return };
         let mut player = self.player.borrow_mut();
-        let mut layout = player.layout().clone();
-        change(&mut layout, &player.channel_ids());
-        player.set_layout(&window, layout.clone());
+        let (mut layout, mut models) = (player.layout().clone(), player.models().clone());
+        change(&mut layout, &mut models);
+        player.change(&window, layout.clone(), models.clone());
 
         let saved = self.current.borrow().as_ref().and_then(|id| self.find(id));
-        if let Some(device) = saved
-            && let Ok(registry) = self.registry.borrow_mut().as_mut()
-        {
-            let result = registry.save(SavedDevice { layout, ..device });
-            let message = result.err().map(|e| format!("Could not save: {e}"));
-            window.set_message(message.unwrap_or_default().into());
+        let mut registry = self.registry.borrow_mut();
+        let Ok(registry) = registry.as_mut() else { return };
+        let mut result = Ok(());
+        if *registry.models() != models {
+            result = registry.save_models(models);
         }
+        if let Some(device) = saved.filter(|d| d.layout != layout) {
+            result = result.and(registry.save(SavedDevice { layout, ..device }).map(drop));
+        }
+        let message = result.err().map(|e| format!("Could not save: {e}"));
+        window.set_message(message.unwrap_or_default().into());
     }
 
     /// Lists the devices on the local network that the user can add.
@@ -456,7 +521,9 @@ impl Devices {
         focus: Option<usize>,
     ) {
         let layout = saved.map(|s| s.layout.clone()).unwrap_or_default();
-        self.player.borrow_mut().open(window, device, layout, focus);
+        let registry = self.registry.borrow();
+        let models = registry.as_ref().map(|r| r.models().clone()).unwrap_or_default();
+        self.player.borrow_mut().open(window, device, layout, models, focus);
         *self.current.borrow_mut() = saved.map(|s| s.id.clone());
         window.set_message("".into());
         window.set_device_name(name.into());
@@ -532,8 +599,10 @@ mod tests {
     use std::sync::atomic::AtomicBool;
     use std::time::Duration;
 
-    use nvr_device::{Channel, ChannelId, DeviceInfo};
+    use nvr_device::{Channel, ChannelId, DeviceInfo, Move, Ptz, PtzAction, PtzSession};
     use slint::Model;
+
+    use crate::Setup;
 
     use super::*;
 
@@ -541,9 +610,33 @@ mod tests {
     struct FakeDriver;
     struct FakeDevice(DeviceInfo);
 
+    /// What the cameras were told to do.
+    static MOVES: Mutex<Vec<(u16, PtzAction)>> = Mutex::new(vec![]);
+
+    struct FakePtz(u16);
+
+    #[async_trait::async_trait]
+    impl PtzSession for FakePtz {
+        async fn act(&mut self, action: PtzAction) -> Result<(), Error> {
+            MOVES.lock().unwrap().push((self.0, action));
+            Ok(())
+        }
+    }
+
+    #[async_trait::async_trait]
+    impl Ptz for FakeDevice {
+        async fn open(&self, channel: ChannelId) -> Result<Box<dyn PtzSession>, Error> {
+            Ok(Box::new(FakePtz(channel.0)))
+        }
+    }
+
     impl Device for FakeDevice {
         fn info(&self) -> &DeviceInfo {
             &self.0
+        }
+
+        fn ptz(&self) -> Option<&dyn Ptz> {
+            Some(self)
         }
     }
 
@@ -557,7 +650,14 @@ mod tests {
             match endpoint.credentials.password.as_str() {
                 "slow" => std::future::pending().await,
                 "right" => {
-                    let channel = |i| Channel { id: ChannelId(i), name: format!("Cam {i}") };
+                    // Only the last one tells that it moves, and the others nothing.
+                    let channel = |i| Channel {
+                        id: ChannelId(i),
+                        name: format!("Cam {i}"),
+                        model: (i == 5).then(|| "Dome".into()),
+                        moves: (i == 5).then_some(true),
+                        presets: if i == 5 { vec![1, 4] } else { vec![] },
+                    };
                     let channels = (0..6).map(channel).collect();
                     Ok(Arc::new(FakeDevice(DeviceInfo { model: "".into(), channels })))
                 }
@@ -716,6 +816,81 @@ mod tests {
         assert!(!w.get_immersive());
     }
 
+    /// With "Cam 5" enlarged. Leaves it so.
+    async fn motors(w: &Main) {
+        use i_slint_backend_testing::ElementHandle;
+        use slint::platform::{PointerEventButton, WindowEvent};
+        let find = |label: &str| ElementHandle::find_by_accessible_label(w, label).next();
+        let press = |label: &str| find(label).unwrap().invoke_accessible_default_action();
+        let done = || MOVES.lock().unwrap().clone();
+
+        assert!(w.get_can_move() && !w.get_moving());
+        assert!(find("Move camera up").is_none());
+        press("Move the camera");
+        until("buttons", || find("Move camera up").is_some()).await;
+        assert!(find("Focus nearer").is_none(), "nobody said it has one");
+        press("Go to position 4");
+        until("position", || done() == [(5, PtzAction::GoTo(4))]).await;
+
+        // Moves while the button is held.
+        let up = find("Move camera up").unwrap();
+        let (at, size) = (up.absolute_position(), up.size());
+        let position =
+            slint::LogicalPosition::new(at.x + size.width / 2.0, at.y + size.height / 2.0);
+        let button = PointerEventButton::Left;
+        let hold = || w.window().dispatch_event(WindowEvent::PointerPressed { position, button });
+        let release =
+            || w.window().dispatch_event(WindowEvent::PointerReleased { position, button });
+        hold();
+        until("start", || done().last() == Some(&(5, PtzAction::Start(Move::Up, 5)))).await;
+        release();
+        until("stop", || done().last() == Some(&(5, PtzAction::Stop(Move::Up)))).await;
+        assert_eq!(done().len(), 3);
+
+        // Another camera takes the place of the one moving.
+        hold();
+        until("start", || done().len() == 4).await;
+        w.invoke_step(false);
+        until("stop", || done().last() == Some(&(5, PtzAction::Stop(Move::Up)))).await;
+        release();
+        assert!(!w.get_can_move(), "nobody knows, so there are no buttons");
+        until("no buttons", || find("Move camera up").is_none()).await;
+        assert!(find("Move the camera").is_none());
+        // Until the user says so.
+        w.invoke_configure(3);
+        assert!(w.get_configuring() && w.get_setup().model.is_empty() && !w.get_setup().moves);
+        w.invoke_change_setup(Setup { moves: true, ..w.get_setup() });
+        assert!(w.get_can_move() && !w.get_has_focus());
+        assert!(w.get_moving(), "the controls open at once");
+        w.invoke_change_setup(Setup { focus: true, ..w.get_setup() });
+        until("focus button", || find("Focus nearer").is_some()).await;
+        press("Focus nearer");
+        until("focus", || done().last() == Some(&(3, PtzAction::Stop(Move::FocusNear)))).await;
+        assert!(find("Move up and left").is_none());
+        w.invoke_change_setup(Setup { diagonals: 2, ..w.get_setup() });
+        until("diagonals", || find("Move up and left").is_some()).await;
+        press("Move up and left");
+        until("turns", || done().last() == Some(&(3, PtzAction::Stop(Move::Up)))).await;
+        assert_eq!(done()[7], (3, PtzAction::Start(Move::Left, 5)));
+
+        // The settings of a model are for all its cameras.
+        w.invoke_set_model("Dome".into());
+        assert!(!w.get_setup().own && w.get_has_focus(), "a new model starts like the camera");
+        w.invoke_change_setup(Setup { zoom: true, ..w.get_setup() });
+        w.invoke_configure(5);
+        assert!(w.get_setup().model == "Dome" && w.get_setup().zoom && w.get_setup().focus);
+        assert_eq!(w.get_models().iter().collect::<Vec<_>>(), ["No model", "Dome"]);
+        assert_eq!(w.get_setup().model_index, 1);
+        w.invoke_set_own(true);
+        w.invoke_change_setup(Setup { zoom: false, ..w.get_setup() });
+        w.invoke_configure(3);
+        assert!(w.get_setup().zoom, "the other was told to be different");
+        assert!(w.invoke_back_key() && !w.get_configuring());
+        w.invoke_step(true);
+        assert_eq!((w.get_focused().name.as_str(), done().len()), ("Cam 5", 10));
+        assert!(w.get_moving(), "each camera remembers whether its controls are open");
+    }
+
     async fn scenario(rt: &tokio::runtime::Runtime, dir: &Path) {
         let file = dir.join("devices.json");
         let vault = Arc::new(FakeVault::default());
@@ -792,6 +967,7 @@ mod tests {
         w.invoke_step(false);
         assert_eq!((w.get_enlarged(), w.get_position(), w.get_page_number()), (3, 3, 0));
         assert_eq!(w.get_focused().name, "Cam 5");
+        motors(&w).await;
         zoom(&w);
         w.invoke_back();
         assert_eq!(w.get_enlarged(), -1);
@@ -803,6 +979,14 @@ mod tests {
         w.invoke_save_device(true);
         until("viewer", || w.get_page() == Page::Viewer).await;
         assert_eq!(names(&w), ["Cam 0", "Cam 2", "Cam 3", "Cam 5"]);
+        w.invoke_configure(3);
+        assert!(w.get_setup().moves && w.get_setup().model == "Dome" && w.get_setup().zoom);
+        w.invoke_back();
+        w.invoke_select(3);
+        assert!(w.get_moving(), "left open");
+        w.invoke_select(0);
+        assert!(!w.get_moving() && !w.get_can_move());
+        w.invoke_select(-1);
         // A single camera is always enlarged, and going back leaves the device.
         for i in [0, 2, 3, 5] {
             w.invoke_toggle_channel(i);
