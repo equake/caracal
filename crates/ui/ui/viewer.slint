@@ -2,6 +2,7 @@
 
 import { Button, CheckBox, ComboBox, LineEdit, ListView, ScrollView } from "std-widgets.slint";
 import { Changes, DetailGroup, DetailList, Restart } from "details.slint";
+import { CopyPanel, Copies } from "copies.slint";
 import { Choice, ChoiceBox, IconButton, Message } from "common.slint";
 
 export struct Tile {
@@ -573,6 +574,7 @@ component DeviceDetails inherits Rectangle {
                 reading: root.reading-details;
                 problem: root.details-problem;
             }
+            if Copies.can && root.details.length > 0: CopyPanel { }
             if Changes.can-restart && root.details.length > 0: Restart { }
         }
     }

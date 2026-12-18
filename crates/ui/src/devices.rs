@@ -14,6 +14,8 @@ use tokio::sync::mpsc;
 use tokio::task::JoinSet;
 
 use crate::player::Player;
+
+mod copies;
 use crate::{Changes, DeviceEntry, Form, FoundEntry, Main, Page, Platform, Texts, language};
 
 const DEFAULT_USER: &str = "admin";
@@ -32,6 +34,7 @@ pub struct Devices {
     current: RefCell<Option<String>>,
     /// The search of the local network, while the form for a new device is open.
     search: RefCell<Option<JoinHandle<()>>>,
+    copies: RefCell<copies::CopyState>,
 }
 
 impl Devices {
@@ -57,7 +60,9 @@ impl Devices {
             epoch: Cell::new(0),
             current: RefCell::default(),
             search: RefCell::default(),
+            copies: RefCell::default(),
         });
+        this.attach_copies(window);
         this.show_list(window);
 
         let on = |action: fn(&Rc<Self>, &Main)| {
@@ -99,7 +104,10 @@ impl Devices {
                 }
             }
         });
-        window.on_open_details(on(|this, window| this.player.borrow_mut().open_details(window)));
+        window.on_open_details(on(|this, window| {
+            this.player.borrow_mut().open_details(window);
+            this.open_copies(window);
+        }));
         window.global::<Changes>().on_save({
             let this = this.clone();
             move |group, item, typed, chosen| this.change_device((group, item), &typed, chosen)
@@ -295,9 +303,7 @@ impl Devices {
         changes.set_problem("".into());
         changes.set_saving(true);
 
-        let folder = self.platform.registry.with_file_name("backups");
-        let whose = self.current.borrow().clone();
-        let whose = whose.unwrap_or_else(|| format!("at {}", window.get_device_name()));
+        let (folder, whose) = self.backups(&window);
         let run = self.platform.runtime.spawn({
             let (device, change) = (device.clone(), change.clone());
             async move {
@@ -742,7 +748,7 @@ mod tests {
     };
     use slint::Model;
 
-    use crate::Setup;
+    use crate::{Copies, Setup};
 
     use super::*;
 
@@ -837,6 +843,36 @@ mod tests {
         async fn restart(&self) -> Result<(), Error> {
             RESTARTS.fetch_add(1, Ordering::Relaxed);
             Ok(())
+        }
+
+        fn copies(&self) -> bool {
+            true
+        }
+
+        /// Only of the name of camera 4.
+        async fn copy(&self) -> Result<Vec<u8>, Error> {
+            Ok(NAME.lock().unwrap().clone().into_bytes())
+        }
+
+        async fn compare(&self, copy: &[u8]) -> Result<Vec<nvr_device::Part>, Error> {
+            let copy = String::from_utf8(copy.to_vec()).map_err(|_| Error::WrongCopy)?;
+            if copy == *NAME.lock().unwrap() {
+                return Ok(vec![]);
+            }
+            let (topic, channel) = (Some(Topic::Camera), Some(ChannelId(3)));
+            Ok(vec![nvr_device::Part { id: "Names".into(), topic, channel, differences: 1 }])
+        }
+
+        async fn put_back(
+            &self,
+            copy: &[u8],
+            parts: &[String],
+            keep: &Keep<'_>,
+        ) -> Result<Vec<(String, Result<Changed, Error>)>, Error> {
+            assert_eq!(parts, ["Names"]);
+            keep("Names", NAME.lock().unwrap().as_bytes()).map_err(Error::NotKept)?;
+            *NAME.lock().unwrap() = String::from_utf8(copy.to_vec()).unwrap();
+            Ok(vec![("Names".into(), Ok(Changed::Now))])
         }
     }
 
@@ -1186,6 +1222,36 @@ mod tests {
         press("Restart now");
         until("the restart", || w.get_notice().contains("restarting")).await;
         assert_eq!(RESTARTS.load(Ordering::Relaxed), 1);
+
+        // A copy, then another name, and the copy back.
+        let copies = w.global::<Copies>();
+        press("Put back a copy…");
+        until("no copies", || find("There are no copies of this device yet.").is_some()).await;
+        press("Cancel");
+        press("Save a copy now");
+        until("the copy", || w.get_notice().contains("copy of the settings was saved")).await;
+        // Changed somewhere else.
+        *NAME.lock().unwrap() = "Door".into();
+        press("Put back a copy…");
+        until("the copy listed", || copies.get_saved().row_count() == 1).await;
+        copies.invoke_compare(0);
+        until("what differs", || !copies.get_comparing()).await;
+        let parts = copies.get_parts();
+        assert_eq!(parts.row_count(), 1, "{}", copies.get_text());
+        assert_eq!(parts.row_data(0).unwrap().text, "Camera, camera 4 (values that change: 1)");
+        copies.invoke_choose(0, false);
+        copies.invoke_put_back();
+        assert!(!changes.get_saving(), "nothing chosen");
+        copies.invoke_choose(0, true);
+        press("Put back the chosen parts");
+        until("put back", || w.get_notice() == "The copy was put back.").await;
+        assert_eq!(*NAME.lock().unwrap(), "Gate");
+        copies.invoke_compare(0);
+        until("compared again", || !copies.get_comparing() && copies.get_text() != "").await;
+        assert_eq!(copies.get_parts().row_count(), 0);
+        assert_eq!(copies.get_text(), "The device already has all that is in this copy.");
+        // Before the change, and before putting the copy back, besides the copy itself.
+        assert_eq!(walk(&dir.join("backups")).len(), 3);
         w.set_showing_details(false);
         w.set_arranging(false);
         w.set_notice("".into());

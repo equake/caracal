@@ -66,7 +66,11 @@ the video (only to what the device says it can do), the detection of motion and 
 to record and its weekly schedule, the clock and what to do when the disk is full. Before a change, the app copies the
 old settings to the folder `backups`, next to its list of devices, and without that copy it
 changes nothing (the clock has none). Afterwards it reads them again, since some devices
-accept a change and ignore it. "About the device" also restarts it.
+accept a change and ignore it. "About the device" also restarts it, and saves whole copies
+of the settings (names, video, detection and recording, but not the network or the users)
+to `backups/<device>/whole copies`. To put one back, the app first shows the parts that
+differ, and you choose which ones; what the device had is copied first, as before a change.
+A copy only goes back to a device of the same model and number of channels.
 `cargo run -p nvr-driver-xmeye --example details [camera]` prints the same.
 
 While a device is open, a camera with something going on gets an orange outline that says

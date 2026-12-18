@@ -279,7 +279,7 @@ impl Player {
     }
 
     /// About a channel, or else the device.
-    fn read_details(&mut self, window: &Main, channel: Option<ChannelId>) {
+    pub fn read_details(&mut self, window: &Main, channel: Option<ChannelId>) {
         self.forget_details(window);
         let Some(device) = self.device.clone().filter(|d| d.details().is_some()) else { return };
         window.set_reading_details(true);

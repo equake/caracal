@@ -38,6 +38,46 @@ pub trait Details: Send + Sync {
     async fn restart(&self) -> Result<()> {
         Err(Error::Unsupported)
     }
+
+    /// Whether the device can copy its settings and put them back.
+    fn copies(&self) -> bool {
+        false
+    }
+
+    /// All the settings that [`put_back`](Self::put_back) can put back, in a format of the
+    /// driver's own. Leaves out what it must not touch, such as the network and the users.
+    async fn copy(&self) -> Result<Vec<u8>> {
+        Err(Error::Unsupported)
+    }
+
+    /// Which parts of a copy differ from the device. Changes nothing. A copy from another
+    /// kind of device, or damaged, is [`Error::WrongCopy`].
+    async fn compare(&self, _copy: &[u8]) -> Result<Vec<Part>> {
+        Err(Error::Unsupported)
+    }
+
+    /// Puts back the parts of a copy named by their `id`, as [`change`](Self::change) does
+    /// with one value, and says how each went.
+    async fn put_back(
+        &self,
+        _copy: &[u8],
+        _parts: &[String],
+        _keep: &Keep<'_>,
+    ) -> Result<Vec<(String, Result<Changed>)>> {
+        Err(Error::Unsupported)
+    }
+}
+
+/// Of a copy of the settings.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Part {
+    pub id: String,
+    /// What it is about, if it is one of the topics people know.
+    pub topic: Option<Topic>,
+    /// `None` for all of them, or for the device itself.
+    pub channel: Option<ChannelId>,
+    /// How many values would change.
+    pub differences: usize,
 }
 
 #[derive(Debug, Clone, PartialEq)]

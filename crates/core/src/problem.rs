@@ -20,6 +20,8 @@ pub enum Problem {
     Ignored,
     /// There is no copy of the old settings, so nothing was changed.
     NotKept(String),
+    /// Damaged, or of another kind of device.
+    WrongCopy,
     Other(String),
 }
 
@@ -36,6 +38,7 @@ impl From<&Error> for Problem {
             Error::Outdated => Self::Outdated,
             Error::Ignored => Self::Ignored,
             Error::NotKept(e) => Self::NotKept(e.to_string()),
+            Error::WrongCopy => Self::WrongCopy,
             Error::Protocol(e) => Self::Other(e.clone()),
         }
     }

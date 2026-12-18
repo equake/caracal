@@ -135,7 +135,7 @@ fn now() -> DateTime {
     }
 }
 
-fn title(t: &Texts, topic: Topic) -> SharedString {
+pub fn title(t: &Texts, topic: Topic) -> SharedString {
     match topic {
         Topic::Device => t.invoke_topic_device(),
         Topic::Camera => t.invoke_topic_camera(),

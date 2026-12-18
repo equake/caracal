@@ -22,7 +22,7 @@ const CLOCK_TOLERANCE: i64 = 30;
 /// In kbps, for one stream.
 const MAX_RATE: u64 = 16384;
 /// Before reading again something that was changed.
-const RECHECK: Duration = Duration::from_secs(1);
+pub(crate) const RECHECK: Duration = Duration::from_secs(1);
 
 #[async_trait]
 impl dev::Details for XmeyeDevice {
@@ -112,6 +112,27 @@ impl dev::Details for XmeyeDevice {
             Ok(_) | Err(dvrip::Error::Io(_)) => Ok(()),
             Err(e) => Err(convert(e)),
         }
+    }
+
+    fn copies(&self) -> bool {
+        true
+    }
+
+    async fn copy(&self) -> dev::Result<Vec<u8>> {
+        self.copy_settings().await
+    }
+
+    async fn compare(&self, copy: &[u8]) -> dev::Result<Vec<dev::Part>> {
+        self.compare_settings(copy).await
+    }
+
+    async fn put_back(
+        &self,
+        copy: &[u8],
+        parts: &[String],
+        keep: &dev::Keep<'_>,
+    ) -> dev::Result<Vec<(String, dev::Result<Changed>)>> {
+        self.put_back_settings(copy, parts, keep).await
     }
 }
 
@@ -527,7 +548,7 @@ impl<'a> Reader<'a> {
 }
 
 /// Assigning through `[]` would panic if the device sends something else.
-fn take(from: &mut Json, index: impl serde_json::value::Index) -> Json {
+pub(crate) fn take(from: &mut Json, index: impl serde_json::value::Index) -> Json {
     from.get_mut(index).map(Json::take).unwrap_or_default()
 }
 
