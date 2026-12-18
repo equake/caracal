@@ -17,6 +17,7 @@ use crate::player::Player;
 
 mod copies;
 mod raw;
+mod recordings;
 use crate::{Changes, DeviceEntry, Form, FoundEntry, Main, Page, Platform, Texts, language};
 
 const DEFAULT_USER: &str = "admin";
@@ -37,6 +38,7 @@ pub struct Devices {
     search: RefCell<Option<JoinHandle<()>>>,
     copies: RefCell<copies::CopyState>,
     raw: RefCell<raw::RawState>,
+    recordings: RefCell<recordings::RecordingState>,
 }
 
 impl Devices {
@@ -64,7 +66,9 @@ impl Devices {
             search: RefCell::default(),
             copies: RefCell::default(),
             raw: RefCell::default(),
+            recordings: RefCell::default(),
         });
+        this.attach_recordings(window);
         this.attach_copies(window);
         this.attach_raw(window);
         this.show_list(window);
@@ -245,6 +249,9 @@ impl Devices {
             Page::Viewer if window.get_showing_details() => window.set_showing_details(false),
             Page::Viewer if window.get_arranging() => window.set_arranging(false),
             Page::Viewer if window.get_showing_alarms() => window.set_showing_alarms(false),
+            Page::Viewer if window.global::<crate::Recordings>().get_showing() => {
+                window.global::<crate::Recordings>().set_showing(false);
+            }
             Page::Viewer if window.get_immersive() => {
                 crate::set_immersive(window, &self.player, false);
             }
@@ -671,6 +678,7 @@ impl Devices {
         let registry = self.registry.borrow();
         let models = registry.as_ref().map(|r| r.models().clone()).unwrap_or_default();
         self.player.borrow_mut().open(window, device, layout, models, focus);
+        self.reset_recordings(window);
         *self.current.borrow_mut() = saved.map(|s| s.id.clone());
         window.set_message("".into());
         window.set_device_name(name.into());
@@ -804,6 +812,39 @@ mod tests {
 
         fn raw(&self) -> Option<&dyn nvr_device::Raw> {
             Some(self)
+        }
+
+        fn recordings(&self) -> Option<&dyn nvr_device::Recordings> {
+            Some(self)
+        }
+    }
+
+    /// Camera 4 recorded on the 2nd of every month, twice.
+    #[async_trait::async_trait]
+    impl nvr_device::Recordings for FakeDevice {
+        async fn days(&self, _: ChannelId, _: u16, _: u8) -> Result<Vec<u8>, Error> {
+            Ok(vec![2])
+        }
+
+        async fn find(
+            &self,
+            channel: ChannelId,
+            from: nvr_device::DateTime,
+            _: nvr_device::DateTime,
+        ) -> Result<Vec<nvr_device::Recording>, Error> {
+            if channel.0 != 4 || from.day != 2 {
+                return Ok(vec![]);
+            }
+            let at = |hour| nvr_device::DateTime { hour, ..from };
+            let file = |hour, kind| nvr_device::Recording {
+                id: format!("{hour}"),
+                from: at(hour),
+                to: at(hour + 6),
+                kind,
+                bytes: Some(10 << 20),
+            };
+            use nvr_device::RecordingKind::*;
+            Ok(vec![file(0, Continuous), file(12, Motion)])
         }
     }
 
@@ -1357,6 +1398,35 @@ mod tests {
         assert!(w.get_tiles().iter().all(|t| t.alarm.is_empty()));
     }
 
+    /// Of camera 4.
+    async fn recordings(w: &Main) {
+        use i_slint_backend_testing::ElementHandle;
+        let find = |label: &str| ElementHandle::find_by_accessible_label(w, label).next();
+        let recordings = w.global::<crate::Recordings>();
+        // By its place in the device.
+        w.invoke_open_alarm(4);
+        assert!(w.get_enlarged() >= 0);
+        until("the button", || find("Recordings").is_some()).await;
+        find("Recordings").unwrap().invoke_accessible_default_action();
+        assert!(recordings.get_showing());
+        until("the marks", || recordings.get_recorded().row_count() > 0).await;
+        assert!(recordings.get_recorded().row_data(1).unwrap(), "the 2nd");
+        assert!(!recordings.get_recorded().row_data(0).unwrap());
+        assert!(!recordings.get_can_next());
+        find("Previous month").unwrap().invoke_accessible_default_action();
+        assert!(recordings.get_can_next());
+        until("the marks again", || recordings.get_recorded().row_count() > 0).await;
+        find("2").unwrap().invoke_accessible_default_action();
+        until("the files", || !recordings.get_reading()).await;
+        let files = recordings.get_files();
+        assert_eq!(files.row_count(), 2, "{}", recordings.get_problem());
+        assert_eq!(files.row_data(1).unwrap().when, "12:00:00 – 18:00:00");
+        assert_eq!(files.row_data(1).unwrap().what, "Motion · 10 MB");
+        assert_eq!(recordings.get_spans().row_data(1).unwrap().from, 0.5);
+        assert!(w.invoke_back_key() && !recordings.get_showing());
+        w.invoke_select(-1);
+    }
+
     async fn scenario(rt: &tokio::runtime::Runtime, dir: &Path) {
         let file = dir.join("devices.json");
         let vault = Arc::new(FakeVault::default());
@@ -1466,6 +1536,7 @@ mod tests {
         w.invoke_select(0);
         assert!(!w.get_moving() && !w.get_can_move());
         w.invoke_select(-1);
+        recordings(&w).await;
         // A single camera is always enlarged, and going back leaves the device.
         for i in [0, 2, 3, 5] {
             w.invoke_toggle_channel(i);

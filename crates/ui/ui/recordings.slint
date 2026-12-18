@@ -1,0 +1,210 @@
+// What the device recorded from the enlarged camera: a calendar, the day and its files.
+
+import { ListView } from "std-widgets.slint";
+import { IconButton, Message } from "common.slint";
+
+// Part of the day, from 0 to 1.
+export struct DaySpan {
+    from: float,
+    to: float,
+    kind: int,
+}
+
+export struct FileRow {
+    when: string,
+    what: string,
+    kind: int,
+}
+
+export global Recordings {
+    in property <bool> can;
+    in-out property <bool> showing;
+    in property <string> camera;
+    in property <string> month;
+    // Empty days before the first, for weeks that start on Sunday.
+    in property <int> offset;
+    in property <int> length;
+    // The days after it are still to come.
+    in property <int> last;
+    in property <[bool]> recorded;
+    in property <bool> can-next;
+    in property <int> day;
+    in property <string> day-title;
+    in property <bool> reading;
+    in property <string> problem;
+    in property <[DaySpan]> spans;
+    in property <[FileRow]> files;
+    callback open;
+    callback step-month(/* forward */ bool);
+    callback choose(int);
+    callback play(int);
+
+    public pure function color(kind: int) -> color {
+        kind == 1 ? #f0a030 : kind == 2 ? #e05050 : kind == 3 ? #50b070 : kind == 4 ? #8890a0 : #4a7fd0
+    }
+}
+
+component DayCell inherits Rectangle {
+    in property <int> n;
+    property <bool> exists: root.n >= 1 && root.n <= Recordings.length;
+    property <bool> recorded: root.exists && Recordings.recorded[root.n - 1];
+    property <bool> chosen: root.exists && root.n == Recordings.day;
+    property <bool> enabled: root.exists && root.n <= Recordings.last;
+    height: 34px;
+    border-radius: 4px;
+    background: root.chosen ? #b8c4e0 : root.recorded ? #2c3b55 : touch.has-hover && root.enabled ? #30363c : transparent;
+    accessible-role: button;
+    accessible-label: root.exists ? root.n : "";
+    accessible-enabled: root.enabled;
+    accessible-checked: root.chosen;
+    accessible-action-default => { touch.clicked(); }
+    touch := TouchArea {
+        enabled: root.enabled;
+        clicked => { Recordings.choose(root.n); }
+    }
+    if root.exists: Text {
+        text: root.n;
+        color: root.chosen ? #181b1e : root.enabled ? white : #5a626a;
+        font-weight: root.recorded ? 700 : 400;
+        horizontal-alignment: center;
+        vertical-alignment: center;
+    }
+}
+
+export component RecordingList inherits Rectangle {
+    background: #181b1e;
+    VerticalLayout {
+        padding: 10px;
+        spacing: 8px;
+        Text {
+            text: @tr("Recordings of {}", Recordings.camera);
+            color: white;
+            font-size: 16px;
+            overflow: elide;
+        }
+        HorizontalLayout {
+            spacing: 4px;
+            IconButton {
+                label: @tr("Previous month");
+                icon: "M 15 6 L 8 12 L 15 18";
+                clicked => { Recordings.step-month(false); }
+            }
+            Text {
+                text: Recordings.month;
+                color: white;
+                horizontal-alignment: center;
+                vertical-alignment: center;
+                horizontal-stretch: 1;
+            }
+            IconButton {
+                label: @tr("Next month");
+                icon: "M 9 6 L 16 12 L 9 18";
+                enabled: Recordings.can-next;
+                clicked => { Recordings.step-month(true); }
+            }
+        }
+        HorizontalLayout {
+            spacing: 2px;
+            for name in [@tr("Sun"), @tr("Mon"), @tr("Tue"), @tr("Wed"), @tr("Thu"), @tr("Fri"), @tr("Sat")]: Text {
+                text: name;
+                color: #9aa4ad;
+                font-size: 12px;
+                horizontal-alignment: center;
+                horizontal-stretch: 1;
+            }
+        }
+        VerticalLayout {
+            spacing: 2px;
+            vertical-stretch: 0;
+            for week in 6: HorizontalLayout {
+                spacing: 2px;
+                visible: week * 7 - Recordings.offset < Recordings.length;
+                height: self.visible ? 34px : 0px;
+                for weekday in 7: DayCell {
+                    horizontal-stretch: 1;
+                    n: week * 7 + weekday - Recordings.offset + 1;
+                }
+            }
+        }
+        if Recordings.problem != "": Message { text: Recordings.problem; }
+        if Recordings.day > 0: Text {
+            text: Recordings.day-title;
+            color: white;
+        }
+        if Recordings.day > 0: VerticalLayout {
+            spacing: 2px;
+            vertical-stretch: 0;
+            Rectangle {
+                height: 24px;
+                border-radius: 3px;
+                background: #24282c;
+                clip: true;
+                for span in Recordings.spans: Rectangle {
+                    x: parent.width * span.from;
+                    width: max(1px, parent.width * (span.to - span.from));
+                    background: Recordings.color(span.kind);
+                }
+            }
+            HorizontalLayout {
+                for hour in ["0", "6", "12", "18", "24"]: Text {
+                    text: hour;
+                    color: #9aa4ad;
+                    font-size: 11px;
+                    horizontal-stretch: 1;
+                    horizontal-alignment: hour == "0" ? left : hour == "24" ? right : center;
+                }
+            }
+        }
+        if Recordings.day > 0 && Recordings.reading: Text {
+            text: @tr("Reading from the device…");
+            color: #9aa4ad;
+        }
+        if Recordings.day > 0 && !Recordings.reading && Recordings.problem == "" && Recordings.files.length == 0: Text {
+            text: @tr("Nothing recorded on this day.");
+            color: #9aa4ad;
+        }
+        if Recordings.day == 0: Text {
+            text: @tr("Days in blue have recordings.");
+            color: #9aa4ad;
+            wrap: word-wrap;
+        }
+        ListView {
+            vertical-stretch: 1;
+            for file[i] in Recordings.files: Rectangle {
+                height: 40px;
+                border-radius: 4px;
+                background: touch.has-hover ? #24282c : transparent;
+                accessible-role: button;
+                accessible-label: file.when + " " + file.what;
+                accessible-action-default => { touch.clicked(); }
+                touch := TouchArea {
+                    clicked => { Recordings.play(i); }
+                }
+                Rectangle {
+                    x: 0;
+                    width: 3px;
+                    height: 28px;
+                    background: Recordings.color(file.kind);
+                }
+                HorizontalLayout {
+                    padding-left: 12px;
+                    padding-right: 8px;
+                    spacing: 8px;
+                    Text {
+                        text: file.when;
+                        color: white;
+                        vertical-alignment: center;
+                    }
+                    Text {
+                        text: file.what;
+                        color: #9aa4ad;
+                        vertical-alignment: center;
+                        horizontal-alignment: right;
+                        horizontal-stretch: 1;
+                        overflow: elide;
+                    }
+                }
+            }
+        }
+    }
+}

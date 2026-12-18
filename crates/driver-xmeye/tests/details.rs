@@ -484,3 +484,46 @@ async fn leaves_out_what_it_refuses() {
     assert!(parsed["Parts"]["Detect.HumanDetectionDVR"].is_null());
     assert_eq!(details.compare(&copy).await.unwrap(), []);
 }
+
+#[tokio::test]
+async fn finds_recordings() {
+    use nvr_device::RecordingKind;
+    let device = start(Settings::default()).await;
+    let recordings = device.recordings().unwrap();
+    assert_eq!(recordings.days(ChannelId(0), 2025, 12).await.unwrap(), [30, 31]);
+    assert!(recordings.days(ChannelId(0), 2025, 11).await.unwrap().is_empty());
+    let at = |day, hour, minute| DateTime { year: 2025, month: 12, day, hour, minute, second: 0 };
+    let end = DateTime { hour: 23, minute: 59, second: 59, ..at(31, 0, 0) };
+    // More than one page.
+    let day = recordings.find(ChannelId(1), at(31, 0, 0), end).await.unwrap();
+    assert_eq!(day.len(), 92);
+    assert_eq!(day[0].from, at(31, 0, 0));
+    assert_eq!(day[1].kind, RecordingKind::Motion);
+    assert_eq!(day[0].bytes, Some(10 << 20));
+    assert!(day.windows(2).all(|w| w[0].from < w[1].from));
+    assert!(!day.iter().any(|r| r.from.hour == 12));
+    let some = recordings.find(ChannelId(1), at(31, 10, 5), at(31, 10, 40)).await.unwrap();
+    assert_eq!(some.iter().map(|r| r.from.minute).collect::<Vec<_>>(), [0, 15, 30]);
+    assert!(recordings.find(ChannelId(2), at(31, 0, 0), end).await.unwrap().is_empty());
+}
+
+/// On a real device, only reads: the days of this month with recordings, and those of the
+/// last one of them, on channel `CARACAL_CHANNEL` (0 if not set).
+#[tokio::test]
+#[ignore = "needs a real device"]
+async fn finds_recordings_of_a_real_device() {
+    let device = real_device().await;
+    let channel = ChannelId(std::env::var("CARACAL_CHANNEL").map_or(0, |c| c.parse().unwrap()));
+    let recordings = device.recordings().unwrap();
+    let now = chrono::Local::now();
+    let (year, month) = (now.year() as u16, now.month() as u8);
+    let days = recordings.days(channel, year, month).await.unwrap();
+    println!("days: {days:?}");
+    let day = days.last().copied().unwrap_or(now.day() as u8);
+    let at = |hour, minute, second| DateTime { year, month, day, hour, minute, second };
+    let found = recordings.find(channel, at(0, 0, 0), at(23, 59, 59)).await.unwrap();
+    println!("{} files on day {day}", found.len());
+    for r in found.iter().take(3).chain(found.iter().rev().take(2)) {
+        println!("{:?} {:?}-{:?} {:?} {:?}", r.kind, r.from, r.to, r.bytes, r.id.len());
+    }
+}

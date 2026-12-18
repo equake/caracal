@@ -244,7 +244,8 @@ pub enum Word {
     StopRecording,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+/// As the device's clock shows it, without a time zone. Sorts by time.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct DateTime {
     pub year: u16,
     pub month: u8,

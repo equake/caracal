@@ -22,6 +22,15 @@ export global Texts {
     public pure function changed-later() -> string { @tr("Saved. The device needs a restart to use it.") }
     public pure function restarting() -> string { @tr("The device is restarting. The cameras come back by themselves.") }
     public pure function cannot-restart(e: string) -> string { @tr("Could not restart it. {}", e) }
+    public pure function month-name(month: int) -> string { month == 1 ? @tr("January") : month == 2 ? @tr("February") : month == 3 ? @tr("March") : month == 4 ? @tr("April") : month == 5 ? @tr("May") : month == 6 ? @tr("June") : month == 7 ? @tr("July") : month == 8 ? @tr("August") : month == 9 ? @tr("September") : month == 10 ? @tr("October") : month == 11 ? @tr("November") : month == 12 ? @tr("December") : "" }
+    public pure function month-year(name: string, year: int) -> string { @tr("{} {}", name, year) }
+    public pure function day-title(day: int, name: string, year: int) -> string { @tr("{} {} {}", day, name, year) }
+    public pure function kind-continuous() -> string { @tr("Continuous") }
+    public pure function kind-motion() -> string { @tr("Motion") }
+    public pure function kind-alarm() -> string { @tr("Sensor") }
+    public pure function kind-manual() -> string { @tr("Manual") }
+    public pure function kind-other() -> string { @tr("Recording") }
+    public pure function cannot-find-recordings(e: string) -> string { @tr("Could not search the recordings. {}", e) }
     public pure function copy-saved() -> string { @tr("A copy of the settings was saved.") }
     public pure function cannot-copy(e: string) -> string { @tr("Could not make a copy. {}", e) }
     public pure function cannot-compare(e: string) -> string { @tr("Could not compare it with the device. {}", e) }

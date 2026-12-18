@@ -677,7 +677,7 @@ fn number(v: &Json) -> Option<u64> {
 }
 
 /// Such as "2026-12-17 14:03:05".
-fn date_time(s: &str) -> Option<DateTime> {
+pub(crate) fn date_time(s: &str) -> Option<DateTime> {
     let mut parts = s.trim().split(['-', ' ', ':']).map(|p| p.parse::<u16>().ok());
     let mut next = |min: u16, max: u16| parts.next()?.filter(|n| (min..=max).contains(n));
     Some(DateTime {
