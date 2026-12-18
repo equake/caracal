@@ -273,7 +273,7 @@ unsafe extern "C" fn pick_format(
 
 /// What precedes the first picture slice of an Annex B access unit: the parameter
 /// sets, if it is a key frame. `None` if it has no parameter sets.
-fn headers(unit: &[u8], hevc: bool) -> Option<&[u8]> {
+pub(crate) fn headers(unit: &[u8], hevc: bool) -> Option<&[u8]> {
     let mut has_sps = false;
     for (i, w) in unit.windows(4).enumerate() {
         let [0, 0, 1, header] = *w else { continue };

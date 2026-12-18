@@ -28,6 +28,17 @@ pub(super) struct RecordingState {
     skipping: Option<(i64, u32)>,
 }
 
+impl RecordingState {
+    pub(super) fn channel(&self) -> Option<ChannelId> {
+        self.channel
+    }
+
+    /// Of the day shown.
+    pub(super) fn file(&self, i: usize) -> Option<&Recording> {
+        self.files.get(i)
+    }
+}
+
 /// After the last tap on skip.
 const SKIP_WAIT: std::time::Duration = std::time::Duration::from_millis(500);
 

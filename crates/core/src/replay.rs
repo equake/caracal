@@ -397,7 +397,7 @@ impl Drop for Session {
 
 /// Frames per second, from the frames between key frames some seconds apart. Times have
 /// a resolution of a second.
-fn measure(samples: &mut VecDeque<(i64, u64)>, at: i64, sent: u64) -> Option<f64> {
+pub(crate) fn measure(samples: &mut VecDeque<(i64, u64)>, at: i64, sent: u64) -> Option<f64> {
     samples.push_back((at, sent));
     while samples.len() > 2 && samples.front().is_some_and(|(t, _)| at - t > MEASURE_MAX) {
         samples.pop_front();

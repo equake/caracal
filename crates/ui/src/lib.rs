@@ -9,7 +9,7 @@ mod week;
 
 use std::any::Any;
 use std::cell::RefCell;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -39,6 +39,17 @@ const REPAINT_FOCUSED: Duration = Duration::from_millis(33);
 /// where that is. Runs on a worker thread.
 pub type SavePicture = Arc<dyn Fn(&str, &[u8]) -> Result<String, String> + Send + Sync>;
 
+/// Where recordings are kept.
+pub struct Videos {
+    /// For files still being written.
+    pub folder: PathBuf,
+    /// Given a name without extension and a finished file, keeps it where the user finds
+    /// it, and returns where that is. Runs on a worker thread.
+    pub keep: KeepVideo,
+}
+
+pub type KeepVideo = Arc<dyn Fn(&str, &Path) -> Result<PathBuf, String> + Send + Sync>;
+
 /// What the interface needs from the platform.
 pub struct Platform {
     pub runtime: Handle,
@@ -50,6 +61,7 @@ pub struct Platform {
     /// Whatever the system requires to receive broadcasts, held during a search.
     pub search_permit: Option<Box<dyn Fn() -> Box<dyn Any>>>,
     pub save_picture: SavePicture,
+    pub videos: Videos,
     /// Called on entering and leaving full screen, if that takes more than the window.
     pub full_screen: Option<Box<dyn Fn(bool)>>,
 }

@@ -8,6 +8,7 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 mod pictures;
+mod videos;
 
 use std::env::var;
 use std::sync::Arc;
@@ -16,7 +17,7 @@ use anyhow::{Context, Result};
 use nvr_device::{Credentials, Endpoint};
 use nvr_driver_xmeye::XmeyeDriver;
 use nvr_secrets::Keychain;
-use nvr_ui::{Platform, Start};
+use nvr_ui::{Platform, Start, Videos};
 
 fn main() -> Result<()> {
     // Without a GPU, such as in a virtual machine, drawing on the CPU is better than
@@ -37,6 +38,7 @@ fn main() -> Result<()> {
         secrets: Arc::new(Keychain::new("caracal")),
         search_permit: None,
         save_picture: Arc::new(pictures::save),
+        videos: Videos { folder: videos::folder(), keep: Arc::new(videos::keep) },
         full_screen: None,
     };
     nvr_ui::run(platform, start)?;

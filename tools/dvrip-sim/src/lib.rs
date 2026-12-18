@@ -102,6 +102,8 @@ pub struct Settings {
     pub logins: Arc<std::sync::atomic::AtomicUsize>,
     /// Hangs up on a connection quiet for so long.
     pub hang_up_after: Option<Duration>,
+    /// Each playback takes the first: hangs up after so many frames.
+    pub cut_replays: Arc<Mutex<Vec<usize>>>,
 }
 
 /// Channel, name and whether it starts.
@@ -454,7 +456,17 @@ impl Sim {
         let clip = &self.main;
         let mut tick = tokio::time::interval(Duration::from_secs(1) / clip.fps);
         let count = (to.saturating_sub(from) * clip.fps) as usize;
+        let cut = {
+            let mut cuts = self.settings.cut_replays.lock().unwrap();
+            if cuts.is_empty() { None } else { Some(cuts.remove(0)) }
+        };
+        // A tone at 8000 samples per second, as cameras with a microphone record.
+        let mut samples = 0..;
+        let mut due = 0;
         for (n, (key, data)) in clip.frames.iter().cycle().take(count).enumerate() {
+            if cut == Some(n) {
+                return Ok(());
+            }
             if real_time {
                 tick.tick().await;
             }
@@ -471,6 +483,15 @@ impl Sim {
             }
             wire.extend(len);
             wire.extend(data);
+            due += 8000 / clip.fps;
+            while due >= 320 {
+                due -= 320;
+                wire.extend([0, 0, 1, 0xFA, 14, 2, 64, 1]);
+                wire.extend(samples.by_ref().take(320).map(|i: u32| {
+                    let t = (i % 8000) as f32 / 8000.0;
+                    alaw((t * 440.0 * std::f32::consts::TAU).sin() * 0.25)
+                }));
+            }
             for part in wire.chunks(8192) {
                 write(&mut tcp, 1426, part).await?;
             }

@@ -816,3 +816,27 @@ msgstr "Velocidade"
 
 msgid "The device sent no video of this recording."
 msgstr "O aparelho não enviou vídeo desta gravação."
+
+msgid "Download"
+msgstr "Baixar"
+
+msgid "Download this file"
+msgstr "Baixar este arquivo"
+
+msgid "Downloading {}"
+msgstr "Baixando {}"
+
+msgid "Downloading {} ({} more waiting)"
+msgstr "Baixando {} (mais {} na fila)"
+
+msgid "Stop downloading"
+msgstr "Parar o download"
+
+msgid "Downloaded"
+msgstr "Baixado"
+
+msgid "Video saved: {}"
+msgstr "Vídeo salvo: {}"
+
+msgid "Cannot download the video: {}"
+msgstr "Não foi possível baixar o vídeo: {}"

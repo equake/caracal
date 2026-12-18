@@ -4,6 +4,7 @@
 mod alarms;
 mod backup;
 mod camera;
+mod download;
 mod layout;
 mod live;
 mod password;
@@ -15,6 +16,7 @@ mod replay;
 pub use alarms::{Alarm, Alarms};
 pub use backup::{copies, keep, save_copy};
 pub use camera::{Camera, CameraSetup, Diagonals, Models};
+pub use download::{Download, Progress};
 pub use layout::{Layout, page};
 pub use live::{LiveView, State};
 pub use password::weak_password;

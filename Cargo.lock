@@ -3424,6 +3424,8 @@ dependencies = [
  "async-trait",
  "log",
  "nvr-device",
+ "nvr-driver-xmeye",
+ "nvr-dvrip-sim",
  "nvr-media",
  "serde",
  "serde_json",
@@ -3488,6 +3490,7 @@ dependencies = [
  "log",
  "nvr-device",
  "nvr-dvrip-sim",
+ "tempfile",
  "thiserror 2.0.21",
 ]
 

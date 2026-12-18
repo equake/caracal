@@ -16,6 +16,7 @@ use tokio::task::JoinSet;
 use crate::player::Player;
 
 mod copies;
+mod downloads;
 mod raw;
 mod recordings;
 use crate::{Changes, DeviceEntry, Form, FoundEntry, Main, Page, Platform, Texts, language};
@@ -39,6 +40,7 @@ pub struct Devices {
     copies: RefCell<copies::CopyState>,
     raw: RefCell<raw::RawState>,
     recordings: RefCell<recordings::RecordingState>,
+    downloads: RefCell<downloads::DownloadState>,
 }
 
 impl Devices {
@@ -67,8 +69,10 @@ impl Devices {
             copies: RefCell::default(),
             raw: RefCell::default(),
             recordings: RefCell::default(),
+            downloads: RefCell::default(),
         });
         this.attach_recordings(window);
+        this.attach_downloads(window);
         this.attach_copies(window);
         this.attach_raw(window);
         this.show_list(window);
@@ -1070,6 +1074,10 @@ mod tests {
             secrets: vault.clone(),
             search_permit: None,
             save_picture: Arc::new(|_, _| Err("no pictures here".into())),
+            videos: crate::Videos {
+                folder: std::env::temp_dir(),
+                keep: Arc::new(|_, _| Err("no videos here".into())),
+            },
             full_screen: None,
         };
         let player = Rc::new(RefCell::new(player));
