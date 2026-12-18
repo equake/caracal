@@ -1,4 +1,4 @@
-use nvr_device::Error;
+use nvr_device::{Error, Fault};
 
 /// Why something does not work, for the interface to put into words.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -20,6 +20,7 @@ pub enum Problem {
     Ignored,
     /// There is no copy of the old settings, so nothing was changed.
     NotKept(String),
+    BadText(Fault),
     /// Damaged, or of another kind of device.
     WrongCopy,
     Other(String),
@@ -38,6 +39,7 @@ impl From<&Error> for Problem {
             Error::Outdated => Self::Outdated,
             Error::Ignored => Self::Ignored,
             Error::NotKept(e) => Self::NotKept(e.to_string()),
+            Error::BadText(f) => Self::BadText(f.clone()),
             Error::WrongCopy => Self::WrongCopy,
             Error::Protocol(e) => Self::Other(e.clone()),
         }

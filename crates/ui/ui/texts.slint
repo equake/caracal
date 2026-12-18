@@ -5,6 +5,11 @@ export global Texts {
     public pure function error-unsupported() -> string { @tr("Not supported by this device") }
     public pure function error-ended() -> string { @tr("The device closed the connection") }
     public pure function error-connection(e: string) -> string { @tr("Connection error: {}", e) }
+    public pure function error-unreadable(line: int) -> string { @tr("This is not valid JSON, from line {} on.", line) }
+    public pure function error-shape(at: string) -> string { @tr("At {}: names cannot be added or removed, nor items of lists.", at) }
+    public pure function error-kind(at: string) -> string { @tr("At {}: the value must stay of the same kind (number, text, true or false).", at) }
+    public pure function error-too-long() -> string { @tr("The text is too long.") }
+    public pure function cannot-read-setting(what: string) -> string { @tr("Could not read it. {}", what) }
     public pure function error-wrong-copy() -> string { @tr("This copy is damaged, or of another kind of device.") }
     public pure function error-forbidden() -> string { @tr("This user is not allowed to do it.") }
     public pure function error-no-camera() -> string { @tr("No camera") }

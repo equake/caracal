@@ -1,0 +1,103 @@
+// The settings as the device keeps them, as text, for those who know them.
+
+import { Button, ComboBox, TextEdit } from "std-widgets.slint";
+import { Changes } from "details.slint";
+
+export global Raw {
+    in property <bool> can;
+    // Instead of the details.
+    in-out property <bool> showing;
+    in property <bool> reading;
+    in property <[string]> names;
+    in-out property <int> chosen: -1;
+    in-out property <string> text;
+    // What would change, after checking the text as it is now.
+    in property <[string]> changes;
+    in-out property <bool> checked;
+    in property <string> problem;
+    callback open;
+    callback choose(int);
+    callback check;
+    callback write;
+    callback undo;
+}
+
+export component OpenRaw inherits HorizontalLayout {
+    alignment: start;
+    Button {
+        text: @tr("Advanced settings…");
+        clicked => {
+            Raw.showing = true;
+            Raw.open();
+        }
+    }
+}
+
+export component RawEditor inherits VerticalLayout {
+    spacing: 8px;
+    Text {
+        text: @tr("As the device keeps them. Only values can be changed. A wrong one can make the device work badly, so what it had is copied first.");
+        color: #f0a030;
+        wrap: word-wrap;
+    }
+    if Raw.reading && Raw.names.length == 0: Text {
+        text: @tr("Reading from the device…");
+        color: #9aa4ad;
+    }
+    if Raw.names.length > 0: Text {
+        text: @tr("Which settings:");
+        color: #9aa4ad;
+    }
+    if Raw.names.length > 0: ComboBox {
+        model: Raw.names;
+        current-index: Raw.chosen;
+        enabled: !Changes.saving;
+        selected => { Raw.choose(self.current-index); }
+    }
+    if Raw.chosen >= 0: TextEdit {
+        height: 360px;
+        // Long lines scroll inside, instead of widening the panel.
+        preferred-width: 0px;
+        text <=> Raw.text;
+        enabled: !Raw.reading && !Changes.saving;
+        wrap: no-wrap;
+        font-size: 13px;
+        edited => { Raw.checked = false; }
+    }
+    if Raw.problem != "": Text {
+        text: Raw.problem;
+        color: #f07070;
+        wrap: word-wrap;
+    }
+    if Raw.checked: VerticalLayout {
+        spacing: 2px;
+        if Raw.changes.length == 0: Text { text: @tr("Nothing changed."); color: #9aa4ad; }
+        for change in Raw.changes: Text {
+            text: change;
+            color: white;
+            wrap: word-wrap;
+        }
+    }
+    if Raw.chosen >= 0: HorizontalLayout {
+        spacing: 8px;
+        alignment: start;
+        Button {
+            text: @tr("Check the changes");
+            enabled: !Raw.reading && !Changes.saving;
+            clicked => { Raw.check(); }
+        }
+        Button {
+            text: @tr("Change on the device");
+            enabled: Raw.checked && Raw.changes.length > 0 && !Changes.saving;
+            clicked => { Raw.write(); }
+        }
+    }
+    if Raw.chosen >= 0: HorizontalLayout {
+        alignment: start;
+        Button {
+            text: @tr("Undo my edits");
+            enabled: !Raw.reading && !Changes.saving;
+            clicked => { Raw.undo(); }
+        }
+    }
+}

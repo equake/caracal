@@ -89,6 +89,8 @@ pub struct Settings {
     pub ignores: bool,
     /// Asks for a restart.
     pub needs_restart: bool,
+    /// Names it does not let anyone read.
+    pub refused: Vec<String>,
 }
 
 /// Channel, name and whether it starts.
@@ -138,6 +140,9 @@ impl Sim {
                         json!({"Ret": 203, "SessionID": "0x00000000"})
                     };
                     write(&mut tcp, 1001, &text(&body)).await?;
+                }
+                1042 | 1048 if self.settings.refused.iter().any(|r| *r == req["Name"]) => {
+                    write(&mut tcp, id + 1, &text(&json!({"Ret": 107}))).await?;
                 }
                 1048 => {
                     let names = self.setting(&json!("ChannelTitle"));

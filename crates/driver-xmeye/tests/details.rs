@@ -420,3 +420,67 @@ async fn copies_a_real_device() {
     let differ = details.compare(&copy).await.unwrap();
     assert_eq!(differ, [], "it differs from itself");
 }
+
+#[tokio::test]
+async fn edits_the_text() {
+    let settings = Settings::default();
+    let (device, kept) = (start(settings.clone()).await, Kept::default());
+    let raw = device.raw().unwrap();
+    let names = raw.names().await.unwrap();
+    assert!(names.contains(&"Record".into()), "{names:?}");
+    assert!(names.contains(&"NetUse.DigitalEncode.[1]".into()));
+    assert!(!names.iter().any(|n| n.starts_with("NetWork") || n.starts_with("Record.")));
+    assert!(matches!(raw.read("NetWork.NetCommon").await, Err(Error::Unsupported)));
+
+    let from = raw.read("ChannelTitle").await.unwrap();
+    let to = from.replace("Cam 2", "Gate");
+    let changes = raw.compare(&from, &to).unwrap();
+    assert_eq!((changes[0].at.as_str(), changes[0].to.as_str()), ("[1]", "\"Gate\""));
+    let keep = |name: &str, data: &[u8]| {
+        kept.lock().unwrap().push((name.into(), serde_json::from_slice(data).unwrap()));
+        Ok(())
+    };
+    let bad = from.replace("\"Cam 2\"", "2");
+    assert!(matches!(raw.write("ChannelTitle", &from, &bad, &keep).await, Err(Error::BadText(_))));
+    assert_eq!(raw.write("ChannelTitle", &from, &to, &keep).await.unwrap(), Changed::Now);
+    assert_eq!(kept.lock().unwrap()[0].1, json!({"ChannelTitle": ["Cam 1", "Cam 2"]}));
+    assert_eq!(raw.read("ChannelTitle").await.unwrap(), to);
+    // What was read is no longer there.
+    let again = from.replace("Cam 2", "Door");
+    assert!(matches!(raw.write("ChannelTitle", &from, &again, &keep).await, Err(Error::Outdated)));
+    let net = r#"{"HostName": "x"}"#;
+    assert!(matches!(
+        raw.write("NetWork.NetCommon", net, net, &keep).await,
+        Err(Error::Unsupported)
+    ));
+    assert_eq!(kept.lock().unwrap().len(), 1);
+}
+
+/// On a real device, only reads: the names it has and the text of each.
+#[tokio::test]
+#[ignore = "needs a real device"]
+async fn reads_the_text_of_a_real_device() {
+    let device = real_device().await;
+    let raw = device.raw().unwrap();
+    for name in raw.names().await.unwrap() {
+        let text = raw.read(&name).await.unwrap();
+        assert_eq!(raw.compare(&text, &text).unwrap(), []);
+        println!("{name}: {} lines", text.lines().count());
+    }
+}
+
+#[tokio::test]
+async fn leaves_out_what_it_refuses() {
+    let refused = vec!["Detect.HumanDetectionDVR".into()];
+    let device = start(Settings { refused, ..Default::default() }).await;
+    let names = device.raw().unwrap().names().await.unwrap();
+    assert!(names.contains(&"Record".into()), "{names:?}");
+    assert!(!names.contains(&"Detect.HumanDetectionDVR".into()));
+    let raw = device.raw().unwrap();
+    assert!(matches!(raw.read("Detect.HumanDetectionDVR").await, Err(Error::Forbidden)));
+    let details = device.details().unwrap();
+    let copy = details.copy().await.unwrap();
+    let parsed: Json = serde_json::from_slice(&copy).unwrap();
+    assert!(parsed["Parts"]["Detect.HumanDetectionDVR"].is_null());
+    assert_eq!(details.compare(&copy).await.unwrap(), []);
+}

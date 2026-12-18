@@ -2,6 +2,7 @@
 
 mod copy;
 mod details;
+mod raw;
 
 use std::collections::HashSet;
 use std::sync::{Arc, Mutex, MutexGuard};
@@ -141,6 +142,10 @@ impl dev::Device for XmeyeDevice {
     }
 
     fn details(&self) -> Option<&dyn dev::Details> {
+        Some(self)
+    }
+
+    fn raw(&self) -> Option<&dyn dev::Raw> {
         Some(self)
     }
 }

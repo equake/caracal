@@ -238,7 +238,7 @@ impl Devices {
         });
     }
 
-    fn is_shown(&self, device: &Arc<dyn Device>) -> bool {
+    pub(super) fn is_shown(&self, device: &Arc<dyn Device>) -> bool {
         self.player.borrow().device().is_some_and(|d| Arc::ptr_eq(&d, device))
     }
 
@@ -247,7 +247,7 @@ impl Devices {
         problem
     }
 
-    fn show(&self, task: impl std::future::Future<Output = ()> + 'static) {
+    pub(super) fn show(&self, task: impl std::future::Future<Output = ()> + 'static) {
         if let Err(e) = slint::spawn_local(task) {
             log::error!("{e}");
         }

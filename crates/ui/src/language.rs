@@ -1,6 +1,7 @@
 //! The language of the interface, and what to say in it.
 
 use nvr_core::Problem;
+use nvr_device::Fault;
 use slint::SharedString;
 
 use crate::Texts;
@@ -46,6 +47,12 @@ pub fn problem(texts: &Texts, problem: impl Into<Problem>) -> SharedString {
         Problem::Outdated => texts.invoke_error_outdated(),
         Problem::Ignored => texts.invoke_error_ignored(),
         Problem::NotKept(e) => texts.invoke_error_not_kept(e.into()),
+        Problem::BadText(Fault::Unreadable(line)) => {
+            texts.invoke_error_unreadable(i32::try_from(line).unwrap_or(i32::MAX))
+        }
+        Problem::BadText(Fault::Shape(at)) => texts.invoke_error_shape(at.into()),
+        Problem::BadText(Fault::Kind(at)) => texts.invoke_error_kind(at.into()),
+        Problem::BadText(Fault::TooLong) => texts.invoke_error_too_long(),
         Problem::WrongCopy => texts.invoke_error_wrong_copy(),
         Problem::Other(e) => e.into(),
     }
