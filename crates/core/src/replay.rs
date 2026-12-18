@@ -14,6 +14,7 @@ use nvr_device::{
 };
 use nvr_media::HwDevice;
 use tokio::runtime::Handle;
+use tokio::sync::{OwnedSemaphorePermit, Semaphore, mpsc};
 
 use crate::Problem;
 use crate::live::{LiveView, Shared, State, lock};
@@ -31,8 +32,13 @@ const MEASURE_MAX: i64 = 12;
 /// A device can hang up during a long pause.
 const RETRIES: u32 = 3;
 const NO_CLOCK: i64 = i64::MIN;
-/// Seconds before the end of a recording to ask for the next one, which takes time.
+/// Seconds, as they pass, before the end of a recording to ask for the next one, which
+/// takes time.
 const AHEAD: i64 = 5;
+/// KiB of a recording read before it is shown, so that a device or network that stops
+/// for a moment is not seen, at any speed. Devices stop while they close the recording
+/// before.
+const READ_AHEAD: u32 = 8 * 1024;
 
 pub(crate) struct Pace {
     paused: AtomicBool,
@@ -108,7 +114,51 @@ impl LiveView {
     }
 }
 
-type Opening = tokio::task::JoinHandle<Result<Box<dyn MediaStream>>>;
+type Opening = tokio::task::JoinHandle<Result<Ahead>>;
+
+/// A recording read ahead of what is shown.
+struct Ahead {
+    rx: mpsc::UnboundedReceiver<(Result<Option<MediaPacket>>, OwnedSemaphorePermit)>,
+    reader: tokio::task::JoinHandle<()>,
+}
+
+impl Ahead {
+    fn new(mut media: Box<dyn MediaStream>) -> Self {
+        let (tx, rx) = mpsc::unbounded_channel();
+        let room = Arc::new(Semaphore::new(READ_AHEAD as usize));
+        let reader = tokio::spawn(async move {
+            loop {
+                let packet = media.next().await;
+                let bytes = match &packet {
+                    Ok(Some(MediaPacket::Video(v))) => v.data.len(),
+                    Ok(Some(MediaPacket::Audio(a))) => a.data.len(),
+                    _ => 0,
+                };
+                let kib = u32::try_from(bytes / 1024 + 1).unwrap_or(u32::MAX).min(READ_AHEAD);
+                let Ok(permit) = room.clone().acquire_many_owned(kib).await else { return };
+                let last = !matches!(packet, Ok(Some(_)));
+                if tx.send((packet, permit)).is_err() || last {
+                    // Closes it on the device as soon as it is read.
+                    return;
+                }
+            }
+        });
+        Self { rx, reader }
+    }
+
+    async fn next(&mut self) -> Result<Option<MediaPacket>> {
+        match self.rx.recv().await {
+            Some((packet, _room)) => packet,
+            None => Err(Error::Protocol("the recording stopped being read".into())),
+        }
+    }
+}
+
+impl Drop for Ahead {
+    fn drop(&mut self) {
+        self.reader.abort();
+    }
+}
 
 /// Plays the recordings one after the other, as one.
 struct Session {
@@ -162,7 +212,7 @@ impl Session {
         let recording = self.recordings[part].clone();
         tokio::spawn(async move {
             let recordings = device.recordings().ok_or(Error::Unsupported)?;
-            recordings.play(channel, &recording, from).await
+            Ok(Ahead::new(recordings.play(channel, &recording, from).await?))
         })
     }
 
@@ -223,12 +273,7 @@ impl Session {
     }
 
     /// One recording, from a time in it.
-    async fn play(
-        &mut self,
-        mut media: Box<dyn MediaStream>,
-        part: usize,
-        from: DateTime,
-    ) -> Result<()> {
+    async fn play(&mut self, mut media: Ahead, part: usize, from: DateTime) -> Result<()> {
         let (shared, pace) = (self.shared.clone(), self.pace.clone());
         let target = seconds(from);
         let end = seconds(self.recordings[part].to);
@@ -289,7 +334,8 @@ impl Session {
                 // Late, from a slow network: not worth rushing.
                 self.due = now;
             }
-            let speed = f64::from(pace.speed.load(Ordering::Relaxed).max(1));
+            let times = pace.speed.load(Ordering::Relaxed).max(1);
+            let speed = f64::from(times);
             self.due += Duration::from_secs_f64(1.0 / (self.fps * speed));
             let clock = match key {
                 Some(at) => at + (f64::from(since_key) / self.fps) as i64,
@@ -297,7 +343,8 @@ impl Session {
             };
             pace.clock.store(clock, Ordering::Relaxed);
             // The next one gets ready while this one ends.
-            if self.next.is_none() && clock + AHEAD >= end && part + 1 < self.recordings.len() {
+            let ahead = AHEAD * i64::from(times);
+            if self.next.is_none() && clock + ahead >= end && part + 1 < self.recordings.len() {
                 self.next = Some(self.open(part + 1, self.recordings[part + 1].from));
             }
             let mut video = video;
@@ -487,8 +534,46 @@ mod tests {
         assert!(view.ended());
         assert_eq!(view.part(), 1);
         assert_eq!(view.clock().map(seconds), Some(start + 11));
-        // The second was asked for while the first was still playing.
-        assert_eq!(*log.lock().unwrap(), ["open 0", "open 1", "end 0", "end 1"]);
+        let mut log = log.lock().unwrap().clone();
+        log.sort();
+        assert_eq!(log, ["end 0", "end 1", "open 0", "open 1"]);
+    }
+
+    /// Endless, of a MiB a picture.
+    struct Big(Arc<AtomicUsize>);
+
+    #[async_trait::async_trait]
+    impl MediaStream for Big {
+        async fn next(&mut self) -> Result<Option<MediaPacket>> {
+            self.0.fetch_add(1, Ordering::Relaxed);
+            Ok(Some(MediaPacket::Video(VideoPacket {
+                codec: VideoCodec::Mjpeg,
+                keyframe: true,
+                data: vec![0; 1 << 20].into(),
+                fps: None,
+                at: None,
+            })))
+        }
+    }
+
+    #[test]
+    fn reads_ahead_as_much_as_there_is_room_for() {
+        let rt = tokio::runtime::Runtime::new().unwrap();
+        let read = Arc::new(AtomicUsize::new(0));
+        let mut ahead = rt.block_on(async { Ahead::new(Box::new(Big(read.clone()))) });
+        let wait = |n: usize| {
+            let deadline = Instant::now() + Duration::from_secs(5);
+            while read.load(Ordering::Relaxed) < n && Instant::now() < deadline {
+                std::thread::sleep(Duration::from_millis(5));
+            }
+            std::thread::sleep(Duration::from_millis(100));
+            read.load(Ordering::Relaxed)
+        };
+        // 7 of a little more than 1 MiB fit, and the 8th waits for room.
+        assert_eq!(wait(8), 8);
+        rt.block_on(ahead.next()).unwrap();
+        assert_eq!(wait(9), 9);
+        drop(ahead);
     }
 
     #[test]
