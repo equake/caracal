@@ -103,11 +103,11 @@ export component RecordingList inherits Rectangle {
     function show-playing() {
         if (root.playing < 0) { return; }
         let top = root.playing * root.row-height - (list.visible-height - root.row-height) / 2;
-        list.viewport-y = -clamp(top, 0px, max(0px, list.viewport-height - list.visible-height));
+        list.content-y = -clamp(top, 0px, max(0px, list.content-height - list.visible-height));
     }
     changed playing => { root.show-playing(); }
     // Once the list has its files and its size.
-    property <length> filled: list.viewport-height;
+    property <length> filled: list.content-height;
     property <length> room: list.visible-height;
     changed filled => { root.show-playing(); }
     changed room => { root.show-playing(); }
