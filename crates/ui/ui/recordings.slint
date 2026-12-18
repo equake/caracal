@@ -38,6 +38,30 @@ export global Recordings {
     callback step-month(/* forward */ bool);
     callback choose(int);
     callback play(int);
+    // Playing a file, in the place of the live picture.
+    in property <bool> replaying;
+    // Its place in the list of the day, or -1.
+    in property <int> playing: -1;
+    in property <bool> paused;
+    // Times faster than recorded.
+    in property <int> speed: 1;
+    // When what is shown was recorded.
+    in property <string> clock;
+    // Of the file, and how far in it, from 0 to 1.
+    in property <string> file-from;
+    in property <string> file-to;
+    in property <float> position;
+    // In the day shown, from 0 to 1, or -1.
+    in property <float> now: -1;
+    callback pause;
+    callback skip(/* seconds */ int);
+    callback faster;
+    callback seek(float);
+    // To the time in the day, from 0 to 1.
+    callback jump(float);
+    callback live;
+    // The file played to its end.
+    callback finished;
 
     public pure function color(kind: int) -> color {
         kind == 1 ? #f0a030 : kind == 2 ? #e05050 : kind == 3 ? #50b070 : kind == 4 ? #8890a0 : #4a7fd0
@@ -144,6 +168,15 @@ export component RecordingList inherits Rectangle {
                     width: max(1px, parent.width * (span.to - span.from));
                     background: Recordings.color(span.kind);
                 }
+                if Recordings.now >= 0: Rectangle {
+                    x: parent.width * Recordings.now - 1px;
+                    width: 2px;
+                    background: white;
+                }
+                TouchArea {
+                    enabled: Recordings.spans.length > 0;
+                    clicked => { Recordings.jump(self.mouse-x / self.width); }
+                }
             }
             HorizontalLayout {
                 for hour in ["0", "6", "12", "18", "24"]: Text {
@@ -173,9 +206,10 @@ export component RecordingList inherits Rectangle {
             for file[i] in Recordings.files: Rectangle {
                 height: 40px;
                 border-radius: 4px;
-                background: touch.has-hover ? #24282c : transparent;
+                background: i == Recordings.playing ? #2c3b55 : touch.has-hover ? #24282c : transparent;
                 accessible-role: button;
                 accessible-label: file.when + " " + file.what;
+                accessible-checked: i == Recordings.playing;
                 accessible-action-default => { touch.clicked(); }
                 touch := TouchArea {
                     clicked => { Recordings.play(i); }
@@ -203,6 +237,124 @@ export component RecordingList inherits Rectangle {
                         horizontal-stretch: 1;
                         overflow: elide;
                     }
+                }
+            }
+        }
+    }
+}
+
+// Where in the file, to go elsewhere in it.
+component Scrubber inherits Rectangle {
+    in property <float> position;
+    callback seek(float);
+    property <float> shown: touch.pressed ? clamp(touch.mouse-x / self.width, 0, 1) : root.position;
+    height: 28px;
+    accessible-role: slider;
+    accessible-label: @tr("Position");
+    accessible-value: round(root.position * 100) + "%";
+    Rectangle {
+        y: (parent.height - self.height) / 2;
+        height: 4px;
+        border-radius: 2px;
+        background: #3d444b;
+    }
+    Rectangle {
+        x: 0;
+        y: (parent.height - self.height) / 2;
+        width: parent.width * root.shown;
+        height: 4px;
+        border-radius: 2px;
+        background: #4a7fd0;
+    }
+    Rectangle {
+        x: parent.width * root.shown - self.width / 2;
+        width: 14px;
+        height: 14px;
+        border-radius: 7px;
+        background: white;
+    }
+    touch := TouchArea {
+        pointer-event(e) => {
+            if (e.kind == PointerEventKind.up) {
+                root.seek(clamp(self.mouse-x / self.width, 0, 1));
+            }
+        }
+    }
+}
+
+// Under the picture of a file being played.
+export component PlaybackBar inherits Rectangle {
+    background: #181b1e;
+    VerticalLayout {
+        padding-left: 8px;
+        padding-right: 8px;
+        padding-bottom: 4px;
+        HorizontalLayout {
+            spacing: 8px;
+            Text {
+                text: Recordings.file-from;
+                color: #9aa4ad;
+                font-size: 12px;
+                vertical-alignment: center;
+            }
+            Scrubber {
+                horizontal-stretch: 1;
+                position: Recordings.position;
+                seek(at) => { Recordings.seek(at); }
+            }
+            Text {
+                text: Recordings.file-to;
+                color: #9aa4ad;
+                font-size: 12px;
+                vertical-alignment: center;
+            }
+        }
+        HorizontalLayout {
+            spacing: 4px;
+            IconButton {
+                label: @tr("Back to live");
+                icon: "M 4 12 A 8 8 0 0 1 20 12 M 8 12 A 4 4 0 0 1 16 12 M 12 12 L 12 20";
+                clicked => { Recordings.live(); }
+            }
+            Text {
+                text: Recordings.clock;
+                color: white;
+                vertical-alignment: center;
+                horizontal-stretch: 1;
+                horizontal-alignment: center;
+                overflow: elide;
+            }
+            IconButton {
+                label: @tr("Back 10 seconds");
+                icon: "M 11 6 L 5 12 L 11 18 M 19 6 L 13 12 L 19 18";
+                clicked => { Recordings.skip(-10); }
+            }
+            IconButton {
+                label: Recordings.paused ? @tr("Play") : @tr("Pause");
+                icon: Recordings.paused ? "M 8 5 L 19 12 L 8 19 Z" : "M 8 5 L 8 19 M 16 5 L 16 19";
+                clicked => { Recordings.pause(); }
+            }
+            IconButton {
+                label: @tr("Forward 10 seconds");
+                icon: "M 5 6 L 11 12 L 5 18 M 13 6 L 19 12 L 13 18";
+                clicked => { Recordings.skip(10); }
+            }
+            Rectangle {
+                width: 48px;
+                border-radius: 4px;
+                background: speed-touch.pressed ? #3d444b : speed-touch.has-hover ? #24282c : transparent;
+                accessible-role: button;
+                accessible-label: @tr("Speed");
+                accessible-value: Recordings.speed + "×";
+                accessible-action-default => { speed-touch.clicked(); }
+                speed-touch := TouchArea {
+                    clicked => { Recordings.faster(); }
+                }
+                Text {
+                    text: Recordings.speed + "×";
+                    color: white;
+                    horizontal-alignment: center;
+                    vertical-alignment: center;
                 }
             }
         }

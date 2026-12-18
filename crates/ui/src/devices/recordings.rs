@@ -7,6 +7,7 @@ use nvr_device::{ChannelId, DateTime, Error, Recording, RecordingKind};
 use slint::{ComponentHandle, ModelRc, SharedString, VecModel};
 
 use super::Devices;
+use crate::player::{Player, Replay};
 use crate::{DaySpan, FileRow, Main, Recordings, Texts, language};
 
 #[derive(Default)]
@@ -35,7 +36,114 @@ impl Devices {
             let this = self.clone();
             move |day| this.choose_day(day)
         });
-        recordings.on_play(|_| {});
+        recordings.on_play({
+            let this = self.clone();
+            move |i| this.play_file(i, None)
+        });
+        let with_player = |f: fn(&mut Player, &Main)| {
+            let this = self.clone();
+            move || {
+                if let Some(window) = this.window.upgrade() {
+                    f(&mut this.player.borrow_mut(), &window);
+                }
+            }
+        };
+        recordings.on_pause(with_player(Player::pause_replay));
+        recordings.on_faster(with_player(Player::faster));
+        recordings.on_live(with_player(|player, window| player.set_replay(window, None)));
+        recordings.on_skip({
+            let this = self.clone();
+            move |by| this.skip(by)
+        });
+        recordings.on_seek({
+            let this = self.clone();
+            move |at| this.seek_to(at)
+        });
+        recordings.on_jump({
+            let this = self.clone();
+            move |at| this.jump(at)
+        });
+        recordings.on_finished({
+            let this = self.clone();
+            move || this.play_next()
+        });
+    }
+
+    /// From a time in it, or from its start.
+    fn play_file(&self, i: i32, from: Option<DateTime>) {
+        let Some(window) = self.window.upgrade() else { return };
+        let Some(file) =
+            usize::try_from(i).ok().and_then(|i| self.recordings.borrow().files.get(i).cloned())
+        else {
+            return;
+        };
+        let from = from.unwrap_or(file.from);
+        let replay = Replay::new(file, from);
+        self.player.borrow_mut().set_replay(&window, Some(replay));
+        window.global::<Recordings>().set_playing(i);
+    }
+
+    /// The file after the one that ended, if the day has one.
+    fn play_next(&self) {
+        let next = self.playing().map(|i| i + 1);
+        if let Some(next) = next.filter(|i| *i < self.recordings.borrow().files.len()) {
+            self.play_file(next as i32, None);
+        }
+    }
+
+    /// Of the file playing, in the list of the day shown.
+    fn playing(&self) -> Option<usize> {
+        let player = self.player.borrow();
+        let recording = &player.replay()?.recording;
+        self.recordings.borrow().files.iter().position(|f| f == recording)
+    }
+
+    fn skip(&self, by: i32) {
+        let Some(window) = self.window.upgrade() else { return };
+        let mut player = self.player.borrow_mut();
+        let (Some(clock), Some(replay)) = (player.replay_clock(), player.replay()) else { return };
+        let to = nvr_core::seconds(clock) + i64::from(by);
+        if to >= nvr_core::seconds(replay.recording.to) {
+            drop(player);
+            return self.play_next();
+        }
+        player.seek(&window, nvr_core::time_at(to));
+    }
+
+    /// From 0 to 1, in the file.
+    fn seek_to(&self, at: f32) {
+        let Some(window) = self.window.upgrade() else { return };
+        let mut player = self.player.borrow_mut();
+        let Some(replay) = player.replay() else { return };
+        let (from, to) =
+            (nvr_core::seconds(replay.recording.from), nvr_core::seconds(replay.recording.to));
+        let to = from + ((to - from) as f64 * f64::from(at.clamp(0.0, 1.0))) as i64;
+        player.seek(&window, nvr_core::time_at(to));
+    }
+
+    /// To a time of the day shown, from 0 to 1: in the file recorded then, or the next one.
+    fn jump(&self, at: f32) {
+        let Some(window) = self.window.upgrade() else { return };
+        let day = window.global::<Recordings>().get_day();
+        let (year, month) = {
+            let state = self.recordings.borrow();
+            (state.year, state.month)
+        };
+        let Ok(day) = u8::try_from(day) else { return };
+        let start =
+            DateTime { year: year as u16, month: month as u8, day, hour: 0, minute: 0, second: 0 };
+        let time = nvr_core::time_at(
+            nvr_core::seconds(start) + (f64::from(at.clamp(0.0, 1.0)) * 86_399.0) as i64,
+        );
+        let found = {
+            let state = self.recordings.borrow();
+            let during = state.files.iter().position(|f| f.from <= time && time < f.to);
+            during.or_else(|| state.files.iter().position(|f| f.from > time))
+        };
+        if let Some(i) = found {
+            let from = self.recordings.borrow().files[i].from.max(time);
+            self.play_file(i as i32, Some(from));
+        }
     }
 
     /// When a device is opened.
@@ -196,6 +304,8 @@ impl Devices {
                     recordings.set_files(ModelRc::new(VecModel::from(rows)));
                     recordings.set_spans(ModelRc::new(VecModel::from(spans)));
                     this.recordings.borrow_mut().files = files;
+                    let playing = this.playing().map_or(-1, |i| i as i32);
+                    window.global::<Recordings>().set_playing(playing);
                 }
                 Err(e) => recordings.set_problem(
                     texts.invoke_cannot_find_recordings(language::problem(&texts, &e)),

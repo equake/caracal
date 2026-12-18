@@ -252,6 +252,9 @@ impl Devices {
             Page::Viewer if window.global::<crate::Recordings>().get_showing() => {
                 window.global::<crate::Recordings>().set_showing(false);
             }
+            Page::Viewer if self.player.borrow().replay().is_some() => {
+                self.player.borrow_mut().set_replay(window, None);
+            }
             Page::Viewer if window.get_immersive() => {
                 crate::set_immersive(window, &self.player, false);
             }
@@ -846,6 +849,16 @@ mod tests {
             use nvr_device::RecordingKind::*;
             Ok(vec![file(0, Continuous), file(12, Motion)])
         }
+
+        /// Tests have no window to show it in.
+        async fn play(
+            &self,
+            _: ChannelId,
+            _: &nvr_device::Recording,
+            _: nvr_device::DateTime,
+        ) -> Result<Box<dyn nvr_device::MediaStream>, Error> {
+            Err(Error::Unsupported)
+        }
     }
 
     /// The name of camera 4 as a JSON text.
@@ -1423,7 +1436,38 @@ mod tests {
         assert_eq!(files.row_data(1).unwrap().when, "12:00:00 – 18:00:00");
         assert_eq!(files.row_data(1).unwrap().what, "Motion · 10 MB");
         assert_eq!(recordings.get_spans().row_data(1).unwrap().from, 0.5);
+        // A file plays in the place of the live picture.
+        find("12:00:00 – 18:00:00 Motion · 10 MB").unwrap().invoke_accessible_default_action();
+        assert!(recordings.get_replaying());
+        assert_eq!(recordings.get_playing(), 1);
+        assert_eq!(
+            (recordings.get_file_from().as_str(), recordings.get_file_to().as_str()),
+            ("12:00:00", "18:00:00")
+        );
+        recordings.invoke_pause();
+        assert!(recordings.get_paused());
+        recordings.invoke_faster();
+        recordings.invoke_faster();
+        assert_eq!(recordings.get_speed(), 4);
+        let clock = || format!(" {}", recordings.get_clock());
+        recordings.invoke_seek(0.5);
+        assert!(clock().ends_with(" 15:00:00"), "{}", clock());
+        assert_eq!(recordings.get_position(), 0.5);
+        recordings.invoke_skip(-3600);
+        assert!(clock().ends_with(" 14:00:00"), "{}", clock());
+        // The day's timeline: in a file, or else in the next one.
+        recordings.invoke_jump(0.1);
+        assert_eq!(recordings.get_playing(), 0);
+        assert!(clock().contains(" 02:23:"), "{}", clock());
+        assert_eq!(recordings.get_speed(), 4, "kept");
+        recordings.invoke_jump(0.3);
+        assert_eq!(recordings.get_playing(), 1);
+        assert!(clock().ends_with(" 12:00:00"), "{}", clock());
+        recordings.invoke_skip(7 * 3600);
+        assert_eq!(recordings.get_playing(), 1, "the last file of the day");
         assert!(w.invoke_back_key() && !recordings.get_showing());
+        assert!(w.invoke_back_key() && !recordings.get_replaying(), "back to live");
+        assert_eq!(recordings.get_playing(), -1);
         w.invoke_select(-1);
     }
 

@@ -63,7 +63,7 @@ async fn live_video() {
         let mut m = c.monitor(0, stream).await.unwrap();
         let mut keys = vec![];
         while keys.len() < 4 {
-            if let Frame::Video { codec, key, data } = m.next_frame().await.unwrap().unwrap() {
+            if let Frame::Video { codec, key, data, .. } = m.next_frame().await.unwrap().unwrap() {
                 assert_eq!(codec, expected);
                 assert_eq!(data.len(), if key { size + 5 } else { size });
                 keys.push(key);
