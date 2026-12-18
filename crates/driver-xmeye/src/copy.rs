@@ -109,7 +109,7 @@ impl XmeyeDevice {
             if section.fallback && section.whole().is_some_and(|w| parts.contains_key(w)) {
                 continue;
             }
-            match read(&mut conn, &self.endpoint, &section).await? {
+            match probe(&mut conn, &self.endpoint, &section).await? {
                 Some(value) => _ = parts.insert(section.name, value),
                 None => log::debug!("{}: not in this device", section.name),
             }
@@ -154,7 +154,7 @@ impl XmeyeDevice {
         let mut conn = login(&self.endpoint).await?;
         let mut differ = vec![];
         for (section, value) in parts {
-            let Some(now) = read(&mut conn, &self.endpoint, &section).await? else { continue };
+            let Some(now) = probe(&mut conn, &self.endpoint, &section).await? else { continue };
             let differences = differences(&now, &value);
             if differences > 0 {
                 let channel = section.channel.map(ChannelId);
@@ -205,6 +205,21 @@ pub(crate) async fn read(
             Ok(None)
         }
         Err(e) => Err(convert(e)),
+    }
+}
+
+/// As [`read`], for looking around: some devices refuse a few names even to the admin.
+pub(crate) async fn probe(
+    conn: &mut dvrip::Connection<TcpStream>,
+    endpoint: &dev::Endpoint,
+    section: &Section,
+) -> dev::Result<Option<Json>> {
+    match read(conn, endpoint, section).await {
+        Err(dev::Error::Forbidden) => {
+            log::debug!("{}: refused", section.name);
+            Ok(None)
+        }
+        other => other,
     }
 }
 

@@ -468,3 +468,19 @@ async fn reads_the_text_of_a_real_device() {
         println!("{name}: {} lines", text.lines().count());
     }
 }
+
+#[tokio::test]
+async fn leaves_out_what_it_refuses() {
+    let refused = vec!["Detect.HumanDetectionDVR".into()];
+    let device = start(Settings { refused, ..Default::default() }).await;
+    let names = device.raw().unwrap().names().await.unwrap();
+    assert!(names.contains(&"Record".into()), "{names:?}");
+    assert!(!names.contains(&"Detect.HumanDetectionDVR".into()));
+    let raw = device.raw().unwrap();
+    assert!(matches!(raw.read("Detect.HumanDetectionDVR").await, Err(Error::Forbidden)));
+    let details = device.details().unwrap();
+    let copy = details.copy().await.unwrap();
+    let parsed: Json = serde_json::from_slice(&copy).unwrap();
+    assert!(parsed["Parts"]["Detect.HumanDetectionDVR"].is_null());
+    assert_eq!(details.compare(&copy).await.unwrap(), []);
+}

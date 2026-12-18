@@ -5,7 +5,7 @@ use dev::{Changed, Fault, RawChange};
 use nvr_device as dev;
 use serde_json::{Value as Json, json};
 
-use crate::copy::{Section, read, sections};
+use crate::copy::{Section, probe, read, sections};
 use crate::details::RECHECK;
 use crate::{XmeyeDevice, convert, login};
 
@@ -43,7 +43,7 @@ impl dev::Raw for XmeyeDevice {
             if whole.is_some_and(|w| found.iter().any(|f| f == w)) {
                 continue;
             }
-            if read(&mut conn, &self.endpoint, &section).await?.is_some() {
+            if probe(&mut conn, &self.endpoint, &section).await?.is_some() {
                 found.push(section.name);
             }
         }
