@@ -78,7 +78,10 @@ before writing, and copies and reads again as with any change.
 
 With a camera enlarged, the clock button shows what the device recorded from it: a
 calendar with the days that have recordings, and for the chosen day a timeline (blue
-continuous, orange motion, red sensor) and the list of files.
+continuous, orange motion, red sensor) and the list of files. A file plays in the place of
+the live picture, with pause, 10 seconds back or forward, 1× to 8× and a bar to go anywhere
+in it; touching the timeline goes to that time of the day, and the next file follows. The
+device sends as fast as the app reads, so the app reads at the pace of the pictures.
 
 While a device is open, a camera with something going on gets an orange outline that says
 what it is, and the bell lists the latest events; click one to see its camera. The device

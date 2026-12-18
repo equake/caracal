@@ -8,7 +8,7 @@ use nvr_dvrip as dvrip;
 use serde_json::{Value as Json, json};
 
 use crate::details::take;
-use crate::{XmeyeDevice, convert, login};
+use crate::{XmeyeDevice, connect, convert, login, packet};
 
 /// The device answers with at most so many files at a time.
 const PAGE: usize = 64;
@@ -74,6 +74,31 @@ impl dev::Recordings for XmeyeDevice {
         found.retain(|r| r.to > from && r.from < to);
         found.sort_by_key(|r| (r.from, r.to));
         Ok(found)
+    }
+
+    async fn play(
+        &self,
+        _channel: ChannelId,
+        recording: &Recording,
+        from: DateTime,
+    ) -> dev::Result<Box<dyn dev::MediaStream>> {
+        let conn = login(&self.endpoint).await?;
+        let media = connect(&self.endpoint).await?;
+        let from = from.clamp(recording.from, recording.to);
+        let playback = conn
+            .play(media, &recording.id, &text(&from), &text(&recording.to))
+            .await
+            .map_err(convert)?;
+        Ok(Box::new(Playback(playback)))
+    }
+}
+
+struct Playback(dvrip::Playback<tokio::net::TcpStream>);
+
+#[async_trait]
+impl dev::MediaStream for Playback {
+    async fn next(&mut self) -> dev::Result<Option<dev::MediaPacket>> {
+        Ok(self.0.next_frame().await.map_err(convert)?.map(packet))
     }
 }
 

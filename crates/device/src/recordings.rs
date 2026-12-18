@@ -2,7 +2,7 @@
 
 use async_trait::async_trait;
 
-use crate::{ChannelId, DateTime, Result};
+use crate::{ChannelId, DateTime, MediaStream, Result};
 
 #[async_trait]
 pub trait Recordings: Send + Sync {
@@ -16,6 +16,15 @@ pub trait Recordings: Send + Sync {
         from: DateTime,
         to: DateTime,
     ) -> Result<Vec<Recording>>;
+    /// A recording from a time in it, as fast as the stream is read: the reader sets the
+    /// pace. Key frames tell when they were recorded, if the device knows. A device may start
+    /// earlier than asked, at the start of the file.
+    async fn play(
+        &self,
+        channel: ChannelId,
+        recording: &Recording,
+        from: DateTime,
+    ) -> Result<Box<dyn MediaStream>>;
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]

@@ -4,7 +4,7 @@ import { Button, CheckBox, ComboBox, LineEdit, ListView, ScrollView } from "std-
 import { Changes, DetailGroup, DetailList, Restart } from "details.slint";
 import { CopyPanel, Copies } from "copies.slint";
 import { OpenRaw, Raw, RawEditor } from "raw.slint";
-import { RecordingList, Recordings } from "recordings.slint";
+import { PlaybackBar, RecordingList, Recordings } from "recordings.slint";
 import { Choice, ChoiceBox, IconButton, Message } from "common.slint";
 
 export struct Tile {
@@ -1042,6 +1042,11 @@ export component Viewer inherits Rectangle {
     // Of the camera now enlarged.
     changed position => { if (Recordings.showing) { Recordings.open(); } }
     changed enlarged => { if (root.enlarged < 0) { Recordings.showing = false; } }
+    // On a phone, the picture takes the place of the list once a file plays.
+    property <int> playing-file: Recordings.playing;
+    changed playing-file => {
+        if (root.width <= 700px && Recordings.playing >= 0) { Recordings.showing = false; }
+    }
     property <length> panel-width: root.width > 700px ? 360px : root.width;
     // Little room on a phone, where some buttons can wait for the list.
     property <bool> roomy: root.enlarged < 0 || root.shown == 1 || root.width > 500px;
@@ -1134,9 +1139,11 @@ export component Viewer inherits Rectangle {
         }
         HorizontalLayout {
             vertical-stretch: 1;
-            pictures := Pictures {
-                horizontal-stretch: 1;
-                visible: !root.panel || root.width > 700px;
+            VerticalLayout {
+              horizontal-stretch: 1;
+              visible: !root.panel || root.width > 700px;
+              pictures := Pictures {
+                vertical-stretch: 1;
                 tiles: root.tiles;
                 focused: root.focused;
                 enlarged: root.enlarged;
@@ -1146,6 +1153,9 @@ export component Viewer inherits Rectangle {
                 button-room: root.back-button;
                 select(i) => { root.select(i); }
                 pointer-moved => { if (root.immersive) { root.show-hint(); } }
+              }
+              // Hidden things still take room in a layout.
+              if Recordings.replaying && root.enlarged >= 0 && (!root.immersive || root.hint) && (!root.panel || root.width > 700px): PlaybackBar {}
             }
             if Recordings.showing && root.enlarged >= 0: RecordingList {
                 width: root.panel-width;

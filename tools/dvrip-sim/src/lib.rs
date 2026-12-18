@@ -91,6 +91,13 @@ pub struct Settings {
     pub needs_restart: bool,
     /// Names it does not let anyone read.
     pub refused: Vec<String>,
+    /// Plays files only in real time, as some devices do.
+    pub real_time_only: bool,
+    /// What was asked about playing files, in order.
+    pub played: Arc<Mutex<Vec<String>>>,
+    /// Connections that claimed a playback, waiting for it to start.
+    /// Kept by the simulator: leave it as by default.
+    pub waiting: Arc<Mutex<Vec<tokio::sync::oneshot::Sender<Value>>>>,
 }
 
 /// Channel, name and whether it starts.
@@ -249,6 +256,36 @@ impl Sim {
                     write(&mut tcp, 1401, &text(&json!({"Ret": 100}))).await?;
                 }
                 1500 if !self.events.is_empty() => return self.tell(tcp).await,
+                1424 if req["OPPlayBack"]["Action"] == "Claim" => {
+                    let (tx, rx) = tokio::sync::oneshot::channel();
+                    self.settings.waiting.lock().unwrap().push(tx);
+                    write(&mut tcp, 1425, &text(&json!({"Ret": 100, "Name": "OPPlayBack"})))
+                        .await?;
+                    let start = tokio::time::timeout(Duration::from_secs(10), rx).await??;
+                    return self.replay(tcp, &start).await;
+                }
+                1420 => {
+                    let asked = &req["OPPlayBack"];
+                    let action = asked["Action"].as_str().unwrap_or_default().to_owned();
+                    self.settings.played.lock().unwrap().push(action.clone());
+                    let refused = action == "DownloadStart" && self.settings.real_time_only;
+                    let claimed = if refused || !action.ends_with("Start") {
+                        None
+                    } else {
+                        self.settings.waiting.lock().unwrap().pop()
+                    };
+                    let ret = match claimed {
+                        Some(media) => {
+                            let _ = media.send(asked.clone());
+                            100
+                        }
+                        None if refused => 607,
+                        None if action.ends_with("Start") => 503,
+                        None => 100,
+                    };
+                    write(&mut tcp, 1421, &text(&json!({"Ret": ret, "Name": "OPPlayBack"})))
+                        .await?;
+                }
                 1413 => {
                     write(&mut tcp, 1414, &text(&json!({"Ret": 100, "Name": "OPMonitor"}))).await?
                 }
@@ -378,6 +415,55 @@ impl Sim {
                 write(&mut tcp, 1412, part).await?;
             }
         }
+        Ok(())
+    }
+}
+
+impl Sim {
+    /// Of the main clip, as the times asked for: each key frame tells when it was
+    /// recorded. In real time if asked, else as fast as the client reads.
+    async fn replay(&self, mut tcp: TcpStream, asked: &Value) -> Result<()> {
+        let time = |name: &str| -> Option<(u32, u32, u32, u32)> {
+            let t = asked[name].as_str()?;
+            let n: Vec<u32> =
+                t.split(['-', ' ', ':']).map(|p| p.parse().ok()).collect::<Option<_>>()?;
+            let [y, m, d, h, mi, sec] = n[..] else { return None };
+            Some((y, m, d, h * 3600 + mi * 60 + sec))
+        };
+        let (Some((y, m, d, from)), Some((_, _, _, to))) = (time("StartTime"), time("EndTime"))
+        else {
+            anyhow::bail!("bad times");
+        };
+        let real_time = asked["Action"] == "Start";
+        let clip = &self.main;
+        let mut tick = tokio::time::interval(Duration::from_secs(1) / clip.fps);
+        let count = (to.saturating_sub(from) * clip.fps) as usize;
+        for (n, (key, data)) in clip.frames.iter().cycle().take(count).enumerate() {
+            if real_time {
+                tick.tick().await;
+            }
+            let len = (data.len() as u32).to_le_bytes();
+            let mut wire = vec![0, 0, 1];
+            if *key {
+                let at = from + n as u32 / clip.fps;
+                let (h, mi, sec) = (at / 3600, at / 60 % 60, at % 60);
+                let stamp = (y - 2000) << 26 | m << 22 | d << 17 | h << 12 | mi << 6 | sec;
+                wire.extend([0xFC, clip.codec, clip.fps as u8, 0, 0]);
+                wire.extend(stamp.to_le_bytes());
+            } else {
+                wire.push(0xFD);
+            }
+            wire.extend(len);
+            wire.extend(data);
+            for part in wire.chunks(8192) {
+                write(&mut tcp, 1426, part).await?;
+            }
+        }
+        // The end of the file.
+        write(&mut tcp, 1426, &[]).await?;
+        // Real devices keep the connection until the client closes it.
+        let mut rest = vec![];
+        let _ = tcp.read_to_end(&mut rest).await;
         Ok(())
     }
 }

@@ -87,6 +87,10 @@ pub struct VideoPacket {
     pub codec: VideoCodec,
     pub keyframe: bool,
     pub data: Bytes,
+    /// Frames per second, as told with key frames.
+    pub fps: Option<u8>,
+    /// When it was recorded, as told with key frames.
+    pub at: Option<DateTime>,
 }
 
 #[derive(Debug, Clone)]

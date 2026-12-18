@@ -12,8 +12,8 @@ use nvr_core::{
     page,
 };
 use nvr_device::{
-    Change, Channel, ChannelId, Device, Error, EventKind, Field, Group, Move, StreamKind, Topic,
-    Value, VideoCodec,
+    Change, Channel, ChannelId, DateTime, Device, Error, EventKind, Field, Group, Move, Recording,
+    StreamKind, Topic, Value, VideoCodec,
 };
 use nvr_media::{FEW_HW_DECODERS, Frame, HwDevice};
 use slint::wgpu_30::wgpu;
@@ -74,6 +74,32 @@ pub struct Player {
     alarms: Option<Alarms>,
     /// The newest alarm the user has seen in the list.
     seen_alarm: u64,
+    /// A recording shown in the place of the enlarged channel.
+    replay: Option<Replay>,
+}
+
+/// A recording being played.
+pub struct Replay {
+    /// The recordings to play one after the other, and the one playing.
+    queue: Vec<Recording>,
+    at: usize,
+    /// Of the one where the view started.
+    base: usize,
+    /// Where to start again, after a seek or once the window comes back.
+    pub from: DateTime,
+    pub paused: bool,
+    pub speed: u8,
+}
+
+impl Replay {
+    /// The first is played from `from`, and the others follow.
+    pub fn new(queue: Vec<Recording>, from: DateTime) -> Self {
+        Self { queue, at: 0, base: 0, from, paused: false, speed: 1 }
+    }
+
+    pub fn recording(&self) -> &Recording {
+        &self.queue[self.at]
+    }
 }
 
 impl Player {
@@ -111,6 +137,7 @@ impl Player {
             mover: None,
             alarms: None,
             seen_alarm: 0,
+            replay: None,
         }
     }
 
@@ -620,6 +647,7 @@ impl Player {
         if slot != self.enlarged || slot.is_none() {
             self.main = None;
             self.mover = None;
+            self.set_replay(window, None);
         }
         self.enlarged = slot.filter(|s| *s < self.shown.len());
         self.sync_motor(window);
@@ -678,7 +706,14 @@ impl Player {
             if FEW_HW_DECODERS {
                 self.grid.iter_mut().for_each(|w| *w = None);
             }
-            self.main = self.watch(slot, StreamKind::Main);
+            self.main = match self.replay.take() {
+                Some(mut replay) => {
+                    let main = self.watch_recording(slot, &mut replay);
+                    self.replay = Some(replay);
+                    main
+                }
+                None => self.watch(slot, StreamKind::Main),
+            };
         }
         for i in 0..self.grid.len() {
             let needed = match &self.main {
@@ -713,9 +748,99 @@ impl Player {
         })
     }
 
+    fn watch_recording(&self, slot: usize, replay: &mut Replay) -> Option<Watched> {
+        let device = self.device.clone()?;
+        let channel = device.info().channels.get(*self.shown.get(slot)?)?.id;
+        let dirty = self.dirty.clone();
+        let changed = move || dirty.store(true, Ordering::Release);
+        let (queue, hw) = (replay.queue[replay.at..].to_vec(), self.hw.clone());
+        replay.base = replay.at;
+        let view = LiveView::replay(&self.rt, device, channel, queue, replay.from, hw, changed);
+        view.set_paused(replay.paused);
+        view.set_speed(replay.speed);
+        Some(Watched {
+            view,
+            surface: Surface::default(),
+            status: String::new(),
+            grab: None,
+            heard: false,
+        })
+    }
+
+    /// Plays a recording of the enlarged channel from a time in it, or goes back to live.
+    pub fn set_replay(&mut self, window: &Main, replay: Option<Replay>) {
+        if replay.is_none() && self.replay.is_none() {
+            return;
+        }
+        let kept = self.replay.take();
+        self.replay = replay.filter(|r| !r.queue.is_empty()).map(|r| Replay {
+            paused: false,
+            speed: kept.as_ref().map_or(1, |k| k.speed),
+            ..r
+        });
+        self.main = None;
+        let recordings = window.global::<crate::Recordings>();
+        recordings.set_replaying(self.replay.is_some());
+        recordings.set_paused(false);
+        recordings.set_speed(self.replay.as_ref().map_or(1, |r| r.speed).into());
+        if let Some(replay) = &self.replay {
+            show_file(&recordings, replay.recording());
+        } else {
+            recordings.set_playing(-1);
+            recordings.set_now(-1.0);
+        }
+        self.sync(window);
+        self.show_replay(window);
+    }
+
+    pub fn replay(&self) -> Option<&Replay> {
+        self.replay.as_ref()
+    }
+
+    /// When the picture shown was recorded, or where it starts.
+    pub fn replay_clock(&self) -> Option<DateTime> {
+        let replay = self.replay.as_ref()?;
+        Some(self.main.as_ref().and_then(|m| m.view.clock()).unwrap_or(replay.from))
+    }
+
+    pub fn pause_replay(&mut self, window: &Main) {
+        let Some(replay) = &mut self.replay else { return };
+        replay.paused = !replay.paused;
+        if let Some(main) = &self.main {
+            main.view.set_paused(replay.paused);
+        }
+        window.global::<crate::Recordings>().set_paused(replay.paused);
+    }
+
+    pub fn faster(&mut self, window: &Main) {
+        let Some(replay) = &mut self.replay else { return };
+        let at = nvr_core::SPEEDS.iter().position(|s| *s == replay.speed).unwrap_or(0);
+        replay.speed = nvr_core::SPEEDS[(at + 1) % nvr_core::SPEEDS.len()];
+        if let Some(main) = &self.main {
+            main.view.set_speed(replay.speed);
+        }
+        window.global::<crate::Recordings>().set_speed(replay.speed.into());
+        self.sync_sound(window);
+    }
+
+    /// To a time in the recording.
+    pub fn seek(&mut self, window: &Main, to: DateTime) {
+        let Some(replay) = &mut self.replay else { return };
+        replay.from = to.clamp(replay.recording().from, replay.recording().to);
+        // The picture stays until the new one comes.
+        self.main = None;
+        self.sync(window);
+        self.show_replay(window);
+    }
+
     /// Stops every stream and frees what belongs to the window's GPU context.
     pub fn suspend(&mut self, window: &Main) {
         self.gpu = None;
+        if let Some(clock) = self.replay_clock()
+            && let Some(replay) = &mut self.replay
+        {
+            replay.from = clock;
+        }
         self.main = None;
         self.mover = None;
         if let Some(alarms) = &mut self.alarms {
@@ -761,14 +886,16 @@ impl Player {
             if let Some(main) = &mut self.main {
                 let mut tile = window.get_focused();
                 if main.refresh(gpu, encoder, &mut tile, &texts) {
-                    // The small picture of this channel, if any, shows the same.
-                    if let Some(i) = enlarged.filter(|_| !main.surface.is_empty()) {
+                    // The small picture of this channel, if any, shows the same, if live.
+                    let live = self.replay.is_none();
+                    if let Some(i) = enlarged.filter(|_| !main.surface.is_empty() && live) {
                         self.tiles.set_row_data(i, tile.clone());
                     }
                     window.set_focused(tile);
                 }
             }
         });
+        self.show_replay(window);
         let Some(main) = &self.main else { return };
         if main.settled() != settled || main.surface.is_empty() == delivered {
             self.sync(window);
@@ -777,6 +904,49 @@ impl Player {
         {
             self.sync_sound(window);
         }
+    }
+
+    /// Where the recording is, and tells when it ended.
+    fn show_replay(&mut self, window: &Main) {
+        let Some(clock) = self.replay_clock() else { return };
+        let part = self.main.as_ref().map(|m| m.view.part());
+        let Some(replay) = &mut self.replay else { return };
+        let recordings = window.global::<crate::Recordings>();
+        let moved =
+            part.map(|p| replay.base + p).filter(|at| *at != replay.at && *at < replay.queue.len());
+        if let Some(at) = moved {
+            replay.at = at;
+            show_file(&recordings, replay.recording());
+            // After this, as the list asks the player which.
+            let window = window.as_weak();
+            slint::Timer::single_shot(std::time::Duration::ZERO, move || {
+                if let Some(window) = window.upgrade() {
+                    window.global::<crate::Recordings>().invoke_moved();
+                }
+            });
+        }
+        let (from, to) =
+            (nvr_core::seconds(replay.recording().from), nvr_core::seconds(replay.recording().to));
+        let at = nvr_core::seconds(clock);
+        let position = (at - from) as f32 / (to - from).max(1) as f32;
+        recordings.set_position(position.clamp(0.0, 1.0));
+        // The day is in the list.
+        let time = format!("{:02}:{:02}:{:02}", clock.hour, clock.minute, clock.second);
+        if recordings.get_clock() != time.as_str() {
+            recordings.set_clock(time.into());
+        }
+        let shown =
+            (recordings.get_day() > 0).then(|| (clock.day, u32::try_from(recordings.get_day())));
+        let now = match shown {
+            Some((day, Ok(chosen))) if u32::from(day) == chosen => {
+                (u32::from(clock.hour) * 3600
+                    + u32::from(clock.minute) * 60
+                    + u32::from(clock.second)) as f32
+                    / 86_400.0
+            }
+            _ => -1.0,
+        };
+        recordings.set_now(now);
     }
 
     pub fn stats(&self) -> String {
@@ -826,6 +996,13 @@ fn alarm_time(alarm: &Alarm, now: chrono::DateTime<chrono::Local>, going: &str) 
         s @ 60..=3599 => format!("{start}  ·  {} min", s / 60),
         s => format!("{start}  ·  {} h {} min", s / 3600, s % 3600 / 60),
     }
+}
+
+fn show_file(recordings: &crate::Recordings, file: &Recording) {
+    let time = |t: &DateTime| format!("{:02}:{:02}:{:02}", t.hour, t.minute, t.second);
+    recordings.set_file_from(time(&file.from).into());
+    recordings.set_file_to(time(&file.to).into());
+    recordings.set_position(0.0);
 }
 
 struct Watched {

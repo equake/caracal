@@ -10,6 +10,7 @@ mod password;
 mod problem;
 mod ptz;
 mod registry;
+mod replay;
 
 pub use alarms::{Alarm, Alarms};
 pub use backup::{copies, keep, save_copy};
@@ -20,3 +21,4 @@ pub use password::weak_password;
 pub use problem::Problem;
 pub use ptz::Mover;
 pub use registry::{Registry, SavedDevice, Secrets};
+pub use replay::{SPEEDS, seconds, time_at};

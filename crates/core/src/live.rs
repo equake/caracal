@@ -39,17 +39,40 @@ pub enum State {
 /// Receives the sound of a channel, on a worker thread.
 pub type AudioSink = Box<dyn Fn(&AudioPacket) + Send + Sync>;
 
-struct Shared {
-    state: Mutex<State>,
-    latest: Mutex<Option<Frame>>,
-    decoded: AtomicU64,
-    has_audio: AtomicBool,
-    audio: Mutex<Option<AudioSink>>,
-    changed: Box<dyn Fn() + Send + Sync>,
+pub(crate) struct Shared {
+    pub(crate) state: Mutex<State>,
+    pub(crate) latest: Mutex<Option<Frame>>,
+    pub(crate) decoded: AtomicU64,
+    pub(crate) has_audio: AtomicBool,
+    pub(crate) audio: Mutex<Option<AudioSink>>,
+    pub(crate) changed: Box<dyn Fn() + Send + Sync>,
 }
 
 impl Shared {
-    fn set_state(&self, state: State) {
+    /// With its decoder, which ends when the sender is dropped.
+    pub(crate) fn start(
+        channel: ChannelId,
+        hw: Option<Arc<HwDevice>>,
+        changed: impl Fn() + Send + Sync + 'static,
+    ) -> (Arc<Self>, SyncSender<VideoPacket>) {
+        let shared = Arc::new(Shared {
+            state: Mutex::new(State::Connecting),
+            latest: Mutex::new(None),
+            decoded: AtomicU64::new(0),
+            has_audio: AtomicBool::new(false),
+            audio: Mutex::new(None),
+            changed: Box::new(changed),
+        });
+        let (tx, rx) = sync_channel(QUEUE);
+        let decode = shared.clone();
+        std::thread::Builder::new()
+            .name(format!("decode-{}", channel.0))
+            .spawn(move || decode_loop(&rx, &decode, hw.as_deref()))
+            .expect("spawning a thread");
+        (shared, tx)
+    }
+
+    pub(crate) fn set_state(&self, state: State) {
         *lock(&self.state) = state;
         (self.changed)();
     }
@@ -57,8 +80,10 @@ impl Shared {
 
 /// One channel being watched: receives, decodes and reconnects until dropped.
 pub struct LiveView {
-    shared: Arc<Shared>,
-    network: JoinHandle<()>,
+    pub(crate) shared: Arc<Shared>,
+    pub(crate) network: JoinHandle<()>,
+    /// Of a recording.
+    pub(crate) pace: Option<Arc<crate::replay::Pace>>,
 }
 
 impl LiveView {
@@ -71,23 +96,9 @@ impl LiveView {
         hw: Option<Arc<HwDevice>>,
         changed: impl Fn() + Send + Sync + 'static,
     ) -> Self {
-        let shared = Arc::new(Shared {
-            state: Mutex::new(State::Connecting),
-            latest: Mutex::new(None),
-            decoded: AtomicU64::new(0),
-            has_audio: AtomicBool::new(false),
-            audio: Mutex::new(None),
-            changed: Box::new(changed),
-        });
-        let (tx, rx) = sync_channel(QUEUE);
-        let decode = shared.clone();
-        // Ends when `network` is aborted and drops the sender.
-        std::thread::Builder::new()
-            .name(format!("decode-{}", channel.0))
-            .spawn(move || decode_loop(&rx, &decode, hw.as_deref()))
-            .expect("spawning a thread");
+        let (shared, tx) = Shared::start(channel, hw, changed);
         let network = rt.spawn(network_loop(device, channel, stream, tx, shared.clone()));
-        Self { shared, network }
+        Self { shared, network, pace: None }
     }
 
     /// Takes the newest frame, if it was not taken yet.
@@ -194,7 +205,7 @@ async fn receive(
     Ok(())
 }
 
-fn decode_loop(rx: &Receiver<VideoPacket>, shared: &Shared, hw: Option<&HwDevice>) {
+pub(crate) fn decode_loop(rx: &Receiver<VideoPacket>, shared: &Shared, hw: Option<&HwDevice>) {
     let mut current: Option<(VideoCodec, Decoder)> = None;
     let mut errors = 0;
     while let Ok(packet) = rx.recv() {
@@ -236,6 +247,6 @@ fn decode_loop(rx: &Receiver<VideoPacket>, shared: &Shared, hw: Option<&HwDevice
 }
 
 /// The guarded values are always valid, so a poisoned lock is still usable.
-fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
+pub(crate) fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
     m.lock().unwrap_or_else(|e| e.into_inner())
 }

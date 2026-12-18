@@ -792,3 +792,27 @@ msgstr "Os dias em azul têm gravações."
 
 msgid "Recordings of {}"
 msgstr "Gravações de {}"
+
+msgid "Back 10 seconds"
+msgstr "Voltar 10 segundos"
+
+msgid "Back to live"
+msgstr "Voltar ao vivo"
+
+msgid "Forward 10 seconds"
+msgstr "Avançar 10 segundos"
+
+msgid "Pause"
+msgstr "Pausar"
+
+msgid "Play"
+msgstr "Reproduzir"
+
+msgid "Position"
+msgstr "Posição"
+
+msgid "Speed"
+msgstr "Velocidade"
+
+msgid "The device sent no video of this recording."
+msgstr "O aparelho não enviou vídeo desta gravação."

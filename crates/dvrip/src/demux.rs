@@ -6,6 +6,8 @@
 //! | type      | meaning     | header | payload length |
 //! |-----------|-------------|--------|----------------|
 //! | `FC` `FE` | key frame   | 16     | u32 LE @ 12    |
+//!
+//! A key frame also tells the frame rate (@ 5) and when it was recorded (@ 8, see [`Stamp`]).
 //! | `FD`      | delta frame | 8      | u32 LE @ 4     |
 //! | `FA`      | audio       | 8      | u16 LE @ 6     |
 //! | `F9`      | info        | 8      | u16 LE @ 6     |
@@ -28,10 +30,64 @@ pub enum Audio {
     Mulaw,
 }
 
+/// When a key frame was recorded, by the device's clock.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub struct Stamp {
+    pub year: u16,
+    pub month: u8,
+    pub day: u8,
+    pub hour: u8,
+    pub minute: u8,
+    pub second: u8,
+}
+
+impl Stamp {
+    /// From the bits, starting at the lowest: second (6), minute (6), hour (5), day (5),
+    /// month (4), year since 2000 (6). Live video often carries none.
+    pub fn unpack(v: u32) -> Option<Self> {
+        let bits = |from: u32, count: u32| ((v >> from) & ((1 << count) - 1)) as u8;
+        let stamp = Self {
+            year: 2000 + u16::from(bits(26, 6)),
+            month: bits(22, 4),
+            day: bits(17, 5),
+            hour: bits(12, 5),
+            minute: bits(6, 6),
+            second: bits(0, 6),
+        };
+        let valid = (1..=12).contains(&stamp.month)
+            && (1..=31).contains(&stamp.day)
+            && stamp.hour < 24
+            && stamp.minute < 60
+            && stamp.second < 60;
+        valid.then_some(stamp)
+    }
+
+    pub fn pack(self) -> u32 {
+        let field = |v: u8, from: u32| u32::from(v) << from;
+        (u32::from(self.year.saturating_sub(2000)) & 0x3F) << 26
+            | field(self.month, 22)
+            | field(self.day, 17)
+            | field(self.hour, 12)
+            | field(self.minute, 6)
+            | field(self.second, 0)
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Frame {
-    Video { codec: Codec, key: bool, data: Bytes },
-    Audio { codec: Audio, sample_rate: u32, data: Bytes },
+    Video {
+        codec: Codec,
+        key: bool,
+        data: Bytes,
+        /// Of key frames, when told.
+        fps: Option<u8>,
+        at: Option<Stamp>,
+    },
+    Audio {
+        codec: Audio,
+        sample_rate: u32,
+        data: Bytes,
+    },
 }
 
 #[derive(Debug, Default)]
@@ -73,6 +129,7 @@ impl Demuxer {
                 return None;
             }
             let (codec_byte, rate) = (b[4], b[5]);
+            let at = if header == 16 { Stamp::unpack(u32_at(8) as u32) } else { None };
             self.buf.advance(header);
             let data = self.buf.split_to(len).freeze();
 
@@ -80,12 +137,13 @@ impl Demuxer {
                 0xFC | 0xFE => {
                     let codec = sniff(&data, codec_byte);
                     self.codec = Some(codec);
-                    return Some(Frame::Video { codec, key: true, data });
+                    let fps = Some(rate).filter(|r| (1..=120).contains(r));
+                    return Some(Frame::Video { codec, key: true, data, fps, at });
                 }
                 0xFD => {
                     // Undecodable without a preceding key frame.
                     if let Some(codec) = self.codec {
-                        return Some(Frame::Video { codec, key: false, data });
+                        return Some(Frame::Video { codec, key: false, data, fps: None, at: None });
                     }
                 }
                 0xFA => {
@@ -182,6 +240,19 @@ mod tests {
             }
             assert_eq!(got, expected, "chunk size {size}");
         }
+    }
+
+    #[test]
+    fn key_frames_tell_when() {
+        let at = Stamp { year: 2026, month: 12, day: 18, hour: 11, minute: 22, second: 54 };
+        assert_eq!(Stamp::unpack(at.pack()), Some(at));
+        assert_eq!(Stamp::unpack(0), None);
+        let mut frame = key(HEVC);
+        frame[8..12].copy_from_slice(&at.pack().to_le_bytes());
+        let mut d = Demuxer::default();
+        d.push(&frame);
+        let Some(Frame::Video { fps, at: told, .. }) = d.next_frame() else { panic!() };
+        assert_eq!((fps, told), (Some(15), Some(at)));
     }
 
     #[test]

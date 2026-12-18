@@ -288,8 +288,14 @@ impl dev::MediaStream for LiveStream {
         if matches!(frame, Err(_) | Ok(None)) {
             lock(&self.doubtful).insert(self.channel);
         }
-        Ok(frame.map_err(convert)?.map(|f| match f {
-            dvrip::Frame::Video { codec, key, data } => dev::MediaPacket::Video(dev::VideoPacket {
+        Ok(frame.map_err(convert)?.map(packet))
+    }
+}
+
+pub(crate) fn packet(frame: dvrip::Frame) -> dev::MediaPacket {
+    match frame {
+        dvrip::Frame::Video { codec, key, data, fps, at } => {
+            dev::MediaPacket::Video(dev::VideoPacket {
                 codec: match codec {
                     dvrip::Codec::H264 => dev::VideoCodec::H264,
                     dvrip::Codec::H265 => dev::VideoCodec::H265,
@@ -297,29 +303,43 @@ impl dev::MediaStream for LiveStream {
                 },
                 keyframe: key,
                 data,
-            }),
-            dvrip::Frame::Audio { codec, sample_rate, data } => {
-                dev::MediaPacket::Audio(dev::AudioPacket {
-                    codec: match codec {
-                        dvrip::Audio::Alaw => dev::AudioCodec::PcmAlaw,
-                        dvrip::Audio::Mulaw => dev::AudioCodec::PcmMulaw,
-                    },
-                    sample_rate,
-                    data,
-                })
-            }
-        }))
+                fps,
+                at: at.map(|t| dev::DateTime {
+                    year: t.year,
+                    month: t.month,
+                    day: t.day,
+                    hour: t.hour,
+                    minute: t.minute,
+                    second: t.second,
+                }),
+            })
+        }
+        dvrip::Frame::Audio { codec, sample_rate, data } => {
+            dev::MediaPacket::Audio(dev::AudioPacket {
+                codec: match codec {
+                    dvrip::Audio::Alaw => dev::AudioCodec::PcmAlaw,
+                    dvrip::Audio::Mulaw => dev::AudioCodec::PcmMulaw,
+                },
+                sample_rate,
+                data,
+            })
+        }
     }
 }
 
 async fn login(ep: &dev::Endpoint) -> dev::Result<dvrip::Connection<TcpStream>> {
+    let tcp = connect(ep).await?;
+    let cred = &ep.credentials;
+    dvrip::Connection::login(tcp, &cred.username, &cred.password).await.map_err(convert)
+}
+
+pub(crate) async fn connect(ep: &dev::Endpoint) -> dev::Result<TcpStream> {
     let addr = (ep.host.as_str(), ep.port.unwrap_or(dvrip::DEFAULT_PORT));
     let tcp = tokio::time::timeout(CONNECT_TIMEOUT, TcpStream::connect(addr))
         .await
         .map_err(|_| dev::Error::Timeout("connecting to device"))??;
     tcp.set_nodelay(true)?;
-    let cred = &ep.credentials;
-    dvrip::Connection::login(tcp, &cred.username, &cred.password).await.map_err(convert)
+    Ok(tcp)
 }
 
 fn convert(e: dvrip::Error) -> dev::Error {

@@ -54,6 +54,7 @@ pub fn problem(texts: &Texts, problem: impl Into<Problem>) -> SharedString {
         Problem::BadText(Fault::Kind(at)) => texts.invoke_error_kind(at.into()),
         Problem::BadText(Fault::TooLong) => texts.invoke_error_too_long(),
         Problem::WrongCopy => texts.invoke_error_wrong_copy(),
+        Problem::NoRecording => texts.invoke_error_no_recording(),
         Problem::Other(e) => e.into(),
     }
 }

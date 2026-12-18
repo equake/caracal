@@ -527,3 +527,149 @@ async fn finds_recordings_of_a_real_device() {
         println!("{:?} {:?}-{:?} {:?} {:?}", r.kind, r.from, r.to, r.bytes, r.id.len());
     }
 }
+
+/// The key frames of a recording, as `(second of the day, fps)`, and how many frames.
+async fn play(
+    device: &dyn Device,
+    recording: &nvr_device::Recording,
+    from: DateTime,
+    frames: usize,
+) -> (Vec<(u32, Option<u8>)>, usize) {
+    use nvr_device::MediaPacket;
+    let mut stream =
+        device.recordings().unwrap().play(ChannelId(1), recording, from).await.unwrap();
+    let (mut keys, mut count) = (vec![], 0);
+    while count < frames {
+        match stream.next().await.unwrap() {
+            Some(MediaPacket::Video(v)) => {
+                count += 1;
+                if let Some(at) = v.at.filter(|_| v.keyframe) {
+                    let second = u32::from(at.hour) * 3600 + u32::from(at.minute) * 60;
+                    keys.push((second + u32::from(at.second), v.fps));
+                }
+            }
+            Some(MediaPacket::Audio(_)) => {}
+            None => break,
+        }
+    }
+    (keys, count)
+}
+
+#[tokio::test]
+async fn plays_recordings() {
+    let settings = Settings::default();
+    let played = settings.played.clone();
+    let device = start(settings).await;
+    let at =
+        |hour, minute, second| DateTime { year: 2025, month: 12, day: 31, hour, minute, second };
+    let day = device.recordings().unwrap().find(ChannelId(1), at(10, 0, 0), at(10, 59, 59));
+    let files = day.await.unwrap();
+    let file = &files[0];
+    assert_eq!((file.from, file.to), (at(10, 0, 0), at(10, 15, 0)));
+    let (keys, count) = play(&*device, file, at(10, 0, 0), 100).await;
+    assert_eq!(count, 100);
+    assert_eq!(keys[0], (10 * 3600, Some(10)), "starts at the start, with the rate");
+    assert!(keys.windows(2).all(|w| w[0].0 <= w[1].0));
+    // From a time in it, and dropped before the end.
+    let (keys, _) = play(&*device, file, at(10, 7, 30), 30).await;
+    assert_eq!(keys[0].0, 10 * 3600 + 7 * 60 + 30);
+    // To the end: the last 2 seconds of the file.
+    let (keys, count) = play(&*device, file, at(10, 14, 58), 1000).await;
+    assert_eq!(count, 20, "{keys:?}");
+    tokio::time::sleep(std::time::Duration::from_millis(500)).await;
+    let played = played.lock().unwrap().clone();
+    assert_eq!(played.iter().filter(|a| *a == "DownloadStart").count(), 3);
+    assert_eq!(played.iter().filter(|a| *a == "DownloadStop").count(), 3, "{played:?}");
+}
+
+#[tokio::test]
+async fn plays_recordings_in_real_time_on_devices_that_only_do_so() {
+    let settings = Settings { real_time_only: true, ..Default::default() };
+    let played = settings.played.clone();
+    let device = start(settings).await;
+    let at = |minute, second| DateTime { year: 2025, month: 12, day: 31, hour: 10, minute, second };
+    let file = nvr_device::Recording {
+        id: "/idea0/2025-12-31/001/10.00.00-10.15.00[R][@1][0].h264".into(),
+        from: at(0, 0),
+        to: at(15, 0),
+        kind: nvr_device::RecordingKind::Continuous,
+        bytes: None,
+    };
+    let started = std::time::Instant::now();
+    let (_, count) = play(&*device, &file, at(0, 0), 10).await;
+    assert_eq!(count, 10);
+    assert!(started.elapsed() > std::time::Duration::from_millis(800), "in real time");
+    assert_eq!(played.lock().unwrap()[..2], ["DownloadStart", "Start"]);
+}
+
+/// On a real device, only reads: plays 10 seconds of the newest recording of today, on
+/// channel `CARACAL_CHANNEL` (0 if not set), from its start and from its middle.
+#[tokio::test]
+#[ignore = "needs a real device"]
+async fn plays_a_recording_of_a_real_device() {
+    use nvr_device::MediaPacket;
+    let device = real_device().await;
+    let channel = ChannelId(std::env::var("CARACAL_CHANNEL").map_or(0, |c| c.parse().unwrap()));
+    let recordings = device.recordings().unwrap();
+    let now = chrono::Local::now();
+    let at = |hour, minute, second| DateTime {
+        year: now.year() as u16,
+        month: now.month() as u8,
+        day: now.day() as u8,
+        hour,
+        minute,
+        second,
+    };
+    let found = recordings.find(channel, at(0, 0, 0), at(23, 59, 59)).await.unwrap();
+    // Not the one still being recorded.
+    let file = found.iter().rev().nth(1).or(found.last()).expect("no recordings today");
+    println!("{:?} {:?}-{:?} {:?}", file.kind, file.from, file.to, file.bytes);
+    let second =
+        |t: &DateTime| u32::from(t.hour) * 3600 + u32::from(t.minute) * 60 + u32::from(t.second);
+    let half = (second(&file.from) + second(&file.to)) / 2;
+    let middle = DateTime {
+        hour: (half / 3600) as u8,
+        minute: (half / 60 % 60) as u8,
+        second: (half % 60) as u8,
+        ..file.from
+    };
+    for from in [file.from, middle] {
+        let started = std::time::Instant::now();
+        let mut stream = recordings.play(channel, file, from).await.unwrap();
+        println!("from {from:?}: answered in {:?}", started.elapsed());
+        let (mut frames, mut sounds, mut bytes, mut keys) = (0, 0, 0, vec![]);
+        let mut first = None;
+        while frames < 400 {
+            match tokio::time::timeout(Duration::from_secs(20), stream.next()).await {
+                Ok(Ok(Some(MediaPacket::Video(v)))) => {
+                    frames += 1;
+                    bytes += v.data.len();
+                    first.get_or_insert(v.codec);
+                    if v.keyframe {
+                        keys.push((v.at.map(|t| (t.hour, t.minute, t.second)), v.fps));
+                    }
+                }
+                Ok(Ok(Some(MediaPacket::Audio(_)))) => sounds += 1,
+                Ok(Ok(None)) => {
+                    println!("ended");
+                    break;
+                }
+                Ok(Err(e)) => {
+                    println!("error: {e}");
+                    break;
+                }
+                Err(_) => {
+                    println!("nothing for 20 s");
+                    break;
+                }
+            }
+        }
+        println!(
+            "{frames} frames ({:?}), {sounds} sounds, {} KB in {:?}",
+            first,
+            bytes / 1024,
+            started.elapsed()
+        );
+        println!("key frames: {:?}", &keys[..keys.len().min(12)]);
+    }
+}

@@ -227,7 +227,7 @@ pub(crate) fn json_body(v: &Value) -> Result<Vec<u8>> {
     Ok(b)
 }
 
-async fn read_reply<R: AsyncRead + Unpin>(r: &mut R, id: u16) -> Result<Value> {
+pub(crate) async fn read_reply<R: AsyncRead + Unpin>(r: &mut R, id: u16) -> Result<Value> {
     let read = async {
         loop {
             let (header, body) = read_packet(r).await?;
