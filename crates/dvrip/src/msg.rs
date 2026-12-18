@@ -21,3 +21,10 @@ pub const ALARM_SUBSCRIBE: u16 = 1500;
 pub const ALARM: u16 = 1504;
 /// Over UDP.
 pub const SEARCH: u16 = 1530;
+/// Recorded files in a span of time, at most 64 at a time.
+pub const FILE_QUERY: u16 = 1440;
+/// Days of a month with recordings.
+pub const CALENDAR: u16 = 1446;
+pub const PLAYBACK: u16 = 1420;
+pub const PLAYBACK_CLAIM: u16 = 1424;
+pub const PLAYBACK_DATA: u16 = 1426;

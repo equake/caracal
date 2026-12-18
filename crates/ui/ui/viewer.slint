@@ -4,6 +4,7 @@ import { Button, CheckBox, ComboBox, LineEdit, ListView, ScrollView } from "std-
 import { Changes, DetailGroup, DetailList, Restart } from "details.slint";
 import { CopyPanel, Copies } from "copies.slint";
 import { OpenRaw, Raw, RawEditor } from "raw.slint";
+import { RecordingList, Recordings } from "recordings.slint";
 import { Choice, ChoiceBox, IconButton, Message } from "common.slint";
 
 export struct Tile {
@@ -939,8 +940,15 @@ component CameraButtons inherits HorizontalLayout {
     callback set-moving(bool);
     callback set-sound(bool);
     callback take-picture;
+    callback show-recordings;
     spacing: 4px;
     width: self.preferred-width;
+    if Recordings.can: IconButton {
+        label: @tr("Recordings");
+        icon: "M 12 3 A 9 9 0 1 1 11.99 3 M 12 7 L 12 12 L 15.5 14";
+        checked: Recordings.showing;
+        clicked => { root.show-recordings(); }
+    }
     if root.can-move: IconButton {
         label: @tr("Move the camera");
         icon: "M 12 3 L 12 21 M 3 12 L 21 12 M 9 6 L 12 3 L 15 6 M 9 18 L 12 21 L 15 18 M 6 9 L 3 12 L 6 15 M 18 9 L 21 12 L 18 15";
@@ -1024,7 +1032,16 @@ export component Viewer inherits Rectangle {
     in-out property <bool> showing-alarms;
     callback open-alarm(/* channel */ int);
     // Something takes the place of the pictures, or part of it.
-    property <bool> panel: root.arranging || root.showing-alarms;
+    property <bool> panel: root.arranging || root.showing-alarms || (Recordings.showing && root.enlarged >= 0);
+    function show-recordings() {
+        root.arranging = false;
+        root.showing-alarms = false;
+        Recordings.showing = !Recordings.showing;
+        if (Recordings.showing) { Recordings.open(); }
+    }
+    // Of the camera now enlarged.
+    changed position => { if (Recordings.showing) { Recordings.open(); } }
+    changed enlarged => { if (root.enlarged < 0) { Recordings.showing = false; } }
     property <length> panel-width: root.width > 700px ? 360px : root.width;
     // Little room on a phone, where some buttons can wait for the list.
     property <bool> roomy: root.enlarged < 0 || root.shown == 1 || root.width > 500px;
@@ -1080,6 +1097,7 @@ export component Viewer inherits Rectangle {
                 set-moving(on) => { root.set-moving(on); }
                 set-sound(on) => { root.set-sound(on); }
                 take-picture => { root.take-picture(); }
+                show-recordings => { root.show-recordings(); }
             }
             if root.has-alarms && root.roomy: IconButton {
                 label: root.unseen-alarms ? @tr("New events") : @tr("Events");
@@ -1087,6 +1105,7 @@ export component Viewer inherits Rectangle {
                 checked: root.showing-alarms;
                 clicked => {
                     root.arranging = false;
+                    Recordings.showing = false;
                     root.showing-alarms = !root.showing-alarms;
                 }
                 if root.unseen-alarms: Dot { x: 25px; y: 4px; }
@@ -1097,6 +1116,7 @@ export component Viewer inherits Rectangle {
                 checked: root.arranging;
                 clicked => {
                     root.showing-alarms = false;
+                    Recordings.showing = false;
                     root.arranging = !root.arranging;
                 }
                 if root.weak-password && root.has-details: Dot { x: 28px; y: 2px; }
@@ -1107,6 +1127,7 @@ export component Viewer inherits Rectangle {
                 clicked => {
                     root.arranging = false;
                     root.showing-alarms = false;
+                    Recordings.showing = false;
                     root.set-immersive(true);
                 }
             }
@@ -1125,6 +1146,9 @@ export component Viewer inherits Rectangle {
                 button-room: root.back-button;
                 select(i) => { root.select(i); }
                 pointer-moved => { if (root.immersive) { root.show-hint(); } }
+            }
+            if Recordings.showing && root.enlarged >= 0: RecordingList {
+                width: root.panel-width;
             }
             if root.showing-alarms: AlarmList {
                 width: root.panel-width;
@@ -1229,6 +1253,7 @@ export component Viewer inherits Rectangle {
                 set-moving(on) => { root.set-moving(on); }
                 set-sound(on) => { root.show-hint(); root.set-sound(on); }
                 take-picture => { root.show-hint(); root.take-picture(); }
+                show-recordings => { root.show-recordings(); }
             }
             IconButton {
                 label: @tr("Leave full screen");

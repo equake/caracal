@@ -723,3 +723,72 @@ msgstr "Não foi possível ler. {}"
 
 msgid "Which settings:"
 msgstr "Quais configurações:"
+
+msgid "January"
+msgstr "janeiro"
+
+msgid "February"
+msgstr "fevereiro"
+
+msgid "March"
+msgstr "março"
+
+msgid "April"
+msgstr "abril"
+
+msgid "May"
+msgstr "maio"
+
+msgid "June"
+msgstr "junho"
+
+msgid "July"
+msgstr "julho"
+
+msgid "August"
+msgstr "agosto"
+
+msgid "September"
+msgstr "setembro"
+
+msgid "October"
+msgstr "outubro"
+
+msgid "November"
+msgstr "novembro"
+
+msgid "December"
+msgstr "dezembro"
+
+msgid "{} {}"
+msgstr "{} de {}"
+
+msgid "{} {} {}"
+msgstr "{} de {} de {}"
+
+msgid "Continuous"
+msgstr "Contínua"
+
+msgid "Manual"
+msgstr "Manual"
+
+msgid "Recording"
+msgstr "Gravação"
+
+msgid "Could not search the recordings. {}"
+msgstr "Não foi possível buscar as gravações. {}"
+
+msgid "Previous month"
+msgstr "Mês anterior"
+
+msgid "Next month"
+msgstr "Próximo mês"
+
+msgid "Nothing recorded on this day."
+msgstr "Nada gravado neste dia."
+
+msgid "Days in blue have recordings."
+msgstr "Os dias em azul têm gravações."
+
+msgid "Recordings of {}"
+msgstr "Gravações de {}"

@@ -200,6 +200,36 @@ impl Sim {
                     write(&mut tcp, id + 1, &text(&json!({"Ret": 100, "Name": name, name: value})))
                         .await?;
                 }
+                1440 => {
+                    let q = &req["OPFileQuery"];
+                    let (from, to) = (q["BeginTime"].as_str(), q["EndTime"].as_str());
+                    let channel = q["Channel"].as_u64().unwrap_or(u64::MAX);
+                    let files: Vec<_> = recordings(channel)
+                        .into_iter()
+                        .filter(|f| {
+                            Some(f["EndTime"].as_str().unwrap()) > from
+                                && Some(f["BeginTime"].as_str().unwrap()) < to
+                        })
+                        .take(64)
+                        .collect();
+                    let body = if files.is_empty() {
+                        json!({"Ret": 119, "Name": ""})
+                    } else {
+                        json!({"Ret": 100, "Name": "OPFileQuery", "OPFileQuery": files})
+                    };
+                    write(&mut tcp, 1441, &text(&body)).await?;
+                }
+                1446 => {
+                    let q = &req["OPSCalendar"];
+                    let mask: u32 = match (q["Year"].as_u64(), q["Month"].as_u64()) {
+                        (Some(2025), Some(12)) => (1 << 29) | (1 << 30),
+                        (Some(2026), Some(1)) => 1,
+                        _ => 0,
+                    };
+                    let body =
+                        json!({"Ret": 100, "Name": "OPSCalendar", "OPSCalendar": {"Mask": mask}});
+                    write(&mut tcp, 1447, &text(&body)).await?;
+                }
                 1452 => {
                     let time = self.settings.changed.lock().unwrap().get("OPTimeSetting").cloned();
                     let time = time.unwrap_or_else(|| "2026-01-01 08:00:00".into());
@@ -378,6 +408,33 @@ pub async fn answer_searches(
 }
 
 /// Encodes a sample from -1 to 1 as G.711 A-law, by its formula.
+/// Of the last days before the clock of the simulator, 2026-01-01 08:00: files of 15
+/// minutes, some for motion, and none at lunch time. Camera 3 records nothing.
+fn recordings(channel: u64) -> Vec<Value> {
+    if channel == 2 {
+        return vec![];
+    }
+    let mut files = vec![];
+    for (day, until) in [("2025-12-30", 96), ("2025-12-31", 96), ("2026-01-01", 32)] {
+        for n in 0..until {
+            if (48..52).contains(&n) {
+                continue;
+            }
+            let at = |n: u32| format!("{:02}:{:02}:00", n / 4, n % 4 * 15);
+            let (from, to) = (at(n), if n == 95 { "23:59:59".into() } else { at(n + 1) });
+            let kind = if n % 4 == 1 { "M" } else { "R" };
+            let name = format!(
+                "/idea0/{day}/00{channel}/{}-{}[{kind}][@1][0].h264",
+                from.replace(':', "."),
+                to.replace(':', ".")
+            );
+            files.push(json!({"FileName": name, "BeginTime": format!("{day} {from}"),
+                              "EndTime": format!("{day} {to}"), "FileLength": "0x00002800"}));
+        }
+    }
+    files
+}
+
 fn alaw(sample: f32) -> u8 {
     const A: f32 = 87.6;
     let x = sample.abs();

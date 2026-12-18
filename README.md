@@ -76,6 +76,10 @@ it. Only values can change there, each to one of the same kind; the app shows wh
 before writing, and copies and reads again as with any change.
 `cargo run -p nvr-driver-xmeye --example details [camera]` prints the same.
 
+With a camera enlarged, the clock button shows what the device recorded from it: a
+calendar with the days that have recordings, and for the chosen day a timeline (blue
+continuous, orange motion, red sensor) and the list of files.
+
 While a device is open, a camera with something going on gets an orange outline that says
 what it is, and the bell lists the latest events; click one to see its camera. The device
 does the detecting, so it has to be set up there. Hidden cameras do not count, and nothing

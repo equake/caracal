@@ -7,6 +7,7 @@
 //! when a second real protocol lands. It is not a stable API.
 
 mod details;
+mod recordings;
 
 use std::sync::Arc;
 
@@ -17,6 +18,7 @@ pub use details::{
     Change, Changed, DateTime, Details, Edit, Fault, Field, Group, Item, Keep, Part, Raw,
     RawChange, Span, Topic, Value, Word,
 };
+pub use recordings::{Recording, RecordingKind, Recordings};
 
 #[derive(Debug, thiserror::Error)]
 pub enum Error {
@@ -228,6 +230,10 @@ pub trait Device: Send + Sync {
 
     /// The settings as text, for those who know them.
     fn raw(&self) -> Option<&dyn Raw> {
+        None
+    }
+
+    fn recordings(&self) -> Option<&dyn Recordings> {
         None
     }
 }
