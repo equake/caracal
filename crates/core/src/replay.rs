@@ -5,11 +5,13 @@
 
 use std::collections::VecDeque;
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, AtomicI64, AtomicU8, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicI64, AtomicU8, AtomicU64, AtomicUsize, Ordering};
 use std::sync::mpsc::{SyncSender, TrySendError};
 use std::time::{Duration, Instant};
 
-use nvr_device::{ChannelId, DateTime, Device, Error, MediaPacket, Recording, Result, VideoPacket};
+use nvr_device::{
+    ChannelId, DateTime, Device, Error, MediaPacket, MediaStream, Recording, Result, VideoPacket,
+};
 use nvr_media::HwDevice;
 use tokio::runtime::Handle;
 
@@ -29,6 +31,8 @@ const MEASURE_MAX: i64 = 12;
 /// A device can hang up during a long pause.
 const RETRIES: u32 = 3;
 const NO_CLOCK: i64 = i64::MIN;
+/// Seconds before the end of a recording to ask for the next one, which takes time.
+const AHEAD: i64 = 5;
 
 pub(crate) struct Pace {
     paused: AtomicBool,
@@ -38,15 +42,17 @@ pub(crate) struct Pace {
     ended: AtomicBool,
     /// Pictures sent to the decoder, in every try.
     shown: AtomicU64,
+    /// Which of the recordings is playing.
+    part: AtomicUsize,
 }
 
 impl LiveView {
-    /// Plays a recording from a time in it.
+    /// Plays recordings one after the other, from a time in the first, as one.
     pub fn replay(
         rt: &Handle,
         device: Arc<dyn Device>,
         channel: ChannelId,
-        recording: Recording,
+        recordings: Vec<Recording>,
         from: DateTime,
         hw: Option<Arc<HwDevice>>,
         changed: impl Fn() + Send + Sync + 'static,
@@ -58,11 +64,12 @@ impl LiveView {
             clock: AtomicI64::new(NO_CLOCK),
             ended: AtomicBool::new(false),
             shown: AtomicU64::new(0),
+            part: AtomicUsize::new(0),
         });
         let network = rt.spawn(replay_loop(
             device,
             channel,
-            recording,
+            recordings,
             from,
             tx,
             shared.clone(),
@@ -77,7 +84,12 @@ impl LiveView {
         (clock != NO_CLOCK).then(|| time_at(clock))
     }
 
-    /// Whether the recording played to its end.
+    /// Which of the recordings is playing.
+    pub fn part(&self) -> usize {
+        self.pace.as_ref().map_or(0, |p| p.part.load(Ordering::Relaxed))
+    }
+
+    /// Whether the recordings played to their end.
     pub fn ended(&self) -> bool {
         self.pace.as_ref().is_some_and(|p| p.ended.load(Ordering::Relaxed))
     }
@@ -96,142 +108,223 @@ impl LiveView {
     }
 }
 
+type Opening = tokio::task::JoinHandle<Result<Box<dyn MediaStream>>>;
+
+/// Plays the recordings one after the other, as one.
+struct Session {
+    device: Arc<dyn Device>,
+    channel: ChannelId,
+    recordings: Vec<Recording>,
+    tx: SyncSender<VideoPacket>,
+    shared: Arc<Shared>,
+    pace: Arc<Pace>,
+    fps: f64,
+    /// Whether `fps` was measured, rather than told.
+    measured: bool,
+    /// Frames sent to the decoder, and at which key frames, to measure the rate.
+    sent: u64,
+    samples: VecDeque<(i64, u64)>,
+    /// When the next picture is due.
+    due: Instant,
+    /// The next recording, asked for before the current one ends.
+    next: Option<Opening>,
+}
+
 async fn replay_loop(
     device: Arc<dyn Device>,
     channel: ChannelId,
-    recording: Recording,
-    mut from: DateTime,
+    recordings: Vec<Recording>,
+    from: DateTime,
     tx: SyncSender<VideoPacket>,
     shared: Arc<Shared>,
     pace: Arc<Pace>,
 ) {
-    let mut retries = 0;
-    loop {
-        match play(&*device, channel, &recording, from, &tx, &shared, &pace).await {
-            // Not a file to go past: the next ones are likely the same.
-            Ok(()) if pace.shown.load(Ordering::Relaxed) == 0 => {
-                return shared.set_state(State::Failed(Problem::NoRecording));
+    let mut session = Session {
+        device,
+        channel,
+        recordings,
+        tx,
+        shared,
+        pace,
+        fps: DEFAULT_FPS,
+        measured: false,
+        sent: 0,
+        samples: VecDeque::new(),
+        due: Instant::now(),
+        next: None,
+    };
+    session.run(from).await;
+}
+
+impl Session {
+    fn open(&self, part: usize, from: DateTime) -> Opening {
+        let (device, channel) = (self.device.clone(), self.channel);
+        let recording = self.recordings[part].clone();
+        tokio::spawn(async move {
+            let recordings = device.recordings().ok_or(Error::Unsupported)?;
+            recordings.play(channel, &recording, from).await
+        })
+    }
+
+    async fn run(&mut self, mut from: DateTime) {
+        let (shared, pace) = (self.shared.clone(), self.pace.clone());
+        let mut part = 0;
+        let mut retries = 0;
+        while part < self.recordings.len() {
+            let result = match self.next.take() {
+                Some(opening) => {
+                    opening.await.unwrap_or_else(|e| Err(Error::Protocol(e.to_string())))
+                }
+                None => self
+                    .open(part, from)
+                    .await
+                    .unwrap_or_else(|e| Err(Error::Protocol(e.to_string()))),
+            };
+            let played = match result {
+                Ok(media) => self.play(media, part, from).await,
+                Err(e) => Err(e),
+            };
+            match played {
+                // Nothing to show: the next ones are likely the same.
+                Ok(()) if pace.shown.load(Ordering::Relaxed) == 0 => {
+                    return shared.set_state(State::Failed(Problem::NoRecording));
+                }
+                Ok(()) => {
+                    part += 1;
+                    retries = 0;
+                    if let Some(next) = self.recordings.get(part) {
+                        from = next.from;
+                        pace.part.store(part, Ordering::Relaxed);
+                        (shared.changed)();
+                    }
+                }
+                Err(e @ (Error::Auth | Error::Unsupported | Error::Forbidden)) => {
+                    return shared.set_state(State::Failed(Problem::from(&e)));
+                }
+                Err(e) if retries < RETRIES => {
+                    log::info!("recording: {e}");
+                    retries += 1;
+                    shared.set_state(State::Retrying(Problem::from(&e)));
+                    tokio::time::sleep(Duration::from_secs(1)).await;
+                    // From where it was.
+                    let clock = pace.clock.load(Ordering::Relaxed);
+                    if clock != NO_CLOCK {
+                        from = time_at(clock);
+                    }
+                    if let Some(opening) = self.next.take() {
+                        opening.abort();
+                    }
+                }
+                Err(e) => return shared.set_state(State::Failed(Problem::from(&e))),
             }
-            Ok(()) => {
-                pace.ended.store(true, Ordering::Relaxed);
-                return (shared.changed)();
+        }
+        pace.ended.store(true, Ordering::Relaxed);
+        (shared.changed)();
+    }
+
+    /// One recording, from a time in it.
+    async fn play(
+        &mut self,
+        mut media: Box<dyn MediaStream>,
+        part: usize,
+        from: DateTime,
+    ) -> Result<()> {
+        let (shared, pace) = (self.shared.clone(), self.pace.clone());
+        let target = seconds(from);
+        let end = seconds(self.recordings[part].to);
+        // The newest key frame's time, and the frames since.
+        let mut key: Option<i64> = None;
+        let mut since_key = 0u32;
+        let mut started = false;
+        let mut shown = 0u64;
+        // Times jump between recordings.
+        self.samples.clear();
+        while let Some(packet) = media.next().await? {
+            let video = match packet {
+                MediaPacket::Video(video) => video,
+                MediaPacket::Audio(audio) => {
+                    if !started || pace.speed.load(Ordering::Relaxed) != 1 {
+                        continue;
+                    }
+                    if !shared.has_audio.swap(true, Ordering::Relaxed) {
+                        (shared.changed)();
+                    }
+                    if let Some(play) = &*lock(&shared.audio) {
+                        play(&audio);
+                    }
+                    continue;
+                }
+            };
+            if video.keyframe {
+                if let Some(told) = video.fps.filter(|_| !self.measured) {
+                    self.fps = f64::from(told);
+                }
+                match video.at.map(seconds) {
+                    Some(at) => {
+                        key = Some(at);
+                        since_key = 0;
+                        started |= at + EARLY >= target;
+                        if started && let Some(fps) = measure(&mut self.samples, at, self.sent) {
+                            (self.fps, self.measured) = (fps, true);
+                        }
+                    }
+                    // Without times, from where it starts.
+                    None if key.is_none() => started = true,
+                    None => since_key += 1,
+                }
+            } else {
+                since_key += 1;
             }
-            Err(e @ (Error::Auth | Error::Unsupported | Error::Forbidden)) => {
-                return shared.set_state(State::Failed(Problem::from(&e)));
+            if !started {
+                continue;
             }
-            Err(e) if retries < RETRIES => {
-                log::info!("recording: {e}");
-                retries += 1;
-                shared.set_state(State::Retrying(Problem::from(&e)));
-                tokio::time::sleep(Duration::from_secs(1)).await;
-                // From where it was.
-                let clock = pace.clock.load(Ordering::Relaxed);
-                if clock != NO_CLOCK {
-                    from = time_at(clock);
+            while pace.paused.load(Ordering::Relaxed) {
+                tokio::time::sleep(Duration::from_millis(50)).await;
+                self.due = Instant::now();
+            }
+            let now = Instant::now();
+            if self.due > now {
+                tokio::time::sleep(self.due - now).await;
+            } else if now - self.due > Duration::from_millis(500) {
+                // Late, from a slow network: not worth rushing.
+                self.due = now;
+            }
+            let speed = f64::from(pace.speed.load(Ordering::Relaxed).max(1));
+            self.due += Duration::from_secs_f64(1.0 / (self.fps * speed));
+            let clock = match key {
+                Some(at) => at + (f64::from(since_key) / self.fps) as i64,
+                None => target + (shown as f64 / self.fps) as i64,
+            };
+            pace.clock.store(clock, Ordering::Relaxed);
+            // The next one gets ready while this one ends.
+            if self.next.is_none() && clock + AHEAD >= end && part + 1 < self.recordings.len() {
+                self.next = Some(self.open(part + 1, self.recordings[part + 1].from));
+            }
+            let mut video = video;
+            loop {
+                match self.tx.try_send(video) {
+                    Ok(()) => break,
+                    Err(TrySendError::Full(back)) => {
+                        video = back;
+                        tokio::time::sleep(Duration::from_millis(5)).await;
+                    }
+                    Err(TrySendError::Disconnected(_)) => return Ok(()),
                 }
             }
-            Err(e) => return shared.set_state(State::Failed(Problem::from(&e))),
+            self.sent += 1;
+            shown += 1;
+            pace.shown.fetch_add(1, Ordering::Relaxed);
         }
+        Ok(())
     }
 }
 
-async fn play(
-    device: &dyn Device,
-    channel: ChannelId,
-    recording: &Recording,
-    from: DateTime,
-    tx: &SyncSender<VideoPacket>,
-    shared: &Shared,
-    pace: &Pace,
-) -> Result<()> {
-    let recordings = device.recordings().ok_or(Error::Unsupported)?;
-    let mut media = recordings.play(channel, recording, from).await?;
-    let target = seconds(from);
-    let mut fps = DEFAULT_FPS;
-    let mut measured = false;
-    // The newest key frame's time, and the frames since.
-    let mut key: Option<i64> = None;
-    let mut since_key = 0u32;
-    let mut started = false;
-    // Frames sent to the decoder, and at which key frames, to measure the rate.
-    let mut sent = 0u64;
-    let mut samples: VecDeque<(i64, u64)> = VecDeque::new();
-    let mut due = Instant::now();
-    while let Some(packet) = media.next().await? {
-        let video = match packet {
-            MediaPacket::Video(video) => video,
-            MediaPacket::Audio(audio) => {
-                if !started || pace.speed.load(Ordering::Relaxed) != 1 {
-                    continue;
-                }
-                if !shared.has_audio.swap(true, Ordering::Relaxed) {
-                    (shared.changed)();
-                }
-                if let Some(play) = &*lock(&shared.audio) {
-                    play(&audio);
-                }
-                continue;
-            }
-        };
-        if video.keyframe {
-            if let Some(told) = video.fps.filter(|_| !measured) {
-                fps = f64::from(told);
-            }
-            match video.at.map(seconds) {
-                Some(at) => {
-                    key = Some(at);
-                    since_key = 0;
-                    started |= at + EARLY >= target;
-                    if started {
-                        fps = measure(&mut samples, at, sent).map_or(fps, |m| {
-                            measured = true;
-                            m
-                        });
-                    }
-                }
-                // Without times, from where it starts.
-                None if key.is_none() => started = true,
-                None => since_key += 1,
-            }
-        } else {
-            since_key += 1;
+impl Drop for Session {
+    fn drop(&mut self) {
+        if let Some(opening) = self.next.take() {
+            opening.abort();
         }
-        if !started {
-            continue;
-        }
-        while pace.paused.load(Ordering::Relaxed) {
-            tokio::time::sleep(Duration::from_millis(50)).await;
-            due = Instant::now();
-        }
-        let now = Instant::now();
-        if due > now {
-            tokio::time::sleep(due - now).await;
-        } else if now - due > Duration::from_millis(500) {
-            // Late, from a slow network: not worth rushing.
-            due = now;
-        }
-        let speed = f64::from(pace.speed.load(Ordering::Relaxed).max(1));
-        due += Duration::from_secs_f64(1.0 / (fps * speed));
-        let clock = match key {
-            Some(at) => at + (f64::from(since_key) / fps) as i64,
-            None => target + (sent as f64 / fps) as i64,
-        };
-        pace.clock.store(clock, Ordering::Relaxed);
-        let mut video = video;
-        loop {
-            match tx.try_send(video) {
-                Ok(()) => break,
-                Err(TrySendError::Full(back)) => {
-                    video = back;
-                    tokio::time::sleep(Duration::from_millis(5)).await;
-                }
-                Err(TrySendError::Disconnected(_)) => return Ok(()),
-            }
-        }
-        sent += 1;
-        pace.shown.fetch_add(1, Ordering::Relaxed);
     }
-    Ok(())
 }
 
 /// Frames per second, from the frames between key frames some seconds apart. Times have
@@ -286,7 +379,117 @@ pub fn time_at(seconds: i64) -> DateTime {
 
 #[cfg(test)]
 mod tests {
+    use std::sync::Mutex;
+
+    use nvr_device::{DeviceInfo, RecordingKind, Recordings, VideoCodec};
+
     use super::*;
+
+    /// Files of 6 seconds at 10 frames per second, a key frame each second.
+    struct Fake {
+        info: DeviceInfo,
+        log: Arc<Mutex<Vec<String>>>,
+    }
+
+    struct Stream {
+        frames: std::ops::Range<i64>,
+        from: i64,
+        name: String,
+        log: Arc<Mutex<Vec<String>>>,
+    }
+
+    #[async_trait::async_trait]
+    impl MediaStream for Stream {
+        async fn next(&mut self) -> Result<Option<MediaPacket>> {
+            let Some(n) = self.frames.next() else {
+                self.log.lock().unwrap().push(format!("end {}", self.name));
+                return Ok(None);
+            };
+            let key = n % 10 == 0;
+            Ok(Some(MediaPacket::Video(VideoPacket {
+                codec: VideoCodec::Mjpeg,
+                keyframe: key,
+                data: Default::default(),
+                fps: Some(10),
+                at: key.then(|| time_at(self.from + n / 10)),
+            })))
+        }
+    }
+
+    impl Device for Fake {
+        fn info(&self) -> &DeviceInfo {
+            &self.info
+        }
+
+        fn recordings(&self) -> Option<&dyn Recordings> {
+            Some(self)
+        }
+    }
+
+    #[async_trait::async_trait]
+    impl Recordings for Fake {
+        async fn days(&self, _: ChannelId, _: u16, _: u8) -> Result<Vec<u8>> {
+            Ok(vec![])
+        }
+
+        async fn find(&self, _: ChannelId, _: DateTime, _: DateTime) -> Result<Vec<Recording>> {
+            Ok(vec![])
+        }
+
+        async fn play(
+            &self,
+            _: ChannelId,
+            recording: &Recording,
+            from: DateTime,
+        ) -> Result<Box<dyn MediaStream>> {
+            self.log.lock().unwrap().push(format!("open {}", recording.id));
+            let (from, to) = (seconds(from), seconds(recording.to));
+            Ok(Box::new(Stream {
+                frames: 0..(to - from) * 10,
+                from,
+                name: recording.id.clone(),
+                log: self.log.clone(),
+            }))
+        }
+    }
+
+    #[test]
+    fn plays_one_after_the_other() {
+        let rt = tokio::runtime::Runtime::new().unwrap();
+        let log = Arc::new(Mutex::new(vec![]));
+        let device = Arc::new(Fake {
+            info: DeviceInfo { model: "fake".into(), channels: vec![] },
+            log: log.clone(),
+        });
+        let start =
+            seconds(DateTime { year: 2026, month: 1, day: 1, hour: 8, minute: 0, second: 0 });
+        let file = |n: i64| Recording {
+            id: n.to_string(),
+            from: time_at(start + n * 6),
+            to: time_at(start + n * 6 + 6),
+            kind: RecordingKind::Continuous,
+            bytes: None,
+        };
+        let view = LiveView::replay(
+            rt.handle(),
+            device,
+            ChannelId(0),
+            vec![file(0), file(1)],
+            time_at(start),
+            None,
+            || {},
+        );
+        view.set_speed(8);
+        let deadline = Instant::now() + Duration::from_secs(10);
+        while !view.ended() && Instant::now() < deadline {
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        assert!(view.ended());
+        assert_eq!(view.part(), 1);
+        assert_eq!(view.clock().map(seconds), Some(start + 11));
+        // The second was asked for while the first was still playing.
+        assert_eq!(*log.lock().unwrap(), ["open 0", "open 1", "end 0", "end 1"]);
+    }
 
     #[test]
     fn times() {

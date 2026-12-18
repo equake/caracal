@@ -80,18 +80,25 @@ pub struct Player {
 
 /// A recording being played.
 pub struct Replay {
-    pub recording: Recording,
+    /// The recordings to play one after the other, and the one playing.
+    queue: Vec<Recording>,
+    at: usize,
+    /// Of the one where the view started.
+    base: usize,
     /// Where to start again, after a seek or once the window comes back.
     pub from: DateTime,
     pub paused: bool,
     pub speed: u8,
-    /// Whether its end was told.
-    ended: bool,
 }
 
 impl Replay {
-    pub fn new(recording: Recording, from: DateTime) -> Self {
-        Self { recording, from, paused: false, speed: 1, ended: false }
+    /// The first is played from `from`, and the others follow.
+    pub fn new(queue: Vec<Recording>, from: DateTime) -> Self {
+        Self { queue, at: 0, base: 0, from, paused: false, speed: 1 }
+    }
+
+    pub fn recording(&self) -> &Recording {
+        &self.queue[self.at]
     }
 }
 
@@ -699,8 +706,12 @@ impl Player {
             if FEW_HW_DECODERS {
                 self.grid.iter_mut().for_each(|w| *w = None);
             }
-            self.main = match &self.replay {
-                Some(replay) => self.watch_recording(slot, replay),
+            self.main = match self.replay.take() {
+                Some(mut replay) => {
+                    let main = self.watch_recording(slot, &mut replay);
+                    self.replay = Some(replay);
+                    main
+                }
                 None => self.watch(slot, StreamKind::Main),
             };
         }
@@ -737,13 +748,14 @@ impl Player {
         })
     }
 
-    fn watch_recording(&self, slot: usize, replay: &Replay) -> Option<Watched> {
+    fn watch_recording(&self, slot: usize, replay: &mut Replay) -> Option<Watched> {
         let device = self.device.clone()?;
         let channel = device.info().channels.get(*self.shown.get(slot)?)?.id;
         let dirty = self.dirty.clone();
         let changed = move || dirty.store(true, Ordering::Release);
-        let (recording, hw) = (replay.recording.clone(), self.hw.clone());
-        let view = LiveView::replay(&self.rt, device, channel, recording, replay.from, hw, changed);
+        let (queue, hw) = (replay.queue[replay.at..].to_vec(), self.hw.clone());
+        replay.base = replay.at;
+        let view = LiveView::replay(&self.rt, device, channel, queue, replay.from, hw, changed);
         view.set_paused(replay.paused);
         view.set_speed(replay.speed);
         Some(Watched {
@@ -761,10 +773,9 @@ impl Player {
             return;
         }
         let kept = self.replay.take();
-        self.replay = replay.map(|r| Replay {
+        self.replay = replay.filter(|r| !r.queue.is_empty()).map(|r| Replay {
             paused: false,
             speed: kept.as_ref().map_or(1, |k| k.speed),
-            ended: false,
             ..r
         });
         self.main = None;
@@ -773,10 +784,7 @@ impl Player {
         recordings.set_paused(false);
         recordings.set_speed(self.replay.as_ref().map_or(1, |r| r.speed).into());
         if let Some(replay) = &self.replay {
-            let time = |t: &DateTime| format!("{:02}:{:02}:{:02}", t.hour, t.minute, t.second);
-            recordings.set_file_from(time(&replay.recording.from).into());
-            recordings.set_file_to(time(&replay.recording.to).into());
-            recordings.set_position(0.0);
+            show_file(&recordings, replay.recording());
         } else {
             recordings.set_playing(-1);
             recordings.set_now(-1.0);
@@ -818,8 +826,7 @@ impl Player {
     /// To a time in the recording.
     pub fn seek(&mut self, window: &Main, to: DateTime) {
         let Some(replay) = &mut self.replay else { return };
-        replay.from = to.clamp(replay.recording.from, replay.recording.to);
-        replay.ended = false;
+        replay.from = to.clamp(replay.recording().from, replay.recording().to);
         // The picture stays until the new one comes.
         self.main = None;
         self.sync(window);
@@ -902,11 +909,24 @@ impl Player {
     /// Where the recording is, and tells when it ended.
     fn show_replay(&mut self, window: &Main) {
         let Some(clock) = self.replay_clock() else { return };
-        let ended = self.main.as_ref().is_some_and(|m| m.view.ended());
+        let part = self.main.as_ref().map(|m| m.view.part());
         let Some(replay) = &mut self.replay else { return };
         let recordings = window.global::<crate::Recordings>();
+        let moved =
+            part.map(|p| replay.base + p).filter(|at| *at != replay.at && *at < replay.queue.len());
+        if let Some(at) = moved {
+            replay.at = at;
+            show_file(&recordings, replay.recording());
+            // After this, as the list asks the player which.
+            let window = window.as_weak();
+            slint::Timer::single_shot(std::time::Duration::ZERO, move || {
+                if let Some(window) = window.upgrade() {
+                    window.global::<crate::Recordings>().invoke_moved();
+                }
+            });
+        }
         let (from, to) =
-            (nvr_core::seconds(replay.recording.from), nvr_core::seconds(replay.recording.to));
+            (nvr_core::seconds(replay.recording().from), nvr_core::seconds(replay.recording().to));
         let at = nvr_core::seconds(clock);
         let position = (at - from) as f32 / (to - from).max(1) as f32;
         recordings.set_position(position.clamp(0.0, 1.0));
@@ -927,16 +947,6 @@ impl Player {
             _ => -1.0,
         };
         recordings.set_now(now);
-        if ended && !replay.ended {
-            replay.ended = true;
-            // After this, as what follows plays another file.
-            let window = window.as_weak();
-            slint::Timer::single_shot(std::time::Duration::ZERO, move || {
-                if let Some(window) = window.upgrade() {
-                    window.global::<crate::Recordings>().invoke_finished();
-                }
-            });
-        }
     }
 
     pub fn stats(&self) -> String {
@@ -986,6 +996,13 @@ fn alarm_time(alarm: &Alarm, now: chrono::DateTime<chrono::Local>, going: &str) 
         s @ 60..=3599 => format!("{start}  ·  {} min", s / 60),
         s => format!("{start}  ·  {} h {} min", s / 3600, s % 3600 / 60),
     }
+}
+
+fn show_file(recordings: &crate::Recordings, file: &Recording) {
+    let time = |t: &DateTime| format!("{:02}:{:02}:{:02}", t.hour, t.minute, t.second);
+    recordings.set_file_from(time(&file.from).into());
+    recordings.set_file_to(time(&file.to).into());
+    recordings.set_position(0.0);
 }
 
 struct Watched {

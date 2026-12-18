@@ -1154,7 +1154,8 @@ export component Viewer inherits Rectangle {
                 select(i) => { root.select(i); }
                 pointer-moved => { if (root.immersive) { root.show-hint(); } }
               }
-              if Recordings.replaying && root.enlarged >= 0 && (!root.immersive || root.hint): PlaybackBar {}
+              // Hidden things still take room in a layout.
+              if Recordings.replaying && root.enlarged >= 0 && (!root.immersive || root.hint) && (!root.panel || root.width > 700px): PlaybackBar {}
             }
             if Recordings.showing && root.enlarged >= 0: RecordingList {
                 width: root.panel-width;

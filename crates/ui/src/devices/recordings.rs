@@ -1,5 +1,6 @@
 //! What the device recorded from the enlarged camera.
 
+use std::collections::HashMap;
 use std::rc::Rc;
 
 use chrono::{Datelike, NaiveDate};
@@ -19,7 +20,16 @@ pub(super) struct RecordingState {
     asked: u64,
     /// Of the chosen day.
     files: Vec<Recording>,
+    /// What past months and days had, while the device is open: they only change when the
+    /// device makes room, and asking again costs the device.
+    days: HashMap<(ChannelId, i32, u32), Vec<u8>>,
+    found: HashMap<(ChannelId, i32, u32, u8), Vec<Recording>>,
+    /// Where taps on skip go, and how many there were.
+    skipping: Option<(i64, u32)>,
 }
+
+/// After the last tap on skip.
+const SKIP_WAIT: std::time::Duration = std::time::Duration::from_millis(500);
 
 impl Devices {
     pub(super) fn attach_recordings(self: &Rc<Self>, window: &Main) {
@@ -63,27 +73,36 @@ impl Devices {
             let this = self.clone();
             move |at| this.jump(at)
         });
-        recordings.on_finished({
+        recordings.on_moved({
             let this = self.clone();
-            move || this.play_next()
+            move || {
+                if let Some(window) = this.window.upgrade() {
+                    let playing = this.playing().map_or(-1, |i| i as i32);
+                    window.global::<Recordings>().set_playing(playing);
+                }
+            }
         });
     }
 
     /// From a time in it, or from its start.
     fn play_file(&self, i: i32, from: Option<DateTime>) {
         let Some(window) = self.window.upgrade() else { return };
-        let Some(file) =
-            usize::try_from(i).ok().and_then(|i| self.recordings.borrow().files.get(i).cloned())
-        else {
-            return;
-        };
+        let Ok(first) = usize::try_from(i) else { return };
+        // The day from there on, without what the files before already cover.
+        let mut queue: Vec<Recording> = vec![];
+        for file in self.recordings.borrow().files.iter().skip(first) {
+            if queue.last().is_none_or(|last| file.to > last.to) {
+                queue.push(file.clone());
+            }
+        }
+        let Some(file) = queue.first() else { return };
         let from = from.unwrap_or(file.from);
-        let replay = Replay::new(file, from);
+        let replay = Replay::new(queue, from);
         self.player.borrow_mut().set_replay(&window, Some(replay));
         window.global::<Recordings>().set_playing(i);
     }
 
-    /// The file after the one that ended, if the day has one.
+    /// The file after the one playing, if the day has one.
     fn play_next(&self) {
         let next = self.playing().map(|i| i + 1);
         if let Some(next) = next.filter(|i| *i < self.recordings.borrow().files.len()) {
@@ -94,20 +113,42 @@ impl Devices {
     /// Of the file playing, in the list of the day shown.
     fn playing(&self) -> Option<usize> {
         let player = self.player.borrow();
-        let recording = &player.replay()?.recording;
+        let recording = player.replay()?.recording();
         self.recordings.borrow().files.iter().position(|f| f == recording)
     }
 
-    fn skip(&self, by: i32) {
+    /// Taps in a row add up, and the device is only asked once they stop.
+    fn skip(self: &Rc<Self>, by: i32) {
         let Some(window) = self.window.upgrade() else { return };
-        let mut player = self.player.borrow_mut();
+        let player = self.player.borrow();
         let (Some(clock), Some(replay)) = (player.replay_clock(), player.replay()) else { return };
-        let to = nvr_core::seconds(clock) + i64::from(by);
-        if to >= nvr_core::seconds(replay.recording.to) {
-            drop(player);
-            return self.play_next();
-        }
-        player.seek(&window, nvr_core::time_at(to));
+        let (from, end) =
+            (nvr_core::seconds(replay.recording().from), nvr_core::seconds(replay.recording().to));
+        drop(player);
+        let count = {
+            let mut state = self.recordings.borrow_mut();
+            let base = state.skipping.map_or(nvr_core::seconds(clock), |(to, _)| to);
+            let to = (base + i64::from(by)).max(from);
+            let count = state.skipping.map_or(0, |(_, n)| n) + 1;
+            state.skipping = Some((to, count));
+            let t = nvr_core::time_at(to.min(end));
+            let time = format!("{:02}:{:02}:{:02}", t.hour, t.minute, t.second);
+            window.global::<Recordings>().set_clock(time.into());
+            count
+        };
+        let this = self.clone();
+        slint::Timer::single_shot(SKIP_WAIT, move || {
+            let Some((to, last)) = this.recordings.borrow().skipping else { return };
+            if last != count {
+                return;
+            }
+            this.recordings.borrow_mut().skipping = None;
+            let Some(window) = this.window.upgrade() else { return };
+            if to >= end {
+                return this.play_next();
+            }
+            this.player.borrow_mut().seek(&window, nvr_core::time_at(to));
+        });
     }
 
     /// From 0 to 1, in the file.
@@ -116,7 +157,7 @@ impl Devices {
         let mut player = self.player.borrow_mut();
         let Some(replay) = player.replay() else { return };
         let (from, to) =
-            (nvr_core::seconds(replay.recording.from), nvr_core::seconds(replay.recording.to));
+            (nvr_core::seconds(replay.recording().from), nvr_core::seconds(replay.recording().to));
         let to = from + ((to - from) as f64 * f64::from(at.clamp(0.0, 1.0))) as i64;
         player.seek(&window, nvr_core::time_at(to));
     }
@@ -170,12 +211,14 @@ impl Devices {
                 drop(state);
                 return self.show_month();
             }
-            let asked = state.asked;
+            let old = std::mem::take(&mut *state);
             *state = RecordingState {
                 channel,
                 year: today.year(),
                 month: today.month(),
-                asked,
+                asked: old.asked,
+                days: old.days,
+                found: old.found,
                 ..Default::default()
             };
         }
@@ -231,6 +274,15 @@ impl Devices {
         let (Some(device), Some(channel)) = (self.player.borrow().device(), channel) else {
             return;
         };
+        let mark = move |window: &Main, days: &[u8]| {
+            let marked: Vec<bool> = (1..=length).map(|d| days.contains(&(d as u8))).collect();
+            window.global::<Recordings>().set_recorded(ModelRc::new(VecModel::from(marked)));
+        };
+        let key = (channel, year, month);
+        if let Some(days) = self.recordings.borrow().days.get(&key) {
+            return mark(&window, days);
+        }
+        let past = (year, month) < (today.year(), today.month());
         let run = self.platform.runtime.spawn(async move {
             let recordings = device.recordings().ok_or(Error::Unsupported)?;
             recordings.days(channel, year as u16, month as u8).await
@@ -244,11 +296,10 @@ impl Devices {
             }
             match result {
                 Ok(days) => {
-                    let marked: Vec<bool> =
-                        (1..=length).map(|d| days.contains(&(d as u8))).collect();
-                    window
-                        .global::<Recordings>()
-                        .set_recorded(ModelRc::new(VecModel::from(marked)));
+                    mark(&window, &days);
+                    if past {
+                        this.recordings.borrow_mut().days.insert(key, days);
+                    }
                 }
                 // The calendar works without the marks.
                 Err(e) => log::info!("days with recordings: {e}"),
@@ -285,7 +336,14 @@ impl Devices {
             second,
         };
         let (from, to) = (at(0, 0, 0), at(23, 59, 59));
+        let key = (channel, year, month, day);
+        let today = chrono::Local::now().date_naive();
+        let past = NaiveDate::from_ymd_opt(year, month, day.into()).is_some_and(|d| d < today);
+        let cached = self.recordings.borrow().found.get(&key).cloned();
         let run = self.platform.runtime.spawn(async move {
+            if let Some(files) = cached {
+                return Ok(files);
+            }
             device.recordings().ok_or(Error::Unsupported)?.find(channel, from, to).await
         });
         let this = self.clone();
@@ -294,6 +352,9 @@ impl Devices {
             let Some(window) = this.window.upgrade() else { return };
             if this.recordings.borrow().asked != asked {
                 return;
+            }
+            if let (Ok(files), true) = (&result, past) {
+                this.recordings.borrow_mut().found.insert(key, files.clone());
             }
             let (recordings, texts) = (window.global::<Recordings>(), window.global::<Texts>());
             recordings.set_reading(false);

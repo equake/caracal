@@ -1453,7 +1453,12 @@ mod tests {
         recordings.invoke_seek(0.5);
         assert!(clock().ends_with(" 15:00:00"), "{}", clock());
         assert_eq!(recordings.get_position(), 0.5);
-        recordings.invoke_skip(-3600);
+        // Taps in a row add up, and the device is asked once.
+        recordings.invoke_skip(-1800);
+        recordings.invoke_skip(-1800);
+        assert!(clock().ends_with(" 14:00:00"), "{}", clock());
+        assert_eq!(recordings.get_position(), 0.5, "not yet");
+        until("the skip", || recordings.get_position() < 0.5).await;
         assert!(clock().ends_with(" 14:00:00"), "{}", clock());
         // The day's timeline: in a file, or else in the next one.
         recordings.invoke_jump(0.1);
@@ -1464,6 +1469,11 @@ mod tests {
         assert_eq!(recordings.get_playing(), 1);
         assert!(clock().ends_with(" 12:00:00"), "{}", clock());
         recordings.invoke_skip(7 * 3600);
+        let (tx, rx) = tokio::sync::oneshot::channel();
+        slint::Timer::single_shot(Duration::from_millis(600), move || {
+            let _ = tx.send(());
+        });
+        rx.await.unwrap();
         assert_eq!(recordings.get_playing(), 1, "the last file of the day");
         assert!(w.invoke_back_key() && !recordings.get_showing());
         assert!(w.invoke_back_key() && !recordings.get_replaying(), "back to live");
