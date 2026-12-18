@@ -929,7 +929,13 @@ impl Player {
         recordings.set_now(now);
         if ended && !replay.ended {
             replay.ended = true;
-            recordings.invoke_finished();
+            // After this, as what follows plays another file.
+            let window = window.as_weak();
+            slint::Timer::single_shot(std::time::Duration::ZERO, move || {
+                if let Some(window) = window.upgrade() {
+                    window.global::<crate::Recordings>().invoke_finished();
+                }
+            });
         }
     }
 

@@ -5,7 +5,7 @@
 
 use std::collections::VecDeque;
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, AtomicI64, AtomicU8, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicI64, AtomicU8, AtomicU64, Ordering};
 use std::sync::mpsc::{SyncSender, TrySendError};
 use std::time::{Duration, Instant};
 
@@ -36,6 +36,8 @@ pub(crate) struct Pace {
     /// Of the picture shown last, in [`seconds`].
     clock: AtomicI64,
     ended: AtomicBool,
+    /// Pictures sent to the decoder, in every try.
+    shown: AtomicU64,
 }
 
 impl LiveView {
@@ -55,6 +57,7 @@ impl LiveView {
             speed: AtomicU8::new(1),
             clock: AtomicI64::new(NO_CLOCK),
             ended: AtomicBool::new(false),
+            shown: AtomicU64::new(0),
         });
         let network = rt.spawn(replay_loop(
             device,
@@ -105,6 +108,10 @@ async fn replay_loop(
     let mut retries = 0;
     loop {
         match play(&*device, channel, &recording, from, &tx, &shared, &pace).await {
+            // Not a file to go past: the next ones are likely the same.
+            Ok(()) if pace.shown.load(Ordering::Relaxed) == 0 => {
+                return shared.set_state(State::Failed(Problem::NoRecording));
+            }
             Ok(()) => {
                 pace.ended.store(true, Ordering::Relaxed);
                 return (shared.changed)();
@@ -222,6 +229,7 @@ async fn play(
             }
         }
         sent += 1;
+        pace.shown.fetch_add(1, Ordering::Relaxed);
     }
     Ok(())
 }

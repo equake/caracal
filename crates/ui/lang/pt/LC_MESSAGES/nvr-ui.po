@@ -813,3 +813,6 @@ msgstr "Posição"
 
 msgid "Speed"
 msgstr "Velocidade"
+
+msgid "The device sent no video of this recording."
+msgstr "O aparelho não enviou vídeo desta gravação."

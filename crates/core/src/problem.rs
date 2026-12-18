@@ -23,6 +23,8 @@ pub enum Problem {
     BadText(Fault),
     /// Damaged, or of another kind of device.
     WrongCopy,
+    /// It sent nothing to show for a recording.
+    NoRecording,
     Other(String),
 }
 
