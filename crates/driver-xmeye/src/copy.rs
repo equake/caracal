@@ -40,31 +40,36 @@ const EACH: [&str; 4] =
 
 /// One name of the protocol.
 #[derive(Debug, Clone, PartialEq)]
-struct Section {
-    name: String,
+pub(crate) struct Section {
+    pub(crate) name: String,
     topic: Option<Topic>,
     channel: Option<u16>,
     /// Only if the whole one is missing.
-    fallback: bool,
+    pub(crate) fallback: bool,
 }
 
 impl Section {
-    fn get(&self) -> u16 {
+    pub(crate) fn get(&self) -> u16 {
         if self.name == "ChannelTitle" { msg::CHANNEL_TITLE_GET } else { msg::CONFIG_GET }
     }
 
-    fn set(&self) -> u16 {
+    pub(crate) fn set(&self) -> u16 {
         if self.name == "ChannelTitle" { msg::CHANNEL_TITLE_SET } else { msg::CONFIG_SET }
     }
 
-    fn whole(&self) -> Option<&str> {
+    /// Not about a topic people know.
+    pub(crate) fn other(name: &str) -> Self {
+        Section { name: name.into(), topic: None, channel: None, fallback: false }
+    }
+
+    pub(crate) fn whole(&self) -> Option<&str> {
         let (name, _) = self.name.rsplit_once(".[")?;
         Some(name)
     }
 }
 
 /// All that may be in a copy of a device with so many channels.
-fn sections(channels: u16) -> Vec<Section> {
+pub(crate) fn sections(channels: u16) -> Vec<Section> {
     let whole = |(name, topic): (&str, _)| Section {
         name: name.into(),
         topic,
@@ -93,7 +98,7 @@ fn sections(channels: u16) -> Vec<Section> {
 }
 
 impl XmeyeDevice {
-    fn channel_count(&self) -> u16 {
+    pub(crate) fn channel_count(&self) -> u16 {
         u16::try_from(self.info.channels.len()).unwrap_or(u16::MAX)
     }
 
@@ -183,7 +188,7 @@ impl XmeyeDevice {
 }
 
 /// What the device has under the name, or `None` if it does not know it.
-async fn read(
+pub(crate) async fn read(
     conn: &mut dvrip::Connection<TcpStream>,
     endpoint: &dev::Endpoint,
     section: &Section,
@@ -277,7 +282,7 @@ fn leaves(v: &Json) -> usize {
 }
 
 /// The lengths of the lists, which a copy must keep.
-fn shape(v: &Json) -> Json {
+pub(crate) fn shape(v: &Json) -> Json {
     match v {
         Json::Array(a) => json!({ "len": a.len(), "of": a.iter().map(shape).collect::<Vec<_>>() }),
         Json::Object(o) => {

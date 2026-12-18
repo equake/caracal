@@ -68,6 +68,42 @@ pub trait Details: Send + Sync {
     }
 }
 
+/// Settings as the device keeps them, as text, for those who know them. Drivers offer only
+/// names they may change without locking anyone out, and accept only new values: no new
+/// or missing names, lists of the same length and values of the same kind.
+#[async_trait]
+pub trait Raw: Send + Sync {
+    /// The names this device has, in a sensible order.
+    async fn names(&self) -> Result<Vec<String>>;
+    /// The text under one name, laid out to be read.
+    async fn read(&self, name: &str) -> Result<String>;
+    /// What would change from `from` to `to`. Changes nothing.
+    fn compare(&self, from: &str, to: &str) -> Result<Vec<RawChange>>;
+    /// Writes `to` under the name if the device still has `from`, as
+    /// [`Details::change`] does with one value.
+    async fn write(&self, name: &str, from: &str, to: &str, keep: &Keep<'_>) -> Result<Changed>;
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RawChange {
+    /// Where, such as `[0].Video.FPS`.
+    pub at: String,
+    pub from: String,
+    pub to: String,
+}
+
+/// Why a text cannot be written.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Fault {
+    /// It cannot be read, from that line on.
+    Unreadable(usize),
+    /// A name is missing or new there, or a list got longer or shorter.
+    Shape(String),
+    /// A value there is of another kind, such as text for a number.
+    Kind(String),
+    TooLong,
+}
+
 /// Of a copy of the settings.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Part {

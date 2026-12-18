@@ -14,8 +14,8 @@ use async_trait::async_trait;
 use bytes::Bytes;
 
 pub use details::{
-    Change, Changed, DateTime, Details, Edit, Field, Group, Item, Keep, Part, Span, Topic, Value,
-    Word,
+    Change, Changed, DateTime, Details, Edit, Fault, Field, Group, Item, Keep, Part, Raw,
+    RawChange, Span, Topic, Value, Word,
 };
 
 #[derive(Debug, thiserror::Error)]
@@ -44,6 +44,8 @@ pub enum Error {
     /// Nothing was changed.
     #[error("Could not keep a copy of the old settings: {0}")]
     NotKept(std::io::Error),
+    #[error("The text cannot be written: {0:?}")]
+    BadText(Fault),
     #[error("The copy is damaged, or of another kind of device")]
     WrongCopy,
     #[error("{0}")]
@@ -221,6 +223,11 @@ pub trait Device: Send + Sync {
     }
 
     fn details(&self) -> Option<&dyn Details> {
+        None
+    }
+
+    /// The settings as text, for those who know them.
+    fn raw(&self) -> Option<&dyn Raw> {
         None
     }
 }

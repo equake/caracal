@@ -71,6 +71,9 @@ of the settings (names, video, detection and recording, but not the network or t
 to `backups/<device>/whole copies`. To put one back, the app first shows the parts that
 differ, and you choose which ones; what the device had is copied first, as before a change.
 A copy only goes back to a device of the same model and number of channels.
+"Advanced settings…" shows the rest as the text (JSON) the device keeps, for those who know
+it. Only values can change there, each to one of the same kind; the app shows what changes
+before writing, and copies and reads again as with any change.
 `cargo run -p nvr-driver-xmeye --example details [camera]` prints the same.
 
 While a device is open, a camera with something going on gets an orange outline that says
@@ -139,9 +142,8 @@ scripts/bench.sh samples/sub.h265 1    # 9 cameras plus one main stream
 ## To do later
 
 - On Android, the back key leaves the app if a list of choices is open.
-- An editor for the settings without a screen of their own, which vary with the firmware.
-  First as the text (JSON) the device keeps, for advanced users. The idea is for these
-  screens to be built dynamically, from what each device says it has.
+- Screens for the settings that only the advanced editor shows, which vary with the
+  firmware. The idea is for them to be built dynamically, from what each device says it has.
 - Signed packages, which need an Apple Developer account and a Windows certificate, and a
   signing key for Android.
 - System notifications of events on the desktop, with the window minimized. Optional: the

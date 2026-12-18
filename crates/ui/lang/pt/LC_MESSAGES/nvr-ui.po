@@ -687,3 +687,39 @@ msgstr "Restaurar as partes escolhidas"
 
 msgid "Close"
 msgstr "Fechar"
+
+msgid "Advanced settings…"
+msgstr "Configurações avançadas…"
+
+msgid "Advanced settings"
+msgstr "Configurações avançadas"
+
+msgid "As the device keeps them. Only values can be changed. A wrong one can make the device work badly, so what it had is copied first."
+msgstr "Como o aparelho as guarda. Só os valores podem ser alterados. Um valor errado pode fazer o aparelho funcionar mal, por isso o que ele tinha é copiado antes."
+
+msgid "Nothing changed."
+msgstr "Nada mudou."
+
+msgid "Check the changes"
+msgstr "Conferir as mudanças"
+
+msgid "Undo my edits"
+msgstr "Desfazer minhas edições"
+
+msgid "This is not valid JSON, from line {} on."
+msgstr "Isto não é um JSON válido a partir da linha {}."
+
+msgid "At {}: names cannot be added or removed, nor items of lists."
+msgstr "Em {}: não dá para incluir nem tirar nomes, nem itens de listas."
+
+msgid "At {}: the value must stay of the same kind (number, text, true or false)."
+msgstr "Em {}: o valor precisa continuar do mesmo tipo (número, texto, true ou false)."
+
+msgid "The text is too long."
+msgstr "O texto é longo demais."
+
+msgid "Could not read it. {}"
+msgstr "Não foi possível ler. {}"
+
+msgid "Which settings:"
+msgstr "Quais configurações:"

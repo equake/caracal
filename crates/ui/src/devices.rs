@@ -16,6 +16,7 @@ use tokio::task::JoinSet;
 use crate::player::Player;
 
 mod copies;
+mod raw;
 use crate::{Changes, DeviceEntry, Form, FoundEntry, Main, Page, Platform, Texts, language};
 
 const DEFAULT_USER: &str = "admin";
@@ -35,6 +36,7 @@ pub struct Devices {
     /// The search of the local network, while the form for a new device is open.
     search: RefCell<Option<JoinHandle<()>>>,
     copies: RefCell<copies::CopyState>,
+    raw: RefCell<raw::RawState>,
 }
 
 impl Devices {
@@ -61,8 +63,10 @@ impl Devices {
             current: RefCell::default(),
             search: RefCell::default(),
             copies: RefCell::default(),
+            raw: RefCell::default(),
         });
         this.attach_copies(window);
+        this.attach_raw(window);
         this.show_list(window);
 
         let on = |action: fn(&Rc<Self>, &Main)| {
@@ -107,6 +111,7 @@ impl Devices {
         window.on_open_details(on(|this, window| {
             this.player.borrow_mut().open_details(window);
             this.open_copies(window);
+            this.open_raw(window);
         }));
         window.global::<Changes>().on_save({
             let this = this.clone();
@@ -796,6 +801,49 @@ mod tests {
         fn details(&self) -> Option<&dyn Details> {
             Some(self)
         }
+
+        fn raw(&self) -> Option<&dyn nvr_device::Raw> {
+            Some(self)
+        }
+    }
+
+    /// The name of camera 4 as a JSON text.
+    #[async_trait::async_trait]
+    impl nvr_device::Raw for FakeDevice {
+        async fn names(&self) -> Result<Vec<String>, Error> {
+            Ok(vec!["Names".into()])
+        }
+
+        async fn read(&self, name: &str) -> Result<String, Error> {
+            assert_eq!(name, "Names");
+            Ok(format!("{:?}", NAME.lock().unwrap()))
+        }
+
+        fn compare(&self, from: &str, to: &str) -> Result<Vec<nvr_device::RawChange>, Error> {
+            let quoted = |s: &str| s.starts_with('"') && s.ends_with('"') && s.len() > 1;
+            if !quoted(to) {
+                return Err(Error::BadText(nvr_device::Fault::Kind(".".into())));
+            }
+            let (from, to) = (from.to_owned(), to.to_owned());
+            Ok(if from == to {
+                vec![]
+            } else {
+                vec![nvr_device::RawChange { at: ".".into(), from, to }]
+            })
+        }
+
+        async fn write(
+            &self,
+            _: &str,
+            from: &str,
+            to: &str,
+            keep: &Keep<'_>,
+        ) -> Result<Changed, Error> {
+            assert_eq!(from, format!("{:?}", NAME.lock().unwrap()));
+            keep("Names", from.as_bytes()).map_err(Error::NotKept)?;
+            *NAME.lock().unwrap() = to.trim_matches('"').into();
+            Ok(Changed::Now)
+        }
     }
 
     #[async_trait::async_trait]
@@ -1252,6 +1300,31 @@ mod tests {
         assert_eq!(copies.get_text(), "The device already has all that is in this copy.");
         // Before the change, and before putting the copy back, besides the copy itself.
         assert_eq!(walk(&dir.join("backups")).len(), 3);
+
+        // The same name, as text.
+        let raw = w.global::<crate::Raw>();
+        press("Advanced settings…");
+        until("the names", || raw.get_names().row_count() == 1).await;
+        raw.invoke_choose(0);
+        until("the text", || raw.get_text() == "\"Gate\"").await;
+        raw.set_text("Gate".into());
+        press("Check the changes");
+        assert!(raw.get_problem().contains("same kind"), "{}", raw.get_problem());
+        assert!(!raw.get_checked());
+        raw.set_text("\"Yard\"".into());
+        // After the message shows, the test no longer finds the buttons by name.
+        raw.invoke_check();
+        assert_eq!(raw.get_changes().row_data(0).unwrap(), ".: \"Gate\" → \"Yard\"");
+        raw.invoke_write();
+        until("written", || w.get_notice() == "Changed on the device.").await;
+        assert_eq!(*NAME.lock().unwrap(), "Yard");
+        until("read again", || !raw.get_reading() && raw.get_text() == "\"Yard\"").await;
+        assert_eq!(walk(&dir.join("backups")).len(), 4);
+        raw.set_text("\"Other\"".into());
+        raw.invoke_undo();
+        assert_eq!(raw.get_text(), "\"Yard\"");
+        press("Back to the list");
+        assert!(!raw.get_showing());
         w.set_showing_details(false);
         w.set_arranging(false);
         w.set_notice("".into());
