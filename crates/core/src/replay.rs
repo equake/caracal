@@ -39,6 +39,10 @@ const AHEAD: i64 = 5;
 /// for a moment is not seen, at any speed. Devices stop while they close the recording
 /// before.
 const READ_AHEAD: u32 = 8 * 1024;
+/// KiB read ahead at first. The room grows by what is shown, so the device sends at
+/// twice the pace shown until it is full, rather than all it can while the first
+/// pictures come.
+const FIRST_AHEAD: u32 = 1024;
 
 pub(crate) struct Pace {
     paused: AtomicBool,
@@ -120,13 +124,18 @@ type Opening = tokio::task::JoinHandle<Result<Ahead>>;
 struct Ahead {
     rx: mpsc::UnboundedReceiver<(Result<Option<MediaPacket>>, OwnedSemaphorePermit)>,
     reader: tokio::task::JoinHandle<()>,
+    room: Arc<Semaphore>,
+    /// KiB of room, up to [`READ_AHEAD`].
+    grown: u32,
 }
 
 impl Ahead {
     fn new(mut media: Box<dyn MediaStream>) -> Self {
         let (tx, rx) = mpsc::unbounded_channel();
-        let room = Arc::new(Semaphore::new(READ_AHEAD as usize));
+        let room = Arc::new(Semaphore::new(FIRST_AHEAD as usize));
+        let taken = room.clone();
         let reader = tokio::spawn(async move {
+            let room = taken;
             loop {
                 let packet = media.next().await;
                 let bytes = match &packet {
@@ -134,7 +143,7 @@ impl Ahead {
                     Ok(Some(MediaPacket::Audio(a))) => a.data.len(),
                     _ => 0,
                 };
-                let kib = u32::try_from(bytes / 1024 + 1).unwrap_or(u32::MAX).min(READ_AHEAD);
+                let kib = u32::try_from(bytes / 1024 + 1).unwrap_or(u32::MAX).min(FIRST_AHEAD);
                 let Ok(permit) = room.clone().acquire_many_owned(kib).await else { return };
                 let last = !matches!(packet, Ok(Some(_)));
                 if tx.send((packet, permit)).is_err() || last {
@@ -143,14 +152,20 @@ impl Ahead {
                 }
             }
         });
-        Self { rx, reader }
+        Self { rx, reader, room, grown: FIRST_AHEAD }
     }
 
     async fn next(&mut self) -> Result<Option<MediaPacket>> {
-        match self.rx.recv().await {
-            Some((packet, _room)) => packet,
-            None => Err(Error::Protocol("the recording stopped being read".into())),
+        let Some((packet, taken)) = self.rx.recv().await else {
+            return Err(Error::Protocol("the recording stopped being read".into()));
+        };
+        let more = taken.num_permits().min((READ_AHEAD - self.grown) as usize);
+        drop(taken);
+        if more > 0 {
+            self.room.add_permits(more);
+            self.grown += more as u32;
         }
+        packet
     }
 }
 
@@ -342,9 +357,15 @@ impl Session {
                 None => target + (shown as f64 / self.fps) as i64,
             };
             pace.clock.store(clock, Ordering::Relaxed);
-            // The next one gets ready while this one ends.
+            // The next one gets ready while this one ends, but after a second of this
+            // one, so as not to slow its start.
             let ahead = AHEAD * i64::from(times);
-            if self.next.is_none() && clock + ahead >= end && part + 1 < self.recordings.len() {
+            let begun = shown as f64 >= self.fps * speed;
+            if self.next.is_none()
+                && begun
+                && clock + ahead >= end
+                && part + 1 < self.recordings.len()
+            {
                 self.next = Some(self.open(part + 1, self.recordings[part + 1].from));
             }
             let mut video = video;
@@ -569,10 +590,16 @@ mod tests {
             std::thread::sleep(Duration::from_millis(100));
             read.load(Ordering::Relaxed)
         };
-        // 7 of a little more than 1 MiB fit, and the 8th waits for room.
-        assert_eq!(wait(8), 8);
+        // One at first, and the second waits for room.
+        assert_eq!(wait(2), 2);
+        // Each one shown makes room for two.
         rt.block_on(ahead.next()).unwrap();
-        assert_eq!(wait(9), 9);
+        assert_eq!(wait(4), 4);
+        // Up to 8 MiB.
+        for _ in 0..19 {
+            rt.block_on(ahead.next()).unwrap();
+        }
+        assert_eq!(wait(29), 20 + 8 + 1);
         drop(ahead);
     }
 
