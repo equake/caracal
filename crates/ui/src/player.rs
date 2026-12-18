@@ -671,7 +671,10 @@ impl Player {
         if slot != self.enlarged || slot.is_none() {
             self.main = None;
             self.mover = None;
-            self.set_replay(window, None);
+            // Not `set_replay`, which would start the live video of the channel left.
+            if self.replay.take().is_some() {
+                self.show_replaying(window);
+            }
         }
         self.enlarged = slot.filter(|s| *s < self.shown.len());
         self.sync_motor(window);
@@ -803,6 +806,13 @@ impl Player {
             ..r
         });
         self.main = None;
+        self.show_replaying(window);
+        self.sync(window);
+        self.show_replay(window);
+    }
+
+    /// Whether a recording plays, and which.
+    fn show_replaying(&self, window: &Main) {
         let recordings = window.global::<crate::Recordings>();
         recordings.set_replaying(self.replay.is_some());
         recordings.set_paused(false);
@@ -813,8 +823,6 @@ impl Player {
             recordings.set_playing(-1);
             recordings.set_now(-1.0);
         }
-        self.sync(window);
-        self.show_replay(window);
     }
 
     pub fn replay(&self) -> Option<&Replay> {

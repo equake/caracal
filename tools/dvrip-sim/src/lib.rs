@@ -306,6 +306,9 @@ impl Sim {
                     let p = &req["OPMonitor"]["Parameter"];
                     let clip = if p["StreamType"] == "Main" { &self.main } else { &self.sub };
                     let offset = p["Channel"].as_u64().unwrap_or(0);
+                    if std::env::var_os("NVR_SIM_TRACE").is_some() {
+                        println!("live {offset} {}", p["StreamType"]);
+                    }
                     return self.play(tcp, clip, offset).await;
                 }
                 other => write(&mut tcp, other + 1, &text(&json!({"Ret": 607}))).await?,
