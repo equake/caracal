@@ -27,7 +27,7 @@ pub(crate) const RECHECK: Duration = Duration::from_secs(1);
 #[async_trait]
 impl dev::Details for XmeyeDevice {
     async fn device(&self) -> dev::Result<Vec<Group>> {
-        let mut reader = Reader::new(&self.endpoint).await?;
+        let mut reader = Reader::new(self).await?;
         let system = reader.get(msg::SYSTEM_INFO, "SystemInfo").await?;
         let network = reader.get(msg::CONFIG_GET, "NetWork.NetCommon").await?;
         let time = reader.get(msg::TIME_GET, "OPTimeQuery").await?;
@@ -55,11 +55,12 @@ impl dev::Details for XmeyeDevice {
         ];
         groups.extend(self::disks(&disks));
         groups.push(settings(Topic::Recordings, &[Field::WhenFull], &general, None));
+        reader.done();
         Ok(filled(groups))
     }
 
     async fn channel(&self, channel: dev::ChannelId) -> dev::Result<Vec<Group>> {
-        let mut reader = Reader::new(&self.endpoint).await?;
+        let mut reader = Reader::new(self).await?;
         let recorder = self.info.channels.len() > 1;
         let of = |topic| places(topic, Some(channel.0), recorder);
         let title = reader.find(&of(Topic::Camera)).await?;
@@ -74,6 +75,7 @@ impl dev::Details for XmeyeDevice {
         let motion = reader.find(&of(Topic::Motion)).await?;
         let people = reader.find(&of(Topic::People)).await?;
         let record = reader.find(&of(Topic::Recordings)).await?;
+        reader.done();
         Ok(filled(vec![
             settings(Topic::Camera, &[Field::Name], &title, None),
             settings(Topic::MainStream, &STREAM, &encode, Some(&ability)),
@@ -500,15 +502,18 @@ fn seconds(t: &DateTime) -> i64 {
 }
 
 struct Reader<'a> {
-    endpoint: &'a dev::Endpoint,
+    device: &'a XmeyeDevice,
     /// `None` after it failed.
     conn: Option<dvrip::Connection<TcpStream>>,
     failures: u8,
+    /// Whether `conn` was kept from before, and not used since.
+    kept: bool,
 }
 
 impl<'a> Reader<'a> {
-    async fn new(endpoint: &'a dev::Endpoint) -> dev::Result<Self> {
-        Ok(Self { endpoint, conn: Some(login(endpoint).await?), failures: 0 })
+    async fn new(device: &'a XmeyeDevice) -> dev::Result<Self> {
+        let (conn, kept) = device.session().await?;
+        Ok(Self { device, conn: Some(conn), failures: 0, kept })
     }
 
     /// What the device has under a name, or null if it has nothing. Some firmware hangs
@@ -516,23 +521,41 @@ impl<'a> Reader<'a> {
     async fn get(&mut self, id: u16, name: &str) -> dev::Result<Json> {
         let mut conn = match self.conn.take() {
             Some(conn) => conn,
-            None => login(self.endpoint).await?,
+            None => login(&self.device.endpoint).await?,
         };
-        match conn.request(id, name, None).await {
-            Ok(mut answer) => {
-                self.conn = Some(conn);
-                Ok(take(&mut answer, name))
+        loop {
+            let kept = std::mem::take(&mut self.kept);
+            match conn.request(id, name, None).await {
+                Ok(mut answer) => {
+                    self.conn = Some(conn);
+                    return Ok(take(&mut answer, name));
+                }
+                Err(dvrip::Error::Ret(code)) => {
+                    log::debug!("{name}: refused (Ret {code})");
+                    self.conn = Some(conn);
+                    return Ok(Json::Null);
+                }
+                Err(e) if kept && crate::closed(&e) => {
+                    log::debug!("the kept connection was closed: {e}");
+                    conn = login(&self.device.endpoint).await?;
+                }
+                Err(e) => {
+                    log::warn!("{name}: {e}");
+                    self.failures += 1;
+                    return if self.failures > MAX_FAILURES {
+                        Err(convert(e))
+                    } else {
+                        Ok(Json::Null)
+                    };
+                }
             }
-            Err(dvrip::Error::Ret(code)) => {
-                log::debug!("{name}: refused (Ret {code})");
-                self.conn = Some(conn);
-                Ok(Json::Null)
-            }
-            Err(e) => {
-                log::warn!("{name}: {e}");
-                self.failures += 1;
-                if self.failures > MAX_FAILURES { Err(convert(e)) } else { Ok(Json::Null) }
-            }
+        }
+    }
+
+    /// Keeps the connection for the next request.
+    fn done(mut self) {
+        if let Some(conn) = self.conn.take() {
+            self.device.keep(conn);
         }
     }
 

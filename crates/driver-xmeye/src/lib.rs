@@ -7,7 +7,7 @@ mod recordings;
 
 use std::collections::HashSet;
 use std::sync::{Arc, Mutex, MutexGuard};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use async_trait::async_trait;
 use nvr_device as dev;
@@ -18,6 +18,14 @@ const CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
 /// Not worth delaying the pictures for longer.
 const ABOUT_TIMEOUT: Duration = Duration::from_secs(3);
 const SEARCH_TIME: Duration = Duration::from_secs(4);
+/// A connection is kept this long after a request, for the next one: logging in is what
+/// takes the device longest, more so through the cloud. Devices close a quiet one only
+/// after some keepalives are missed.
+const SPARE_FOR: Duration = Duration::from_secs(10);
+
+type Conn = dvrip::Connection<TcpStream>;
+/// Of requests on a connection.
+type Asking<'a, T> = std::pin::Pin<Box<dyn Future<Output = dvrip::Result<T>> + Send + 'a>>;
 
 pub struct XmeyeDriver;
 
@@ -74,6 +82,7 @@ impl dev::Driver for XmeyeDriver {
             info: dev::DeviceInfo { model: conn.info().device_type.clone(), channels },
             endpoint: endpoint.clone(),
             doubtful: Arc::new(Mutex::new(doubtful)),
+            spare: Mutex::new(Some((conn, Instant::now()))),
         }))
     }
 
@@ -95,6 +104,53 @@ struct XmeyeDevice {
     /// Channels that may have no camera. A recorder accepts to send their video, and then
     /// sends nothing, so it has to be asked first.
     doubtful: Doubtful,
+    /// Logged in, and good after the request before.
+    spare: Mutex<Option<(Conn, Instant)>>,
+}
+
+impl XmeyeDevice {
+    /// A logged in connection: the one kept from the request before, if any, or a new one.
+    /// The second is whether it was kept, and so may have been closed by the device since.
+    async fn session(&self) -> dev::Result<(Conn, bool)> {
+        let kept = lock(&self.spare).take().filter(|(_, at)| at.elapsed() < SPARE_FOR);
+        match kept {
+            Some((conn, _)) => Ok((conn, true)),
+            None => Ok((login(&self.endpoint).await?, false)),
+        }
+    }
+
+    /// Keeps a connection for the next request.
+    fn keep(&self, conn: Conn) {
+        *lock(&self.spare) = Some((conn, Instant::now()));
+    }
+
+    /// Asks only for what can be asked again: on a kept connection, and again on a new one
+    /// if the device closed it.
+    async fn reading<T>(
+        &self,
+        mut ask: impl for<'a> FnMut(&'a mut Conn) -> Asking<'a, T> + Send,
+    ) -> dev::Result<T> {
+        let (mut conn, mut kept) = self.session().await?;
+        loop {
+            let result = ask(&mut conn).await;
+            match result {
+                Err(e) if kept && closed(&e) => {
+                    log::debug!("the kept connection was closed: {e}");
+                    (conn, kept) = (login(&self.endpoint).await?, false);
+                }
+                Ok(_) | Err(dvrip::Error::Ret(_)) => {
+                    self.keep(conn);
+                    return result.map_err(convert);
+                }
+                Err(e) => return Err(convert(e)),
+            }
+        }
+    }
+}
+
+/// Whether a connection broke, rather than the device refused.
+fn closed(e: &dvrip::Error) -> bool {
+    matches!(e, dvrip::Error::Io(_) | dvrip::Error::Timeout(_))
 }
 
 type Doubtful = Arc<Mutex<HashSet<u16>>>;
@@ -327,7 +383,7 @@ pub(crate) fn packet(frame: dvrip::Frame) -> dev::MediaPacket {
     }
 }
 
-async fn login(ep: &dev::Endpoint) -> dev::Result<dvrip::Connection<TcpStream>> {
+async fn login(ep: &dev::Endpoint) -> dev::Result<Conn> {
     let tcp = connect(ep).await?;
     let cred = &ep.credentials;
     dvrip::Connection::login(tcp, &cred.username, &cred.password).await.map_err(convert)

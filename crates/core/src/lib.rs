@@ -22,3 +22,25 @@ pub use problem::Problem;
 pub use ptz::Mover;
 pub use registry::{Registry, SavedDevice, Secrets};
 pub use replay::{SPEEDS, seconds, time_at};
+
+/// A wait made up to half longer, by chance: when a device comes back, every channel
+/// that lost it would otherwise ask it at the same moment.
+pub(crate) fn spread(wait: std::time::Duration) -> std::time::Duration {
+    use std::hash::{BuildHasher, Hasher};
+    // New keys each time.
+    let chance = std::collections::hash_map::RandomState::new().build_hasher().finish();
+    wait + wait.mul_f64((chance % 1000) as f64 / 2000.0)
+}
+
+#[cfg(test)]
+mod tests {
+    use std::time::Duration;
+
+    #[test]
+    fn spreads_waits() {
+        let wait = Duration::from_secs(2);
+        let all: Vec<_> = (0..50).map(|_| super::spread(wait)).collect();
+        assert!(all.iter().all(|w| (wait..wait * 3 / 2).contains(w)));
+        assert!(all.iter().any(|w| *w != all[0]), "by chance");
+    }
+}

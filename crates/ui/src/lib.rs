@@ -208,6 +208,17 @@ pub fn run(mut platform: Platform, start: Option<Start>) -> Result<(), slint::Pl
         }
     });
 
+    // Also asks for a paint, which shows whether the window can be seen.
+    let (weak, seen) = (window.as_weak(), player.clone());
+    let looking = slint::Timer::default();
+    looking.start(slint::TimerMode::Repeated, Duration::from_secs(1), move || {
+        let Some(window) = weak.upgrade() else { return };
+        if let Ok(mut player) = seen.try_borrow_mut() {
+            player.check_seen(&window);
+        }
+        window.window().request_redraw();
+    });
+
     let stats = slint::Timer::default();
     if log::log_enabled!(log::Level::Info) {
         stats.start(slint::TimerMode::Repeated, Duration::from_secs(5), move || {

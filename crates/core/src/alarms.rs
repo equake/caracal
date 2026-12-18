@@ -153,7 +153,7 @@ async fn follow(device: &dyn Device, log: &Mutex<Log>, changed: &(dyn Fn() + Sen
         if started.elapsed() > STABLE {
             delay = RETRY_MIN;
         }
-        tokio::time::sleep(delay).await;
+        tokio::time::sleep(crate::spread(delay)).await;
         delay = (delay * 2).min(RETRY_MAX);
     }
 }

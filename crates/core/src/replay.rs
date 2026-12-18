@@ -270,7 +270,7 @@ impl Session {
                     log::info!("recording: {e}");
                     retries += 1;
                     shared.set_state(State::Retrying(Problem::from(&e)));
-                    tokio::time::sleep(Duration::from_secs(1)).await;
+                    tokio::time::sleep(crate::spread(Duration::from_secs(1))).await;
                     // From where it was.
                     let clock = pace.clock.load(Ordering::Relaxed);
                     if clock != NO_CLOCK {

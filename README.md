@@ -81,7 +81,14 @@ calendar with the days that have recordings, and for the chosen day a timeline (
 continuous, orange motion, red sensor) and the list of files. A file plays in the place of
 the live picture, with pause, 10 seconds back or forward, 1× to 8× and a bar to go anywhere
 in it; touching the timeline goes to that time of the day, and the next file follows. The
-device sends as fast as the app reads, so the app reads at the pace of the pictures.
+device sends as fast as the app reads, so the app reads a little ahead of the pictures,
+up to 8 MB, and asks for the next file a few seconds before the current one ends.
+
+To ask the device less, which counts more when it is far away: one logged-in connection is
+kept for 10 seconds after a request, for the next one (settings only change on a
+connection of their own); the video stops while the window is minimized or cannot be seen,
+and the events go on; cameras that lost the device do not all try again at the same
+moment; past months and days are asked once while the device is open.
 
 While a device is open, a camera with something going on gets an orange outline that says
 what it is, and the bell lists the latest events; click one to see its camera. The device
