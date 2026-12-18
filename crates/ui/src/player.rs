@@ -26,9 +26,28 @@ use crate::{
     language, week,
 };
 
+/// Asked of the system each time: `Window::is_minimized` is not told, on some, when the
+/// window comes back. `None` where the system does not tell, as on Wayland, which stops
+/// painting a minimized window instead.
+fn minimized(window: &Main) -> Option<bool> {
+    #[cfg(not(target_os = "android"))]
+    {
+        use slint::winit_030::WinitWindowAccessor;
+        window.window().with_winit_window(|w| w.is_minimized()).flatten()
+    }
+    #[cfg(target_os = "android")]
+    {
+        let _ = window;
+        None
+    }
+}
+
 /// Of movements, as the user sees them.
 const SPEEDS: [u8; 3] = [2, 5, 8];
 const JPEG_QUALITY: u8 = 92;
+/// A window not painted for so long, though asked to, cannot be seen: some systems tell
+/// nobody that it was minimized.
+const UNSEEN: std::time::Duration = std::time::Duration::from_secs(3);
 
 pub struct Player {
     rt: Handle,
@@ -76,6 +95,9 @@ pub struct Player {
     seen_alarm: u64,
     /// A recording shown in the place of the enlarged channel.
     replay: Option<Replay>,
+    /// The window cannot be seen: no video, but alarms go on.
+    hidden: bool,
+    painted: std::time::Instant,
 }
 
 /// A recording being played.
@@ -138,6 +160,8 @@ impl Player {
             alarms: None,
             seen_alarm: 0,
             replay: None,
+            hidden: false,
+            painted: std::time::Instant::now(),
         }
     }
 
@@ -696,8 +720,8 @@ impl Player {
         window.set_position(self.enlarged.map_or(0, |slot| slot as i32));
         window.set_shown(self.shown.len() as i32);
         self.dirty.store(true, Ordering::Release);
-        if self.gpu.is_none() {
-            // `resume` will start them.
+        if self.gpu.is_none() || self.hidden {
+            // `resume` or `check_seen` will start them.
             return;
         }
         if let Some(slot) = self.enlarged
@@ -833,22 +857,43 @@ impl Player {
         self.show_replay(window);
     }
 
-    /// Stops every stream and frees what belongs to the window's GPU context.
-    pub fn suspend(&mut self, window: &Main) {
-        self.gpu = None;
+    /// Stops the video while the window cannot be seen, and starts it again once it can.
+    /// Called every second or so.
+    pub fn check_seen(&mut self, window: &Main) {
+        let unseen = self.gpu.is_some() && self.painted.elapsed() > UNSEEN;
+        let hidden = minimized(window).unwrap_or(unseen);
+        if hidden == self.hidden {
+            return;
+        }
+        self.hidden = hidden;
+        if hidden {
+            log::info!("the window cannot be seen: the video stops");
+            self.stop_video(window);
+        } else {
+            self.sync(window);
+        }
+    }
+
+    fn stop_video(&mut self, window: &Main) {
         if let Some(clock) = self.replay_clock()
             && let Some(replay) = &mut self.replay
         {
             replay.from = clock;
         }
         self.main = None;
+        self.grid.iter_mut().for_each(|w| *w = None);
+        self.sync_sound(window);
+    }
+
+    /// Stops every stream and frees what belongs to the window's GPU context.
+    pub fn suspend(&mut self, window: &Main) {
+        self.gpu = None;
+        self.stop_video(window);
         self.mover = None;
         if let Some(alarms) = &mut self.alarms {
             alarms.pause();
         }
         self.sync_alarms(window);
-        self.sync_sound(window);
-        self.grid.iter_mut().for_each(|w| *w = None);
         // Painting an image of a lost context would panic.
         for i in 0..self.tiles.row_count() {
             if let Some(tile) = self.tiles.row_data(i) {
@@ -861,6 +906,7 @@ impl Player {
     /// A window appeared: (re)starts the streams.
     pub fn resume(&mut self, window: &Main, device: &wgpu::Device, queue: &wgpu::Queue) {
         self.gpu = Some(Converter::new(device, queue));
+        (self.hidden, self.painted) = (false, std::time::Instant::now());
         if let Some(alarms) = &mut self.alarms {
             alarms.resume(&self.rt);
         }
@@ -869,6 +915,7 @@ impl Player {
 
     /// Converts the newest frames. Called right before the window is painted.
     pub fn draw(&mut self, window: &Main) {
+        self.painted = std::time::Instant::now();
         let enlarged = self.enlarged_tile();
         let Some(gpu) = &self.gpu else { return };
         let settled = self.main.as_ref().is_some_and(Watched::settled);

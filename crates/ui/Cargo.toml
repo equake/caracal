@@ -36,4 +36,4 @@ fontique = { version = "0.12", default-features = false, features = ["fontconfig
 slint = { version = "~1.19", default-features = false, features = ["backend-android-activity-06"] }
 
 [target.'cfg(not(target_os = "android"))'.dependencies]
-slint = { version = "~1.19", default-features = false, features = ["backend-winit", "accessibility", "renderer-femtovg-wgpu"] }
+slint = { version = "~1.19", default-features = false, features = ["backend-winit", "accessibility", "renderer-femtovg-wgpu", "unstable-winit-030"] }

@@ -507,6 +507,39 @@ async fn finds_recordings() {
     assert!(recordings.find(ChannelId(2), at(31, 0, 0), end).await.unwrap().is_empty());
 }
 
+#[tokio::test]
+async fn asks_in_a_row_on_one_connection() {
+    use std::sync::atomic::Ordering;
+    let settings =
+        Settings { hang_up_after: Some(Duration::from_millis(300)), ..Default::default() };
+    let logins = settings.logins.clone();
+    let device = start(settings).await;
+    let recordings = device.recordings().unwrap();
+    let at = |hour| DateTime { year: 2025, month: 12, day: 31, hour, minute: 0, second: 0 };
+    for _ in 0..3 {
+        assert_eq!(recordings.days(ChannelId(0), 2025, 12).await.unwrap(), [30, 31]);
+    }
+    assert_eq!(recordings.find(ChannelId(1), at(10), at(11)).await.unwrap().len(), 4);
+    let details = device.details().unwrap();
+    assert!(value(&details.device().await.unwrap(), Topic::Device, Field::Name).is_some());
+    details.channel(ChannelId(0)).await.unwrap();
+    assert_eq!(logins.load(Ordering::Relaxed), 1, "only to connect");
+    // The device hangs up on the connection kept: asked again on a new one.
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    assert_eq!(recordings.days(ChannelId(0), 2025, 12).await.unwrap(), [30, 31]);
+    assert!(value(&details.device().await.unwrap(), Topic::Device, Field::Name).is_some());
+    assert_eq!(logins.load(Ordering::Relaxed), 2);
+    // Playing takes the connection kept, or a new one if it was closed.
+    let files = recordings.find(ChannelId(1), at(10), at(11)).await.unwrap();
+    assert_eq!(play(&*device, &files[0], at(10), 20).await.1, 20);
+    assert_eq!(logins.load(Ordering::Relaxed), 2);
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    recordings.days(ChannelId(0), 2025, 12).await.unwrap();
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    assert_eq!(play(&*device, &files[1], files[1].from, 20).await.1, 20);
+    assert_eq!(logins.load(Ordering::Relaxed), 4);
+}
+
 /// On a real device, only reads: the days of this month with recordings, and those of the
 /// last one of them, on channel `CARACAL_CHANNEL` (0 if not set).
 #[tokio::test]

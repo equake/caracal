@@ -98,6 +98,10 @@ pub struct Settings {
     /// Connections that claimed a playback, waiting for it to start.
     /// Kept by the simulator: leave it as by default.
     pub waiting: Arc<Mutex<Vec<tokio::sync::oneshot::Sender<Value>>>>,
+    /// How many times someone logged in.
+    pub logins: Arc<std::sync::atomic::AtomicUsize>,
+    /// Hangs up on a connection quiet for so long.
+    pub hang_up_after: Option<Duration>,
 }
 
 /// Channel, name and whether it starts.
@@ -136,10 +140,19 @@ impl Sim {
     async fn session(&self, mut tcp: TcpStream) -> Result<()> {
         tcp.set_nodelay(true)?;
         loop {
-            let (id, req) = read(&mut tcp).await?;
+            let (id, req) = match self.settings.hang_up_after {
+                Some(quiet) => match tokio::time::timeout(quiet, read(&mut tcp)).await {
+                    Ok(read) => read?,
+                    Err(_) => return Ok(()),
+                },
+                None => read(&mut tcp).await?,
+            };
             match id {
                 1000 => {
                     let ok = req["PassWord"] == self.password_hash.as_str();
+                    if ok {
+                        self.settings.logins.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                    }
                     let body = if ok {
                         json!({"Ret": 100, "SessionID": "0x0000002A", "AliveInterval": 20,
                                "ChannelNum": self.channels, "DeviceType ": "HVR"})

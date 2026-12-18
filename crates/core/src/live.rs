@@ -149,7 +149,8 @@ async fn network_loop(
             Err(e @ (Error::NoCamera | Error::CameraOffline)) => {
                 let empty = matches!(e, Error::NoCamera);
                 shared.set_state(State::Failed(Problem::from(&e)));
-                tokio::time::sleep(if empty { RECHECK_EMPTY } else { RETRY_MAX }).await;
+                tokio::time::sleep(crate::spread(if empty { RECHECK_EMPTY } else { RETRY_MAX }))
+                    .await;
                 delay = RETRY_MIN;
                 continue;
             }
@@ -162,7 +163,7 @@ async fn network_loop(
         if started.elapsed() > STABLE {
             delay = RETRY_MIN;
         }
-        tokio::time::sleep(delay).await;
+        tokio::time::sleep(crate::spread(delay)).await;
         delay = (delay * 2).min(RETRY_MAX);
     }
 }

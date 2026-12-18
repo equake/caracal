@@ -8,7 +8,7 @@ use nvr_dvrip as dvrip;
 use serde_json::{Value as Json, json};
 
 use crate::details::take;
-use crate::{XmeyeDevice, connect, convert, login, packet};
+use crate::{Conn, XmeyeDevice, connect, convert, login, packet};
 
 /// The device answers with at most so many files at a time.
 const PAGE: usize = 64;
@@ -19,14 +19,8 @@ const MAX_NAME: usize = 256;
 #[async_trait]
 impl dev::Recordings for XmeyeDevice {
     async fn days(&self, _channel: ChannelId, year: u16, month: u8) -> dev::Result<Vec<u8>> {
-        let mut conn = login(&self.endpoint).await?;
-        let asked =
-            json!({"Year": year, "Month": month, "FileType": "h264", "Event": "*", "Rev": ""});
-        let mut answer = match conn.request(msg::CALENDAR, "OPSCalendar", Some(asked)).await {
-            Ok(answer) => answer,
-            Err(dvrip::Error::Ret(101 | 119)) => return Ok(vec![]),
-            Err(e) => return Err(convert(e)),
-        };
+        let answer = self.reading(|conn| Box::pin(calendar(conn, year, month))).await?;
+        let Some(mut answer) = answer else { return Ok(vec![]) };
         let calendar = take(&mut answer, "OPSCalendar");
         let mask = number(&calendar["Mask"]).ok_or(dev::Error::Unsupported)?;
         Ok((1..=31).filter(|day| mask & (1 << (day - 1)) != 0).collect())
@@ -38,39 +32,7 @@ impl dev::Recordings for XmeyeDevice {
         from: DateTime,
         to: DateTime,
     ) -> dev::Result<Vec<Recording>> {
-        let mut conn = login(&self.endpoint).await?;
-        let mut found: Vec<Recording> = vec![];
-        let mut cursor = from;
-        for _ in 0..MAX_PAGES {
-            let asked = json!({
-                "BeginTime": text(&cursor),
-                "EndTime": text(&to),
-                "Channel": channel.0,
-                "DriverTypeMask": "0x0000FFFF",
-                "Event": "*",
-                "Type": "h264",
-                "StreamType": "0x00000000",
-            });
-            let mut answer = match conn.request(msg::FILE_QUERY, "OPFileQuery", Some(asked)).await {
-                Ok(answer) => answer,
-                // Nothing there.
-                Err(dvrip::Error::Ret(101 | 119)) => break,
-                Err(e) => return Err(convert(e)),
-            };
-            let files = take(&mut answer, "OPFileQuery");
-            let files = files.as_array().map(Vec::as_slice).unwrap_or_default();
-            let page: Vec<_> = files.iter().filter_map(recording).collect();
-            let fresh: Vec<_> =
-                page.iter().filter(|r| !found.iter().any(|f| f.id == r.id)).cloned().collect();
-            let last = page.iter().map(|r| r.to).max();
-            found.extend(fresh.iter().cloned());
-            match last {
-                Some(last) if files.len() >= PAGE && last > cursor && !fresh.is_empty() => {
-                    cursor = last;
-                }
-                _ => break,
-            }
-        }
+        let mut found = self.reading(|conn| Box::pin(pages(conn, channel, from, to))).await?;
         found.retain(|r| r.to > from && r.from < to);
         found.sort_by_key(|r| (r.from, r.to));
         Ok(found)
@@ -82,15 +44,75 @@ impl dev::Recordings for XmeyeDevice {
         recording: &Recording,
         from: DateTime,
     ) -> dev::Result<Box<dyn dev::MediaStream>> {
-        let conn = login(&self.endpoint).await?;
-        let media = connect(&self.endpoint).await?;
         let from = from.clamp(recording.from, recording.to);
-        let playback = conn
-            .play(media, &recording.id, &text(&from), &text(&recording.to))
-            .await
-            .map_err(convert)?;
+        let claim = async |conn: Conn| {
+            let media = connect(&self.endpoint).await?;
+            conn.play(media, &recording.id, &text(&from), &text(&recording.to))
+                .await
+                .map_err(convert)
+        };
+        // The playback keeps the connection.
+        let (conn, kept) = self.session().await?;
+        let playback = match claim(conn).await {
+            Err(dev::Error::Io(_) | dev::Error::Timeout(_)) if kept => {
+                claim(login(&self.endpoint).await?).await?
+            }
+            other => other?,
+        };
         Ok(Box::new(Playback(playback)))
     }
+}
+
+/// `None` if nothing was recorded.
+async fn calendar(conn: &mut Conn, year: u16, month: u8) -> dvrip::Result<Option<Json>> {
+    let asked = json!({"Year": year, "Month": month, "FileType": "h264", "Event": "*", "Rev": ""});
+    match conn.request(msg::CALENDAR, "OPSCalendar", Some(asked)).await {
+        Ok(answer) => Ok(Some(answer)),
+        Err(dvrip::Error::Ret(101 | 119)) => Ok(None),
+        Err(e) => Err(e),
+    }
+}
+
+/// Every recording between two times: the device tells a page at a time.
+async fn pages(
+    conn: &mut Conn,
+    channel: ChannelId,
+    from: DateTime,
+    to: DateTime,
+) -> dvrip::Result<Vec<Recording>> {
+    let mut found: Vec<Recording> = vec![];
+    let mut cursor = from;
+    for _ in 0..MAX_PAGES {
+        let asked = json!({
+            "BeginTime": text(&cursor),
+            "EndTime": text(&to),
+            "Channel": channel.0,
+            "DriverTypeMask": "0x0000FFFF",
+            "Event": "*",
+            "Type": "h264",
+            "StreamType": "0x00000000",
+        });
+        let mut answer = match conn.request(msg::FILE_QUERY, "OPFileQuery", Some(asked)).await {
+            Ok(answer) => answer,
+            // Nothing there.
+            Err(dvrip::Error::Ret(101 | 119)) => break,
+            Err(e) => return Err(e),
+        };
+        let files = take(&mut answer, "OPFileQuery");
+        let files = files.as_array().map(Vec::as_slice).unwrap_or_default();
+        let page: Vec<_> = files.iter().filter_map(recording).collect();
+        let fresh: Vec<_> =
+            page.iter().filter(|r| !found.iter().any(|f| f.id == r.id)).cloned().collect();
+        let last = page.iter().map(|r| r.to).max();
+        found.extend(fresh.iter().cloned());
+        match last {
+            Some(last) if files.len() >= PAGE && last > cursor && !fresh.is_empty() => {
+                cursor = last;
+            }
+            _ => break,
+        }
+    }
+    Ok(found)
 }
 
 struct Playback(dvrip::Playback<tokio::net::TcpStream>);
