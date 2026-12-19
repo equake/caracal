@@ -8,6 +8,7 @@ mod download;
 mod layout;
 mod live;
 mod password;
+mod private;
 mod problem;
 mod ptz;
 mod registry;
