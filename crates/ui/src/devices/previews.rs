@@ -116,7 +116,6 @@ impl Devices {
         self.keep(&window, |registry| registry.save_previews(wanted));
         // As saved, if it was.
         let wanted = self.wants_previews();
-        window.set_previews(!wanted);
         window.set_previews(wanted);
         if !wanted {
             self.previews.borrow_mut().clear();
