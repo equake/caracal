@@ -22,6 +22,8 @@ pub struct Alarm {
     pub event: String,
     /// Whether it started or ended.
     pub active: bool,
+    /// When, by the clock of the device, as it writes it.
+    pub at: Option<String>,
 }
 
 /// A connection that gets events. Dropping it closes it.
@@ -79,6 +81,7 @@ fn alarm(body: &Value) -> Option<Alarm> {
         channel: info["Channel"].as_u64().and_then(|c| c.try_into().ok()),
         event,
         active: !status.eq_ignore_ascii_case("stop"),
+        at: info["StartTime"].as_str().filter(|t| t.len() <= MAX_NAME).map(str::to_owned),
     })
 }
 
@@ -95,14 +98,18 @@ mod tests {
     #[test]
     fn events_from_untrusted_devices() {
         let parse = |info: Value| alarm(&json!({ "AlarmInfo": info }));
-        let expected =
-            |channel, event: &str, active| Some(Alarm { channel, event: event.into(), active });
+        let expected = |channel, event: &str, active| {
+            Some(Alarm { channel, event: event.into(), active, at: None })
+        };
         let start = json!({"Channel": 2, "Event": "VideoMotion", "Status": "Start"});
         assert_eq!(parse(start), expected(Some(2), "VideoMotion", true));
         let stop = json!({"Channel": 2, "Event": "VideoMotion", "State": "Stop"});
         assert_eq!(parse(stop), expected(Some(2), "VideoMotion", false));
         assert_eq!(parse(json!({"Channel": -1, "Event": "a\nb"})), expected(None, "ab", true));
         assert_eq!(parse(json!({"Channel": 70000, "Event": "x"})), expected(None, "x", true));
+        let at = |time: Value| parse(json!({"Event": "x", "StartTime": time})).unwrap().at;
+        assert_eq!(at(json!("2026-01-02 03:04:05")).as_deref(), Some("2026-01-02 03:04:05"));
+        assert_eq!((at(json!(5)), at(json!("9".repeat(99)))), (None, None));
         let long = parse(json!({"Event": "é".repeat(999)})).unwrap();
         assert_eq!(long.event.chars().count(), MAX_NAME);
         for bad in [json!(null), json!([1]), json!({"Event": 3}), json!({"Event": " "})] {

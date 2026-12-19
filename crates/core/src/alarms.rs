@@ -2,7 +2,7 @@ use std::collections::VecDeque;
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::{Duration, SystemTime};
 
-use nvr_device::{ChannelId, Device, Error, Event, EventKind, Result};
+use nvr_device::{ChannelId, DateTime, Device, Error, Event, EventKind, Result};
 use tokio::runtime::Handle;
 use tokio::task::JoinHandle;
 use tokio::time::Instant;
@@ -24,6 +24,8 @@ pub struct Alarm {
     pub channel: Option<ChannelId>,
     pub kind: EventKind,
     pub start: SystemTime,
+    /// The start by the clock of the device, if it tells.
+    pub at: Option<DateTime>,
     /// `None` while it goes on.
     pub end: Option<SystemTime>,
 }
@@ -59,8 +61,9 @@ impl Log {
             }
         }
         self.last_id += 1;
-        let Event { channel, kind, .. } = event;
-        self.alarms.push_front(Alarm { id: self.last_id, channel, kind, start: now, end: None });
+        let Event { channel, kind, at, .. } = event;
+        let id = self.last_id;
+        self.alarms.push_front(Alarm { id, channel, kind, start: now, at, end: None });
         self.alarms.truncate(MAX_ALARMS);
         true
     }
@@ -186,7 +189,7 @@ mod tests {
     use super::*;
 
     fn event(channel: u16, kind: EventKind, active: bool) -> Event {
-        Event { channel: Some(ChannelId(channel)), kind, active }
+        Event { channel: Some(ChannelId(channel)), kind, active, at: None }
     }
 
     #[test]

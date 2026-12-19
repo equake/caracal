@@ -232,6 +232,8 @@ pub struct Event {
     pub kind: EventKind,
     /// Whether it started or ended.
     pub active: bool,
+    /// When, by the clock of the device, which is also that of its recordings.
+    pub at: Option<DateTime>,
 }
 
 /// Dropping the stream closes it on the device.

@@ -4,8 +4,8 @@ use std::collections::VecDeque;
 use std::rc::Rc;
 use std::sync::Arc;
 
-use nvr_core::{Download, Progress};
-use nvr_device::{ChannelId, DateTime, Device, Recording};
+use nvr_core::{Clip, Download, Progress};
+use nvr_device::{ChannelId, DateTime, Device};
 use slint::ComponentHandle;
 
 use super::Devices;
@@ -23,7 +23,7 @@ pub(super) struct DownloadState {
 struct Job {
     device: Arc<dyn Device>,
     channel: ChannelId,
-    recording: Recording,
+    clip: Clip,
     /// Of the file, without extension.
     name: String,
     /// As shown.
@@ -51,25 +51,12 @@ impl Devices {
                 };
                 let file = file.clone();
                 drop(state);
-                this.download(channel, file);
+                this.download(channel, Clip::whole(file));
             }
         });
-        recordings.on_download_playing({
+        recordings.on_download_cut({
             let this = self.clone();
-            move || {
-                let player = this.player.borrow();
-                let channel = player.enlarged_channel().map(|c| c.id);
-                let file = player.replay().map(|r| r.recording().clone());
-                drop(player);
-                let Some(what) = channel.zip(file).and_then(|(c, f)| this.download(c, f)) else {
-                    return;
-                };
-                // The list, which shows how far it is, may be closed.
-                if let Some(window) = this.window.upgrade() {
-                    let texts = window.global::<Texts>();
-                    window.invoke_show_notice(texts.invoke_downloading(what.into()));
-                }
-            }
+            move || this.download_cut()
         });
         recordings.on_download_changed({
             let this = self.clone();
@@ -88,17 +75,34 @@ impl Devices {
         });
     }
 
+    /// What is between the two marks in the timeline.
+    fn download_cut(self: &Rc<Self>) {
+        let Some(window) = self.window.upgrade() else { return };
+        let (recordings, texts) = (window.global::<Recordings>(), window.global::<Texts>());
+        let Some(channel) = self.player.borrow().enlarged_channel().map(|c| c.id) else { return };
+        let (from, to) = (recordings.get_cut_from(), recordings.get_cut_to());
+        let clip = self.recordings.borrow().cut(from, to);
+        let Some(clip) = clip else {
+            return window.invoke_show_notice(texts.invoke_nothing_between());
+        };
+        recordings.set_cutting(false);
+        // The list, which shows how far it is, may be closed.
+        if let Some(what) = self.download(channel, clip) {
+            window.invoke_show_notice(texts.invoke_downloading(what.into()));
+        }
+    }
+
     /// After those asked before. Returns what it is, as shown.
-    fn download(self: &Rc<Self>, channel: ChannelId, recording: Recording) -> Option<String> {
+    fn download(self: &Rc<Self>, channel: ChannelId, clip: Clip) -> Option<String> {
         let (Some(window), Some(device)) = (self.window.upgrade(), self.player.borrow().device())
         else {
             return None;
         };
-        let camera = window.global::<Recordings>().get_camera();
+        let camera = window.get_focused().name;
         let device_name = window.get_device_name();
         let time = |t: &DateTime| format!("{:02}:{:02}:{:02}", t.hour, t.minute, t.second);
-        let what = format!("{camera} · {} – {}", time(&recording.from), time(&recording.to));
-        let start = recording.from;
+        let (start, end) = clip.times();
+        let what = format!("{camera} · {} – {}", time(&start), time(&end));
         let at = format!(
             "{:04}-{:02}-{:02} {:02}-{:02}-{:02}",
             start.year, start.month, start.day, start.hour, start.minute, start.second
@@ -106,14 +110,14 @@ impl Devices {
         let name = file_name(&device_name, &camera, &at);
         {
             let mut state = self.downloads.borrow_mut();
-            let same = |job: &Job| job.channel == channel && job.recording == recording;
+            let same = |job: &Job| job.channel == channel && job.clip == clip;
             if state.current.as_ref().is_some_and(|(_, job)| same(job))
                 || state.waiting.iter().any(same)
             {
                 return Some(what);
             }
             let shown = what.clone();
-            state.waiting.push_back(Job { device, channel, recording, name, what });
+            state.waiting.push_back(Job { device, channel, clip, name, what });
             drop(state);
             if self.downloads.borrow().current.is_none() {
                 self.next_download();
@@ -143,7 +147,7 @@ impl Devices {
                 &self.platform.runtime,
                 job.device.clone(),
                 job.channel,
-                job.recording.clone(),
+                job.clip.clone(),
                 path,
                 move |file| keep(&name, file),
                 changed,

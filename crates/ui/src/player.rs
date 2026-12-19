@@ -102,6 +102,8 @@ pub struct Player {
 
 /// A recording being played.
 pub struct Replay {
+    /// When the day it belongs to starts.
+    day: DateTime,
     /// The recordings to play one after the other, and the one playing.
     queue: Vec<Recording>,
     at: usize,
@@ -115,8 +117,8 @@ pub struct Replay {
 
 impl Replay {
     /// The first is played from `from`, and the others follow.
-    pub fn new(queue: Vec<Recording>, from: DateTime) -> Self {
-        Self { queue, at: 0, base: 0, from, paused: false, speed: 1 }
+    pub fn new(day: DateTime, queue: Vec<Recording>, from: DateTime) -> Self {
+        Self { day, queue, at: 0, base: 0, from, paused: false, speed: 1 }
     }
 
     pub fn recording(&self) -> &Recording {
@@ -506,6 +508,12 @@ impl Player {
         }
     }
 
+    /// With the position of its channel in the device's list.
+    pub fn alarm(&self, id: u64) -> Option<(usize, Alarm)> {
+        let alarm = self.alarms.as_ref()?.list().into_iter().find(|a| a.id == id)?;
+        Some((self.alarm_channel(&alarm)?, alarm))
+    }
+
     /// Position in the device's list of the channel of an alarm, if it has one.
     fn alarm_channel(&self, alarm: &Alarm) -> Option<usize> {
         let id = alarm.channel?;
@@ -555,6 +563,7 @@ impl Player {
         let entry = |a: &Alarm| {
             let channel = self.alarm_channel(a);
             AlarmEntry {
+                id: a.id as i32,
                 channel: channel.map_or(-1, |i| i as i32),
                 name: channel.map_or_else(|| window.get_device_name(), |i| self.name(i).into()),
                 what: alarm_name(&texts, &a.kind),
@@ -800,11 +809,9 @@ impl Player {
             return;
         }
         let kept = self.replay.take();
-        self.replay = replay.filter(|r| !r.queue.is_empty()).map(|r| Replay {
-            paused: false,
-            speed: kept.as_ref().map_or(1, |k| k.speed),
-            ..r
-        });
+        self.replay = replay
+            .filter(|r| !r.queue.is_empty())
+            .map(|r| Replay { speed: kept.as_ref().map_or(1, |k| k.speed), ..r });
         self.main = None;
         self.show_replaying(window);
         self.sync(window);
@@ -815,13 +822,12 @@ impl Player {
     fn show_replaying(&self, window: &Main) {
         let recordings = window.global::<crate::Recordings>();
         recordings.set_replaying(self.replay.is_some());
-        recordings.set_paused(false);
+        recordings.set_paused(self.replay.as_ref().is_some_and(|r| r.paused));
         recordings.set_speed(self.replay.as_ref().map_or(1, |r| r.speed).into());
-        if let Some(replay) = &self.replay {
-            show_file(&recordings, replay.recording());
-        } else {
+        if self.replay.is_none() {
             recordings.set_playing(-1);
-            recordings.set_now(-1.0);
+            recordings.set_track_now(-1.0);
+            recordings.set_cutting(false);
         }
     }
 
@@ -971,7 +977,6 @@ impl Player {
             part.map(|p| replay.base + p).filter(|at| *at != replay.at && *at < replay.queue.len());
         if let Some(at) = moved {
             replay.at = at;
-            show_file(&recordings, replay.recording());
             // After this, as the list asks the player which.
             let window = window.as_weak();
             slint::Timer::single_shot(std::time::Duration::ZERO, move || {
@@ -980,28 +985,12 @@ impl Player {
                 }
             });
         }
-        let (from, to) =
-            (nvr_core::seconds(replay.recording().from), nvr_core::seconds(replay.recording().to));
-        let at = nvr_core::seconds(clock);
-        let position = (at - from) as f32 / (to - from).max(1) as f32;
-        recordings.set_position(position.clamp(0.0, 1.0));
-        // The day is in the list.
         let time = format!("{:02}:{:02}:{:02}", clock.hour, clock.minute, clock.second);
         if recordings.get_clock() != time.as_str() {
             recordings.set_clock(time.into());
         }
-        let shown =
-            (recordings.get_day() > 0).then(|| (clock.day, u32::try_from(recordings.get_day())));
-        let now = match shown {
-            Some((day, Ok(chosen))) if u32::from(day) == chosen => {
-                (u32::from(clock.hour) * 3600
-                    + u32::from(clock.minute) * 60
-                    + u32::from(clock.second)) as f32
-                    / 86_400.0
-            }
-            _ => -1.0,
-        };
-        recordings.set_now(now);
+        let passed = nvr_core::seconds(clock) - nvr_core::seconds(replay.day);
+        recordings.set_track_now((passed as f32 / 86_400.0).clamp(0.0, 1.0));
     }
 
     pub fn stats(&self) -> String {
@@ -1051,13 +1040,6 @@ fn alarm_time(alarm: &Alarm, now: chrono::DateTime<chrono::Local>, going: &str) 
         s @ 60..=3599 => format!("{start}  ·  {} min", s / 60),
         s => format!("{start}  ·  {} h {} min", s / 3600, s % 3600 / 60),
     }
-}
-
-fn show_file(recordings: &crate::Recordings, file: &Recording) {
-    let time = |t: &DateTime| format!("{:02}:{:02}:{:02}", t.hour, t.minute, t.second);
-    recordings.set_file_from(time(&file.from).into());
-    recordings.set_file_to(time(&file.to).into());
-    recordings.set_position(0.0);
 }
 
 struct Watched {
@@ -1147,8 +1129,14 @@ mod tests {
     fn alarm_times() {
         use chrono::TimeZone;
         let start = chrono::Local.with_ymd_and_hms(2026, 12, 17, 9, 5, 3).unwrap();
-        let mut alarm =
-            Alarm { id: 1, channel: None, kind: EventKind::Motion, start: start.into(), end: None };
+        let mut alarm = Alarm {
+            id: 1,
+            channel: None,
+            kind: EventKind::Motion,
+            start: start.into(),
+            at: None,
+            end: None,
+        };
         assert_eq!(alarm_time(&alarm, start, "now"), "09:05:03  ·  now");
         alarm.end = Some(alarm.start + Duration::from_secs(3 * 3600 + 125));
         let tomorrow = start + Duration::from_secs(86400);

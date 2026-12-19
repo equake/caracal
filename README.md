@@ -82,15 +82,18 @@ before writing, and copies and reads again as with any change.
 With a camera enlarged, the clock button shows what the device recorded from it: a
 calendar with the days that have recordings, and for the chosen day a timeline (blue
 continuous, orange motion, red sensor) and the list of files. A file plays in the place of
-the live picture, with pause, 10 seconds back or forward, 1× to 8× and a bar to go anywhere
-in it; touching the timeline goes to that time of the day, and the next file follows. The
-device sends as fast as the app reads, so the app reads a little ahead of the pictures,
+the live picture, with pause, 10 seconds back or forward and 1× to 8×, and the next file
+follows. Under it, the timeline of the day: touch it to go to a time, drag it to go along,
+zoom from the whole day to 5 minutes (mouse wheel, two fingers or the buttons), and jump to
+the previous or next motion. The device sends as fast as the app reads, so the app reads a little ahead of the pictures,
 up to 8 MB, and asks for the next file a few seconds before the current one ends.
 
-The arrow beside each file, or under the file playing, keeps it as an MP4 in the videos
-folder (`Caracal` in it; on Android, `Movies/Caracal` in the gallery). The video is kept as
+The arrow beside each file keeps it as an MP4 in the videos folder (`Caracal` in it; on Android, `Movies/Caracal` in the gallery). The video is kept as
 the camera encoded it, so it costs little and loses nothing; the sound becomes AAC, which
-MP4 players expect. Files are downloaded one at a time, and the list shows how far it is.
+MP4 players expect. The scissors under the picture keep only a part: drag its two ends in the
+timeline, or set them where the picture is. A part may go across files, and leaves out what
+was not recorded; it starts at the key frame the device sends for that time, a little before
+or after. Files are downloaded one at a time, and the list shows how far it is.
 If the device hangs up, it goes on from the last key frame; what is not finished is
 removed.
 
@@ -101,7 +104,9 @@ and the events go on; cameras that lost the device do not all try again at the s
 moment; past months and days are asked once while the device is open.
 
 While a device is open, a camera with something going on gets an orange outline that says
-what it is, and the bell lists the latest events; click one to see its camera. The device
+what it is, and the bell lists the latest events; click one to see its recording from 5
+seconds before, or the button beside it to see the camera live. What the device is still
+recording cannot be played yet, so the live picture stays. The device
 does the detecting, so it has to be set up there. Hidden cameras do not count, and nothing
 is received while the app is closed or, on Android, in the background.
 `cargo run -p nvr-dvrip --example events` prints the events by the names the firmware gives

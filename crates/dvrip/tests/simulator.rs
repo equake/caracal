@@ -117,7 +117,12 @@ async fn alarms() {
     let c = Connection::login(start_with(true, None).await, "admin", "").await.unwrap();
     let mut alarms = c.alarms().await.unwrap();
     for active in [true, false, true] {
-        let expected = Alarm { channel: Some(1), event: "VideoMotion".into(), active };
+        let expected = Alarm {
+            channel: Some(1),
+            event: "VideoMotion".into(),
+            active,
+            at: Some("2026-01-01 00:00:00".into()),
+        };
         assert_eq!(alarms.next_alarm().await.unwrap(), Some(expected));
     }
     let c = Connection::login(start().await, "admin", "").await.unwrap();

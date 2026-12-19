@@ -240,6 +240,7 @@ impl dev::EventStream for EventStream {
             channel: a.channel.map(dev::ChannelId),
             kind: event_kind(&a.event),
             active: a.active,
+            at: a.at.as_deref().and_then(details::date_time),
         }))
     }
 }

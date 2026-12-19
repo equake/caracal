@@ -1,6 +1,6 @@
 // What the device recorded from the enlarged camera: a calendar, the day and its files.
 
-import { ListView } from "std-widgets.slint";
+import { Button, ListView } from "std-widgets.slint";
 import { IconButton, Message } from "common.slint";
 
 // Part of the day, from 0 to 1.
@@ -47,24 +47,52 @@ export global Recordings {
     in property <int> speed: 1;
     // When what is shown was recorded.
     in property <string> clock;
-    // Of the file, and how far in it, from 0 to 1.
-    in property <string> file-from;
-    in property <string> file-to;
-    in property <float> position;
-    // In the day shown, from 0 to 1, or -1.
-    in property <float> now: -1;
+    // The day it belongs to, which may not be the one chosen in the calendar, and where in
+    // it, from 0 to 1, or -1.
+    in property <[DaySpan]> track;
+    in property <float> track-now: -1;
+    // Whether the calendar has that day chosen.
+    in property <bool> same-day;
+    out property <float> now: root.same-day ? root.track-now : -1;
+    // Where the first and the last motion of that day start, or -1.
+    in property <float> first-motion: -1;
+    in property <float> last-motion: -1;
     callback pause;
     callback skip(/* seconds */ int);
     callback faster;
-    callback seek(float);
-    // To the time in the day, from 0 to 1.
+    // To a time, from 0 to 1, of the day that plays, or of the one chosen in the calendar.
+    callback go(float);
     callback jump(float);
+    // To where the next one starts, or the one before.
+    callback motion(/* next */ bool);
+    // A few seconds before an event, by its id.
+    callback play-event(int);
     callback live;
     // Another file of the day plays now.
     callback moved;
-    // Kept as a file: one of the day, or the one playing.
+    // Kept as a file: one of the day, or what is between two times of the day that plays.
     callback download(int);
-    callback download-playing;
+    callback download-cut;
+    in-out property <bool> cutting;
+    in-out property <float> cut-from;
+    in-out property <float> cut-to;
+    public function start-cut() {
+        root.cutting = !root.cutting;
+        if (root.cutting) {
+            root.cut-from = clamp(root.track-now - 15 / 86400, 0, 1 - 30 / 86400);
+            root.cut-to = root.cut-from + 30 / 86400;
+        }
+    }
+    // At the picture shown.
+    public function cut-here(start: bool) {
+        if (start) {
+            root.cut-from = clamp(root.track-now, 0, 1 - 1 / 86400);
+            if (root.cut-to <= root.cut-from) { root.cut-to = min(1, root.cut-from + 30 / 86400); }
+        } else {
+            root.cut-to = clamp(root.track-now, 1 / 86400, 1);
+            if (root.cut-from >= root.cut-to) { root.cut-from = max(0, root.cut-to - 30 / 86400); }
+        }
+    }
     callback cancel-download;
     callback download-changed;
     // What is being kept, how far, from 0 to 1, and how many wait for it.
@@ -76,6 +104,16 @@ export global Recordings {
 
     out property <string> download-icon: "M 12 4 L 12 15 M 7 10 L 12 15 L 17 10 M 5 20 L 19 20";
 
+    public pure function two(n: int) -> string { n < 10 ? "0" + n : "" + n }
+    public pure function time(at: float) -> string {
+        let s = min(86399, round(at * 86400));
+        root.two(floor(s / 3600)) + ":" + root.two(mod(floor(s / 60), 60)) + ":" + root.two(mod(s, 60))
+    }
+    public pure function length-of(part: float) -> string {
+        let s = round(part * 86400);
+        s < 60 ? s + " s" : s < 3600 ? floor(s / 60) + " min " + mod(s, 60) + " s"
+            : floor(s / 3600) + " h " + floor(mod(s, 3600) / 60) + " min"
+    }
     public pure function color(kind: int) -> color {
         kind == 1 ? #f0a030 : kind == 2 ? #e05050 : kind == 3 ? #50b070 : kind == 4 ? #8890a0 : #4a7fd0
     }
@@ -317,125 +355,346 @@ export component RecordingList inherits Rectangle {
     }
 }
 
-// Where in the file, to go elsewhere in it.
-component Scrubber inherits Rectangle {
-    in property <float> position;
-    callback seek(float);
-    property <float> shown: touch.pressed ? clamp(touch.mouse-x / self.width, 0, 1) : root.position;
-    height: 28px;
+// Keeps its place while something inside it is dragged.
+component Handle inherits Rectangle {
+    in property <string> label;
+    in property <length> line;
+    callback dragged(length);
+    x: root.line - self.width / 2;
+    width: 28px;
     accessible-role: slider;
-    accessible-label: @tr("Position");
-    accessible-value: round(root.position * 100) + "%";
+    accessible-label: root.label;
     Rectangle {
-        y: (parent.height - self.height) / 2;
-        height: 4px;
-        border-radius: 2px;
-        background: #3d444b;
+        width: 3px;
+        background: white;
     }
     Rectangle {
-        x: 0;
-        y: (parent.height - self.height) / 2;
-        width: parent.width * root.shown;
-        height: 4px;
-        border-radius: 2px;
-        background: #4a7fd0;
-    }
-    Rectangle {
-        x: parent.width * root.shown - self.width / 2;
+        y: 0;
         width: 14px;
-        height: 14px;
-        border-radius: 7px;
+        height: 18px;
+        border-radius: 4px;
         background: white;
     }
     touch := TouchArea {
-        pointer-event(e) => {
-            if (e.kind == PointerEventKind.up) {
-                root.seek(clamp(self.mouse-x / self.width, 0, 1));
+        mouse-cursor: ew-resize;
+        moved => { root.dragged(self.mouse-x - self.pressed-x); }
+    }
+}
+
+// The day being played, or part of it: drag to go along it, tap to play from there.
+component Timeline inherits Rectangle {
+    // What is in sight, as parts of the day.
+    property <float> from;
+    property <float> span: 1 / 24;
+    property <float> now: Recordings.track-now;
+    property <float> last-now: -1;
+    property <bool> in-sight: root.now >= root.from && root.now <= root.from + root.span;
+    property <bool> followed: true;
+    // Minutes between the hours shown.
+    property <int> step: root.pick-step(root.span * 1440 * (56px / max(1px, root.width)));
+    property <int> first: ceil(root.from * 1440 / root.step - 0.001);
+    property <length> strip: 30px;
+
+    pure function pick-step(least: float) -> int {
+        least <= 1 ? 1 : least <= 2 ? 2 : least <= 5 ? 5 : least <= 10 ? 10 : least <= 15 ? 15
+            : least <= 30 ? 30 : least <= 60 ? 60 : least <= 120 ? 120 : least <= 180 ? 180 : least <= 360 ? 360 : 720
+    }
+    pure function place(at: float) -> length { root.width * ((at - root.from) / root.span) }
+    function show-from(from: float) {
+        root.from = clamp(from, 0, 1 - root.span);
+        root.followed = root.in-sight;
+    }
+    function zoom-at(x: length, span: float) {
+        let part = clamp(x / max(1px, root.width), 0, 1);
+        let at = root.from + part * root.span;
+        // From 5 minutes to the whole day.
+        root.span = clamp(span, 5 / 1440, 1);
+        root.show-from(at - part * root.span);
+    }
+    // With the buttons, around what plays, if in sight.
+    public function zoom(by: float) {
+        root.zoom-at(root.in-sight ? root.place(root.now) : root.width / 2, root.span * by);
+    }
+    changed now => {
+        if (root.now >= 0) {
+            // Only part of what is in sight changes as it plays; what is far is gone to.
+            let far = abs(root.now - root.last-now) > 60 / 86400;
+            if (!root.in-sight && (root.followed || far)) {
+                root.show-from(root.now - root.span * (far ? 0.5 : 0.1));
             }
+            root.followed = root.in-sight;
+        }
+        root.last-now = root.now;
+    }
+    init => { root.show-from(root.now - root.span / 2); }
+    // All of the part to keep is in sight at first.
+    property <bool> cutting: Recordings.cutting;
+    changed cutting => {
+        if (root.cutting) {
+            root.zoom-at(root.width / 2, min(root.span, (Recordings.cut-to - Recordings.cut-from) * 6));
+            root.show-from((Recordings.cut-from + Recordings.cut-to - root.span) / 2);
+        }
+    }
+
+    height: root.strip + 18px;
+    clip: true;
+    accessible-role: slider;
+    accessible-label: @tr("Timeline");
+    accessible-value: Recordings.clock;
+
+    Rectangle {
+        y: 0;
+        height: root.strip;
+        border-radius: 3px;
+        background: #24282c;
+        clip: true;
+        for span in Recordings.track: Rectangle {
+            x: root.place(span.from);
+            width: max(1px, root.width * ((span.to - span.from) / root.span));
+            visible: span.to >= root.from && span.from <= root.from + root.span;
+            background: Recordings.color(span.kind);
+        }
+        if Recordings.cutting: Rectangle {
+            x: 0;
+            width: max(0px, root.place(Recordings.cut-from));
+            background: #101214b0;
+        }
+        if Recordings.cutting: Rectangle {
+            x: root.place(Recordings.cut-to);
+            width: max(0px, root.width - self.x);
+            background: #101214b0;
+        }
+    }
+    for i in floor(root.span * 1440 / root.step) + 1: Rectangle {
+        property <int> minute: (root.first + i) * root.step;
+        x: root.place(self.minute / 1440);
+        visible: self.x <= root.width;
+        y: root.strip;
+        width: 1px;
+        height: 4px;
+        background: #5a626a;
+        Text {
+            // Whole at both ends of the day.
+            x: clamp(-self.width / 2, -parent.x, root.width - parent.x - self.width);
+            y: 3px;
+            text: Recordings.two(floor(parent.minute / 60)) + ":" + Recordings.two(mod(parent.minute, 60));
+            color: #9aa4ad;
+            font-size: 11px;
+        }
+    }
+    if root.now >= 0: Rectangle {
+        x: root.place(root.now) - 1px;
+        y: 0;
+        width: 2px;
+        height: root.strip;
+        background: #ff5050;
+    }
+    pinch := ScaleRotateGestureHandler {
+        property <float> start;
+        // On touch screens Slint 1.19 reports exp(s - 1) where the fingers spread s times.
+        property <float> spread: Platform.os == OperatingSystemType.macos
+            ? self.scale : max(0.1, 1 + ln(self.scale));
+        started => { self.start = root.span; }
+        updated => { root.zoom-at(self.center.x, self.start / self.spread); }
+        touch := TouchArea {
+            property <float> start-from;
+            property <bool> dragging;
+            pointer-event(event) => {
+                if (event.kind == PointerEventKind.down) {
+                    self.start-from = root.from;
+                    self.dragging = false;
+                }
+            }
+            moved => {
+                if (abs(self.mouse-x - self.pressed-x) > 6px) { self.dragging = true; }
+                if (self.dragging) {
+                    root.show-from(self.start-from - (self.mouse-x - self.pressed-x) / root.width * root.span);
+                }
+            }
+            clicked => {
+                if (!self.dragging) {
+                    Recordings.go(clamp(root.from + self.mouse-x / root.width * root.span, 0, 1));
+                }
+            }
+            scroll-event(event) => {
+                if (event.delta-x != 0 && abs(event.delta-x) > abs(event.delta-y)) {
+                    root.show-from(root.from - event.delta-x / root.width * root.span);
+                } else {
+                    // One notch of a mouse wheel is 60px.
+                    root.zoom-at(self.mouse-x, root.span / pow(1.004, event.delta-y / 1px));
+                }
+                accept
+            }
+        }
+    }
+    if Recordings.cutting: Handle {
+        label: @tr("Start of the clip");
+        line: root.place(Recordings.cut-from);
+        y: 0;
+        height: root.strip;
+        dragged(by) => {
+            Recordings.cut-from = clamp(
+                Recordings.cut-from + by / root.width * root.span, 0, Recordings.cut-to - 1 / 86400);
+        }
+    }
+    if Recordings.cutting: Handle {
+        label: @tr("End of the clip");
+        line: root.place(Recordings.cut-to);
+        y: 0;
+        height: root.strip;
+        dragged(by) => {
+            Recordings.cut-to = clamp(
+                Recordings.cut-to + by / root.width * root.span, Recordings.cut-from + 1 / 86400, 1);
         }
     }
 }
 
-// Under the picture of a file being played.
+component ViewButtons inherits HorizontalLayout {
+    callback zoom(float);
+    spacing: 4px;
+    IconButton {
+        label: @tr("Back to live");
+        icon: "M 4 12 A 8 8 0 0 1 20 12 M 8 12 A 4 4 0 0 1 16 12 M 12 12 L 12 20";
+        clicked => { Recordings.live(); }
+    }
+    Text {
+        text: Recordings.clock;
+        color: white;
+        vertical-alignment: center;
+        horizontal-stretch: 1;
+        horizontal-alignment: center;
+        overflow: elide;
+    }
+    IconButton {
+        label: @tr("Download a clip");
+        icon: "M 4 5 L 18 17 M 4 19 L 18 7 M 20 18 A 2 2 0 1 1 19.9 17 M 20 6 A 2 2 0 1 1 19.9 5";
+        checked: Recordings.cutting;
+        clicked => { Recordings.start-cut(); }
+    }
+    IconButton {
+        label: @tr("See more of the day");
+        icon: "M 10 4 A 6 6 0 1 1 9.9 4 M 14.5 14.5 L 20 20 M 7 10 L 13 10";
+        clicked => { root.zoom(2); }
+    }
+    IconButton {
+        label: @tr("See less, in detail");
+        icon: "M 10 4 A 6 6 0 1 1 9.9 4 M 14.5 14.5 L 20 20 M 7 10 L 13 10 M 10 7 L 10 13";
+        clicked => { root.zoom(0.5); }
+    }
+}
+
+component PaceButtons inherits HorizontalLayout {
+    spacing: 4px;
+    alignment: center;
+    IconButton {
+        label: @tr("Previous motion");
+        icon: "M 6 5 L 6 19 M 19 5 L 10 12 L 19 19 Z";
+        // As taps soon after the start of one go to the one before.
+        enabled: Recordings.first-motion >= 0 && Recordings.first-motion < Recordings.track-now - 5 / 86400;
+        clicked => { Recordings.motion(false); }
+    }
+    IconButton {
+        label: @tr("Back 10 seconds");
+        icon: "M 11 6 L 5 12 L 11 18 M 19 6 L 13 12 L 19 18";
+        clicked => { Recordings.skip(-10); }
+    }
+    IconButton {
+        label: Recordings.paused ? @tr("Play") : @tr("Pause");
+        icon: Recordings.paused ? "M 8 5 L 19 12 L 8 19 Z" : "M 8 5 L 8 19 M 16 5 L 16 19";
+        clicked => { Recordings.pause(); }
+    }
+    IconButton {
+        label: @tr("Forward 10 seconds");
+        icon: "M 5 6 L 11 12 L 5 18 M 13 6 L 19 12 L 13 18";
+        clicked => { Recordings.skip(10); }
+    }
+    IconButton {
+        label: @tr("Next motion");
+        icon: "M 18 5 L 18 19 M 5 5 L 14 12 L 5 19 Z";
+        enabled: Recordings.last-motion > Recordings.track-now;
+        clicked => { Recordings.motion(true); }
+    }
+    Rectangle {
+        width: 48px;
+        border-radius: 4px;
+        background: speed-touch.pressed ? #3d444b : speed-touch.has-hover ? #24282c : transparent;
+        accessible-role: button;
+        accessible-label: @tr("Speed");
+        accessible-value: Recordings.speed + "×";
+        accessible-action-default => { speed-touch.clicked(); }
+        speed-touch := TouchArea {
+            clicked => { Recordings.faster(); }
+        }
+        Text {
+            text: Recordings.speed + "×";
+            color: white;
+            horizontal-alignment: center;
+            vertical-alignment: center;
+        }
+    }
+}
+
+// Choosing the part to keep.
+component CutButtons inherits HorizontalLayout {
+    spacing: 8px;
+    alignment: center;
+    Button {
+        text: @tr("Start here");
+        clicked => { Recordings.cut-here(true); }
+    }
+    Button {
+        text: @tr("End here");
+        clicked => { Recordings.cut-here(false); }
+    }
+    Button {
+        text: @tr("Download");
+        primary: true;
+        clicked => { Recordings.download-cut(); }
+    }
+    IconButton {
+        label: @tr("Cancel");
+        icon: "M 6 6 L 18 18 M 18 6 L 6 18";
+        clicked => { Recordings.cutting = false; }
+    }
+}
+
+component CutText inherits Text {
+    height: 24px;
+    text: Recordings.time(Recordings.cut-from) + " – " + Recordings.time(Recordings.cut-to)
+        + "  ·  " + Recordings.length-of(Recordings.cut-to - Recordings.cut-from);
+    color: white;
+    vertical-alignment: center;
+    horizontal-alignment: center;
+    overflow: elide;
+}
+
+// Under the picture of a recording being played.
 export component PlaybackBar inherits Rectangle {
+    // Room for all the buttons in a row.
+    in property <bool> wide;
+    vertical-stretch: 0;
     background: #181b1e;
     VerticalLayout {
-        padding-left: 8px;
-        padding-right: 8px;
+        padding: 8px;
         padding-bottom: 4px;
-        HorizontalLayout {
-            spacing: 8px;
-            Text {
-                text: Recordings.file-from;
-                color: #9aa4ad;
-                font-size: 12px;
-                vertical-alignment: center;
-            }
-            Scrubber {
-                horizontal-stretch: 1;
-                position: Recordings.position;
-                seek(at) => { Recordings.seek(at); }
-            }
-            Text {
-                text: Recordings.file-to;
-                color: #9aa4ad;
-                font-size: 12px;
-                vertical-alignment: center;
-            }
-        }
-        HorizontalLayout {
+        spacing: 4px;
+        timeline := Timeline {}
+        if root.wide: HorizontalLayout {
             spacing: 4px;
-            IconButton {
-                label: @tr("Back to live");
-                icon: "M 4 12 A 8 8 0 0 1 20 12 M 8 12 A 4 4 0 0 1 16 12 M 12 12 L 12 20";
-                clicked => { Recordings.live(); }
-            }
-            Text {
-                text: Recordings.clock;
-                color: white;
-                vertical-alignment: center;
+            ViewButtons {
                 horizontal-stretch: 1;
-                horizontal-alignment: center;
-                overflow: elide;
+                zoom(by) => { timeline.zoom(by); }
             }
-            IconButton {
-                label: @tr("Download this file");
-                icon: Recordings.download-icon;
-                clicked => { Recordings.download-playing(); }
-            }
-            IconButton {
-                label: @tr("Back 10 seconds");
-                icon: "M 11 6 L 5 12 L 11 18 M 19 6 L 13 12 L 19 18";
-                clicked => { Recordings.skip(-10); }
-            }
-            IconButton {
-                label: Recordings.paused ? @tr("Play") : @tr("Pause");
-                icon: Recordings.paused ? "M 8 5 L 19 12 L 8 19 Z" : "M 8 5 L 8 19 M 16 5 L 16 19";
-                clicked => { Recordings.pause(); }
-            }
-            IconButton {
-                label: @tr("Forward 10 seconds");
-                icon: "M 5 6 L 11 12 L 5 18 M 13 6 L 19 12 L 13 18";
-                clicked => { Recordings.skip(10); }
-            }
-            Rectangle {
-                width: 48px;
-                border-radius: 4px;
-                background: speed-touch.pressed ? #3d444b : speed-touch.has-hover ? #24282c : transparent;
-                accessible-role: button;
-                accessible-label: @tr("Speed");
-                accessible-value: Recordings.speed + "×";
-                accessible-action-default => { speed-touch.clicked(); }
-                speed-touch := TouchArea {
-                    clicked => { Recordings.faster(); }
-                }
-                Text {
-                    text: Recordings.speed + "×";
-                    color: white;
-                    horizontal-alignment: center;
-                    vertical-alignment: center;
-                }
-            }
+            PaceButtons {}
         }
+        if !root.wide: ViewButtons { zoom(by) => { timeline.zoom(by); } }
+        if !root.wide: PaceButtons {}
+        if Recordings.cutting && root.wide: HorizontalLayout {
+            spacing: 8px;
+            CutText { horizontal-stretch: 1; }
+            CutButtons {}
+        }
+        if Recordings.cutting && !root.wide: CutText {}
+        if Recordings.cutting && !root.wide: CutButtons {}
     }
 }

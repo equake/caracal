@@ -3,18 +3,18 @@ use std::process::Command;
 use std::sync::Arc;
 use std::time::Duration;
 
-use nvr_core::{Download, Problem, Progress};
+use nvr_core::{Clip, Download, Problem, Progress};
 use nvr_device::{
     ChannelId, Credentials, DateTime, Device, Driver, Endpoint, Recording, RecordingKind,
 };
 use nvr_driver_xmeye::XmeyeDriver;
-use nvr_dvrip_sim::{Clip, Settings, Sim};
+use nvr_dvrip_sim::{Clip as Video, Settings, Sim};
 
 const H264: &[u8] = include_bytes!("../../media/tests/data/red.h264");
 const H265: &[u8] = include_bytes!("../../media/tests/data/red.h265");
 
 async fn start(settings: Settings, data: &[u8]) -> Arc<dyn Device> {
-    let clip = Arc::new(Clip::parse(data, 10).unwrap());
+    let clip = Arc::new(Video::parse(data, 10).unwrap());
     let sim = Sim {
         channels: 2,
         password_hash: "tlJwpbo6".into(),
@@ -70,11 +70,15 @@ fn begin(device: Arc<dyn Device>, path: &Path, kept: &Path) -> Download {
 }
 
 fn begin_of(device: Arc<dyn Device>, recording: Recording, path: &Path, kept: &Path) -> Download {
+    begin_clip(device, Clip::whole(recording), path, kept)
+}
+
+fn begin_clip(device: Arc<dyn Device>, clip: Clip, path: &Path, kept: &Path) -> Download {
     let rt = tokio::runtime::Handle::current();
     let kept = kept.to_owned();
     let keep =
         move |from: &Path| std::fs::rename(from, &kept).map(|()| kept).map_err(|e| e.to_string());
-    Download::start(&rt, device, ChannelId(0), recording, path.to_owned(), keep, || {})
+    Download::start(&rt, device, ChannelId(0), clip, path.to_owned(), keep, || {})
 }
 
 async fn download(device: Arc<dyn Device>, path: &Path, kept: &Path) -> Progress {
@@ -93,7 +97,7 @@ async fn wait(download: Download) -> Progress {
 
 /// Codec, seconds and frames of each stream, with FFmpeg's own tools where the machine
 /// has them.
-fn probe(path: &Path) -> Option<Vec<(String, f64, u32)>> {
+fn probe(path: &Path) -> Streams {
     let out = Command::new("ffprobe")
         .args(["-v", "error", "-count_frames", "-show_entries"])
         .arg("stream=codec_name,duration,nb_read_frames")
@@ -239,14 +243,64 @@ async fn goes_on_where_the_device_hung_up_on_a_part() {
     }
 }
 
-/// On a real device, only reads: keeps the longest recording of today on channel
-/// `CARACAL_CHANNEL` (0 if not set), finished, in the temporary folder, and tells how
-/// long it took.
-///
-/// `CARACAL_CHANGE_HOST=... CARACAL_USER=... CARACAL_PASSWORD=... cargo test -p nvr-core --test download -- --ignored --nocapture`
+/// The codec, seconds and frames of each, if there is `ffprobe`.
+type Streams = Option<Vec<(String, f64, u32)>>;
+
+/// On the simulator, files of 15 minutes, without those from 12:00 to 13:00.
+async fn cut(from: (u8, u8, u8), to: (u8, u8, u8)) -> (Progress, Streams) {
+    let device = start(Settings::default(), H265).await;
+    let at =
+        |(hour, minute, second)| DateTime { year: 2025, month: 12, day: 31, hour, minute, second };
+    let files = device
+        .recordings()
+        .unwrap()
+        .find(ChannelId(0), at((11, 0, 0)), at((14, 0, 0)))
+        .await
+        .unwrap();
+    let dir = tempfile::tempdir().unwrap();
+    let (path, kept) = paths(&dir);
+    let clip = Clip::cut(&files, at(from), at(to)).unwrap();
+    let done = wait(begin_clip(device, clip, &path, &kept)).await;
+    let streams = kept.exists().then(|| probe(&kept)).flatten();
+    (if matches!(done, Progress::Done(_)) { Progress::Running(1.0) } else { done }, streams)
+}
+
+fn check_cut((done, streams): (Progress, Streams), expected: f64) {
+    assert_eq!(done, Progress::Running(1.0), "kept");
+    let Some(streams) = streams else { return };
+    let (_, seconds, frames) = &streams[0];
+    assert!((seconds - expected).abs() < 1.1, "{streams:?}");
+    assert!((f64::from(*frames) / 10.0 - expected).abs() < 1.1, "{streams:?}");
+    assert!((streams[1].1 - expected).abs() < 1.3, "{streams:?}");
+}
+
 #[tokio::test(flavor = "multi_thread")]
-#[ignore = "needs a real device"]
-async fn keeps_a_recording_of_a_real_device() {
+async fn cuts_a_clip_of_a_recording() {
+    check_cut(cut((11, 3, 10), (11, 3, 40)).await, 30.0);
+    // In parts.
+    check_cut(cut((11, 3, 10), (11, 6, 10)).await, 180.0);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn cuts_a_clip_across_recordings() {
+    check_cut(cut((11, 14, 40), (11, 15, 20)).await, 40.0);
+    // Without the hour with nothing recorded.
+    check_cut(cut((11, 59, 50), (13, 0, 15)).await, 25.0);
+}
+
+#[test]
+fn clips_have_nothing_twice() {
+    let at = |s: u8| DateTime { year: 2025, month: 12, day: 31, hour: 10, minute: 0, second: s };
+    let file = |from, to| Recording { from: at(from), to: at(to), ..recording() };
+    let files = [file(0, 20), file(10, 30), file(12, 15), file(40, 50)];
+    assert_eq!(Clip::cut(&files, at(5), at(45)).unwrap().times(), (at(5), at(45)));
+    assert_eq!(Clip::cut(&files, at(32), at(59)).unwrap().times(), (at(40), at(50)));
+    assert_eq!(Clip::cut(&files, at(31), at(39)), None);
+    assert_eq!(Clip::cut(&files, at(9), at(9)), None);
+}
+
+/// What a real device recorded today, or `CARACAL_DAYS_AGO`.
+async fn real_day() -> (Arc<dyn Device>, ChannelId, Vec<Recording>) {
     use chrono::Datelike;
     let var = |name: &str| std::env::var(name).unwrap_or_default();
     let endpoint = Endpoint {
@@ -261,7 +315,8 @@ async fn keeps_a_recording_of_a_real_device() {
     };
     let device = XmeyeDriver.connect(&endpoint).await.unwrap();
     let channel = ChannelId(var("CARACAL_CHANNEL").parse().unwrap_or(0));
-    let now = chrono::Local::now();
+    let ago = var("CARACAL_DAYS_AGO").parse().unwrap_or(0);
+    let now = chrono::Local::now() - chrono::Duration::days(ago);
     let at = |hour: u32| DateTime {
         year: now.year() as u16,
         month: now.month() as u8,
@@ -272,6 +327,18 @@ async fn keeps_a_recording_of_a_real_device() {
     };
     let end = DateTime { minute: 59, second: 59, ..at(23) };
     let found = device.recordings().unwrap().find(channel, at(0), end).await.unwrap();
+    (device, channel, found)
+}
+
+/// On a real device, only reads: keeps the longest recording of today on channel
+/// `CARACAL_CHANNEL` (0 if not set), finished, in the temporary folder, and tells how
+/// long it took.
+///
+/// `CARACAL_CHANGE_HOST=... CARACAL_USER=... CARACAL_PASSWORD=... cargo test -p nvr-core --test download -- --ignored --nocapture`
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "needs a real device"]
+async fn keeps_a_recording_of_a_real_device() {
+    let (device, channel, found) = real_day().await;
     let length = |r: &Recording| {
         let s =
             |t: DateTime| i64::from(t.hour) * 3600 + i64::from(t.minute) * 60 + i64::from(t.second);
@@ -287,7 +354,8 @@ async fn keeps_a_recording_of_a_real_device() {
         move |from: &Path| std::fs::rename(from, &kept).map(|()| kept).map_err(|e| e.to_string())
     };
     let started = std::time::Instant::now();
-    let download = Download::start(&rt, device, channel, file.clone(), path, keep, || {});
+    let download =
+        Download::start(&rt, device, channel, Clip::whole(file.clone()), path, keep, || {});
     let done = loop {
         match download.progress() {
             Progress::Running(_) => tokio::time::sleep(Duration::from_millis(200)).await,
@@ -309,4 +377,27 @@ async fn keeps_a_recording_of_a_real_device() {
         .arg(&kept)
         .output();
     println!("{}", out.map_or(String::new(), |o| String::from_utf8_lossy(&o.stdout).into_owned()));
+}
+
+/// On a real device, only reads: keeps 40 seconds around where two recordings meet.
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "needs a real device"]
+async fn cuts_a_clip_of_a_real_device() {
+    let (device, channel, found) = real_day().await;
+    let near = |by: i64, t: DateTime| nvr_core::time_at(nvr_core::seconds(t) + by);
+    let length = |r: &Recording| nvr_core::seconds(r.to) - nvr_core::seconds(r.from);
+    let pair = found.windows(2).find(|w| w.iter().all(|r| length(r) > 30));
+    let meet = pair.expect("no two recordings in a row").last().unwrap().from;
+    let clip = Clip::cut(&found, near(-20, meet), near(20, meet)).unwrap();
+    println!("{:?}", clip.times());
+    let dir = tempfile::tempdir().unwrap();
+    let (path, kept) = paths(&dir);
+    let started = std::time::Instant::now();
+    let rt = tokio::runtime::Handle::current();
+    let to = kept.clone();
+    let keep =
+        move |from: &Path| std::fs::rename(from, &to).map(|()| to).map_err(|e| e.to_string());
+    let done = wait(Download::start(&rt, device, channel, clip, path, keep, || {})).await;
+    println!("{done:?} in {:?}", started.elapsed());
+    println!("{:?}", probe(&kept));
 }
