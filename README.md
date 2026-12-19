@@ -227,10 +227,27 @@ scripts/bench.sh samples/sub.h265 1    # 9 cameras plus one main stream
   firmware. The idea is for them to be built dynamically, from what each device says it has.
 - Signed packages, which need an Apple Developer account and a Windows certificate, and a
   signing key for Android.
-- System notifications of events on the desktop, with the window minimized. Optional: the
-  user turns them on.
+- System notifications of events on the desktop, with the window minimized or only an icon in
+  the system tray. Optional: the user turns them on.
 - Notifications on Android, also optional. They need a service that stays connected in the
   background, with its permanent notice and battery use.
+- Saving and deleting PTZ positions: for now the app only goes to those that exist.
+- A queue of downloads, which can be paused and go on later.
+- Cameras of different devices in the same grid.
+- Splitting `crates/ui/src/devices.rs` and `player.rs`, little by little: when a feature
+  touches a part, move that part out.
+- Checking the Android app in CI, which needs the NDK and an FFmpeg for Android, once the
+  quota allows.
+
+### Considered and left out
+
+- Going on when the thread of a decoder cannot start (`crates/core/src/live.rs`). It only
+  happens when the system has run out of resources, and the network side would have to learn
+  about it too, or it would hide the error and reconnect for ever.
+- A limit to the PTZ orders waiting. They come from clicks, and dropping a stop would leave
+  the camera moving.
+- Less than 4 MB for a DVRIP message: it is already a fair limit for a connection.
+- More lints, or a `rust-toolchain.toml`: `rust-version` and Clippy without warnings do.
 
 ## Licence
 

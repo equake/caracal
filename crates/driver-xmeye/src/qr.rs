@@ -223,4 +223,33 @@ mod tests {
         assert_eq!(driver.parse_qr(SAMPLE), parse(SAMPLE));
         assert_eq!(driver.parse_qr("da54bd6fe3756300").unwrap().serial, "da54bd6fe3756300");
     }
+
+    #[test]
+    fn damaged_codes_never_panic() {
+        let mut x = 0x1234_5678u32;
+        let mut random = move || {
+            x ^= x << 13;
+            x ^= x >> 17;
+            x ^= x << 5;
+            x as usize
+        };
+        let (head, sv) = SAMPLE_WITH_LOGIN.split_once("sv=").unwrap();
+        let payload = STANDARD.decode(sv).unwrap();
+        for _ in 0..20_000 {
+            // The text itself, cut and with anything in it.
+            let mut text = SAMPLE_WITH_LOGIN.as_bytes().to_vec();
+            for _ in 0..1 + random() % 4 {
+                let i = random() % text.len();
+                text[i] = random() as u8;
+            }
+            text.truncate(random() % (text.len() + 1));
+            parse(&String::from_utf8_lossy(&text));
+            // Good text with other bytes in it, so as to reach the cipher.
+            let mut bytes = payload.clone();
+            let i = random() % bytes.len();
+            bytes[i] = random() as u8;
+            bytes.resize(random() % 6 * 16, 0);
+            parse(&format!("{head}sv={}", STANDARD.encode(&bytes)));
+        }
+    }
 }

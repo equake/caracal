@@ -329,4 +329,31 @@ mod tests {
         assert!(arriving.take(1003, b"d", &mut out));
         assert_eq!(out.len(), 4);
     }
+
+    #[test]
+    fn damaged_slices_never_panic() {
+        let mut x = 0x1234_5678u32;
+        let mut random = move || {
+            x ^= x << 13;
+            x ^= x >> 17;
+            x ^= x << 5;
+            x as usize
+        };
+        let mut arriving = Arriving::default();
+        let mut out = VecDeque::new();
+        for n in 0..20_000 {
+            let mut wire = encode(n, 1, SLICE_DATA, &[7; 40]);
+            // Of the header, the kind and the mark stay, or little would be read.
+            let i = [4, 5, 6, 7, 16, 17, 18, 19, 20, 21][random() % 10];
+            wire[i] = random() as u8;
+            if random() % 4 == 0 {
+                wire.truncate(random() % (wire.len() + 1));
+            }
+            if let Some(slice) = decode(&wire) {
+                arriving.take(slice.seq, slice.data, &mut out);
+                assert!(arriving.ahead.len() <= WINDOW * 2);
+            }
+            out.clear();
+        }
+    }
 }

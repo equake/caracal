@@ -6,7 +6,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 use serde::{Deserialize, Serialize};
 
-use crate::{Layout, Models};
+use crate::{Layout, Models, private};
 
 const VERSION: u32 = 1;
 
@@ -130,7 +130,8 @@ impl Registry {
             std::fs::create_dir_all(dir)?;
         }
         let temp = self.path.with_extension("tmp");
-        let mut out = std::fs::File::create(&temp)?;
+        let mut options = std::fs::OpenOptions::new();
+        let mut out = private::open(options.create(true).truncate(true), &temp)?;
         out.write_all(&serde_json::to_vec_pretty(&file)?)?;
         out.sync_all()?;
         drop(out);
@@ -212,5 +213,20 @@ mod tests {
         std::fs::write(dir.path().join("file"), "in the way").unwrap();
         assert!(reg.save(device("a")).is_err());
         assert!(reg.devices().is_empty());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn only_the_owner_reads_it() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("devices.json");
+        // As older versions left them.
+        for old in [&path, &path.with_extension("tmp")] {
+            std::fs::write(old, r#"{"version":1,"devices":[]}"#).unwrap();
+            std::fs::set_permissions(old, PermissionsExt::from_mode(0o664)).unwrap();
+        }
+        Registry::open(&path).unwrap().save(device("a")).unwrap();
+        assert_eq!(private::mode(&path), 0o600);
     }
 }

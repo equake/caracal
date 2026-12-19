@@ -74,4 +74,24 @@ mod tests {
         assert!(matches!(read_packet(&mut wire.as_slice()).await, Err(Error::Malformed(_))));
         assert!(matches!(read_packet(&mut &wire[..7]).await, Err(Error::Io(_))));
     }
+
+    #[test]
+    fn any_header_is_refused_or_within_bounds() {
+        let mut x = 0x1234_5678u32;
+        let mut random = move || {
+            x ^= x << 13;
+            x ^= x >> 17;
+            x ^= x << 5;
+            x as usize
+        };
+        for _ in 0..20_000 {
+            let mut head: [u8; HEADER_LEN] = std::array::from_fn(|_| random() as u8);
+            head[0] = MAGIC;
+            // Otherwise nearly all would be too large.
+            head[19] = 0;
+            if let Ok(header) = Header::parse(&head) {
+                assert!(header.len <= MAX_BODY);
+            }
+        }
+    }
 }
