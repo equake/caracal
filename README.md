@@ -60,7 +60,8 @@ bottom and take the whole screen. The mouse can also drag the pictures themselve
 place. Each device shows 6 cameras per page, or as many as chosen for it, up to 16: the
 arrows, or a finger to the side, go from one page to another. Beside an enlarged camera there
 are at most 6, with pages of their own, and only those on screen are asked of the device. What acts on the enlarged
-camera shows over its picture when the pointer moves, or just below it on a phone.
+camera shows over its picture when the pointer moves, or just below it on a phone. It fades in
+and out, unless the settings say otherwise.
 
 The enlarged camera can also be heard (speaker button or M) and photographed in full
 resolution (camera button or S). Pictures go to `Caracal` in the pictures folder or, on

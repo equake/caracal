@@ -132,6 +132,11 @@ impl Devices {
             let this = this.clone();
             move |wanted| this.set_previews(wanted)
         });
+        window.set_fades(this.wants_fades());
+        window.on_set_wants_fades({
+            let this = this.clone();
+            move |wanted| this.set_fades(wanted)
+        });
         window.on_toggle_channel({
             let this = this.clone();
             move |i| {
@@ -378,6 +383,17 @@ impl Devices {
             _ => None,
         };
         self.keep(&window, |registry| registry.save_appearance(chosen));
+    }
+
+    fn wants_fades(&self) -> bool {
+        self.registry.borrow().as_ref().map_or(true, Registry::fades)
+    }
+
+    fn set_fades(&self, wanted: bool) {
+        let Some(window) = self.window.upgrade() else { return };
+        self.keep(&window, |registry| registry.save_fades(wanted));
+        // As saved, if it was.
+        window.set_fades(self.wants_fades());
     }
 
     /// Saves a setting of the app, or tells why not.
@@ -1816,6 +1832,20 @@ mod tests {
             send(slint::platform::WindowEvent::PointerReleased { position, button });
             assert_ne!(recordings.get_paused(), before);
         }
+        // Away from it, what is over the picture fades out, and comes back with the pointer.
+        let aside = |x| slint::platform::WindowEvent::PointerMoved {
+            position: slint::LogicalPosition::new(x, position.y / 2.0),
+        };
+        send(aside(position.x));
+        assert!(find("Leave full screen").is_some());
+        let (tx, rx) = tokio::sync::oneshot::channel();
+        slint::Timer::single_shot(Duration::from_millis(3100), move || {
+            let _ = tx.send(());
+        });
+        rx.await.unwrap();
+        until("nothing over the picture", || find("Back to all cameras").is_none()).await;
+        send(aside(position.x + 5.0));
+        until("the buttons again", || find("Back to all cameras").is_some()).await;
         w.set_immersive(false);
         until("the sections", || find("Recordings").is_some()).await;
         // A clip: 30 seconds at first, then to what is shown.
@@ -1968,10 +1998,15 @@ mod tests {
         let w = start(rt, &file, &vault);
         until("the picture", || width(&w) > 0).await;
         assert!(w.get_previews());
+        assert!(w.get_fades());
+        w.invoke_set_wants_fades(false);
         w.invoke_set_wants_previews(false);
         assert!(!w.get_previews() && width(&w) == 0 && !previews.exists());
         let w = start(rt, &file, &vault);
         assert!(!w.get_previews());
+        assert!(!w.get_fades());
+        w.invoke_set_wants_fades(true);
+        assert!(w.get_fades());
         w.invoke_set_wants_previews(true);
         nvr_core::save_preview(&previews, &id, picture).unwrap();
         assert_eq!(vault.entries.lock().unwrap()[id.as_str()], "right");

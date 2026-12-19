@@ -401,6 +401,8 @@ component ZoomView inherits Rectangle {
     in property <int> channel;
     // Moves the name out of the way of a button in the corner.
     in property <bool> button-room;
+    // How long that takes.
+    in property <duration> pace;
     callback pointer-moved;
     out property <float> zoom: 1;
     // The point of the picture, from 0 to 1, at the center of the view.
@@ -531,6 +533,7 @@ component ZoomView inherits Rectangle {
     caption := Caption {
         x: root.button-room ? (Shape.wide ? 64px : 68px) : 6px;
         y: root.button-room ? 8px + ((Shape.wide ? 40px : 52px) - self.height) / 2 : 6px;
+        animate x, y { duration: root.pace; easing: ease-out; }
         text: root.tile.name + (root.zoom > 1 ? "  " + round(root.zoom * 10) / 10 + "×" : "");
     }
     if root.tile.alarm != "": AlarmLabel {
@@ -582,6 +585,7 @@ component Pictures inherits Rectangle {
     // Only the enlarged camera, without the others.
     in property <bool> bare;
     in property <bool> button-room;
+    in property <duration> pace;
     // Kept free below the enlarged camera, when the others are there.
     in property <length> under;
     callback select(int);
@@ -720,6 +724,7 @@ component Pictures inherits Rectangle {
         tile: root.focused;
         channel: root.channel;
         button-room: root.button-room;
+        pace: root.pace;
         pointer-moved => { root.pointer-moved(); }
         if self.room > 0px: Corners {}
     }
@@ -1307,6 +1312,7 @@ export component Viewer inherits Rectangle {
     in property <int> pages;
     in property <int> per-page;
     in property <bool> immersive;
+    in property <bool> fades;
     in property <[ChannelEntry]> channels;
     in-out property <Section> section;
     in property <string> message;
@@ -1414,8 +1420,13 @@ export component Viewer inherits Rectangle {
     // The buttons over the picture show up for a moment when the pointer is used.
     property <bool> hint;
     // Away from an enlarged camera, where there is no bar with it.
-    property <bool> back-button: root.hint && root.enlarged >= 0
+    property <bool> can-leave: root.enlarged >= 0
         && (root.quiet || (root.immersive && root.shown > 1));
+    property <bool> back-button: root.hint && root.can-leave;
+    // Quick to come, slower to go.
+    property <duration> pace: !root.fades ? 0ms : root.hint ? 150ms : 300ms;
+    property <float> fade: root.hint ? 1 : 0;
+    animate fade { duration: root.pace; easing: ease-out; }
     property <bool> over-bar;
     function show-hint() {
         root.hint = true;
@@ -1507,6 +1518,7 @@ export component Viewer inherits Rectangle {
                             per-page: root.pages > 1 ? root.per-page : 0;
                             bare: root.bare;
                             button-room: root.back-button;
+                            pace: root.pace;
                             under: root.stacked ? between.preferred-height : 0px;
                             select(i) => { root.select(i); }
                             place(from, to) => { root.place-tile(from, to); }
@@ -1547,7 +1559,8 @@ export component Viewer inherits Rectangle {
                         }
                         // Over the picture, which keeps its size as this comes and goes.
                         if root.bare && Recordings.replaying && root.enlarged >= 0 && !root.covered: TouchArea {
-                            visible: root.hint;
+                            visible: root.fade > 0;
+                            opacity: root.fade;
                             x: 8px;
                             y: parent.height - self.height - 8px - root.foot;
                             width: parent.width - 16px;
@@ -1560,7 +1573,8 @@ export component Viewer inherits Rectangle {
                             floating := PlaybackBar { wide: parent.width >= 640px; }
                         }
                         if root.shown == 0: Status { text: @tr("No cameras to show."); }
-                        if root.back-button: Rectangle {
+                        if root.can-leave && root.fade > 0: Rectangle {
+                            opacity: root.fade;
                             x: 8px;
                             y: 8px;
                             width: away.width + 8px;
@@ -1578,7 +1592,8 @@ export component Viewer inherits Rectangle {
                             }
                         }
                         Rectangle {
-                            visible: root.hint && (root.bare || (root.wide && root.enlarged >= 0));
+                            opacity: root.fade;
+                            visible: root.fade > 0 && (root.bare || (root.wide && root.enlarged >= 0));
                             x: parent.width - self.width - 8px;
                             y: 8px;
                             width: buttons.preferred-width;
@@ -1719,7 +1734,8 @@ export component Viewer inherits Rectangle {
         }
     }
     // Over the picture, which keeps its size as this comes and goes.
-    if root.quiet && root.hint: BottomBar {
+    if root.quiet && root.fade > 0: BottomBar {
+        opacity: root.fade;
         y: parent.height - self.height;
         current: root.current;
         has-events: root.has-alarms;

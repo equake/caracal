@@ -57,6 +57,8 @@ struct File {
     /// Told only when they are not wanted.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     no_previews: bool,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    no_fades: bool,
 }
 
 /// `None` where it is used stands for the system's.
@@ -86,6 +88,7 @@ impl Registry {
                 language: None,
                 appearance: None,
                 no_previews: false,
+                no_fades: false,
             },
             Err(e) => return Err(e),
         };
@@ -129,6 +132,15 @@ impl Registry {
 
     pub fn save_previews(&mut self, wanted: bool) -> io::Result<()> {
         self.write(File { no_previews: !wanted, ..self.file.clone() })
+    }
+
+    /// Whether the buttons over a picture come and go little by little.
+    pub fn fades(&self) -> bool {
+        !self.file.no_fades
+    }
+
+    pub fn save_fades(&mut self, wanted: bool) -> io::Result<()> {
+        self.write(File { no_fades: !wanted, ..self.file.clone() })
     }
 
     /// Adds the device, or replaces the one with the same id. Returns the id.
@@ -217,6 +229,8 @@ mod tests {
         reg.save_appearance(Some(Appearance::Light)).unwrap();
         assert!(reg.previews());
         reg.save_previews(false).unwrap();
+        assert!(reg.fades());
+        reg.save_fades(false).unwrap();
 
         let mut reg = Registry::open(&path).unwrap();
         assert_eq!(reg.models(), &models);
@@ -226,7 +240,7 @@ mod tests {
         reg.remove(&a).unwrap();
         assert_eq!(reg.language(), Some("pt"));
         assert_eq!(reg.appearance(), Some(Appearance::Light));
-        assert!(!reg.previews());
+        assert!(!reg.previews() && !reg.fades());
         let reg = Registry::open(&path).unwrap();
         assert_eq!(reg.models(), &models);
         assert_eq!(reg.devices().iter().map(|d| &d.id).collect::<Vec<_>>(), [&b]);

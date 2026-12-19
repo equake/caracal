@@ -252,6 +252,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             window.show()?;
             adapter.set_size(PhysicalSize::new(width, height));
             window.set_appearance(appearance);
+            // Nothing halfway. The settings show what is usual.
+            window.set_fades(name == "settings");
             scene(&window, name);
             // What follows from the first paint, such as sizes, shows in the next ones.
             let mut pixels = SharedPixelBuffer::<Rgb8Pixel>::new(width, height);

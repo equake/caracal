@@ -463,6 +463,9 @@ export component Main inherits Window {
     // Whether to keep the last picture of each device.
     in property <bool> previews;
     callback set-wants-previews(bool);
+    // Whether the buttons over a picture come and go little by little.
+    in property <bool> fades: true;
+    callback set-wants-fades(bool);
     // Devices on the local network, for the form of a new device.
     in property <[FoundEntry]> found;
     in property <bool> searching;
@@ -656,6 +659,7 @@ export component Main inherits Window {
             height: root.height - root.safe-area-insets.top - root.safe-area-insets.bottom;
 
             if root.page == Page.viewer: Viewer {
+                fades: root.fades;
                 device-name: root.device-name;
                 tiles: root.tiles;
                 focused: root.focused;
@@ -741,6 +745,8 @@ export component Main inherits Window {
                 set-appearance(i) => { root.set-appearance(i); }
                 previews: root.previews;
                 set-previews(wanted) => { root.set-wants-previews(wanted); }
+                fades: root.fades;
+                set-fades(wanted) => { root.set-wants-fades(wanted); }
                 back => { root.back(); }
             }
             if root.page == Page.form: DeviceForm {

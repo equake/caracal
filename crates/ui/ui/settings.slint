@@ -35,6 +35,8 @@ export component Settings inherits Rectangle {
     callback set-appearance(int);
     in property <bool> previews;
     callback set-previews(bool);
+    in property <bool> fades;
+    callback set-fades(bool);
     callback back;
 
     ScrollView {
@@ -76,6 +78,11 @@ export component Settings inherits Rectangle {
                 text: @tr("Keep the last picture of each device, for the list");
                 value: root.previews;
                 chosen(wanted) => { root.set-previews(wanted); }
+            }
+            LongChoice {
+                text: @tr("Fade the buttons over the video in and out");
+                value: root.fades;
+                chosen(wanted) => { root.set-fades(wanted); }
             }
             Rectangle { height: 1px; background: Theme.pressed; }
             Text { text: @tr("About"); color: Theme.text; font-size: 16px; }

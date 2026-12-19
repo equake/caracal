@@ -936,3 +936,6 @@ msgstr "Escolha uma câmera."
 
 msgid "Keep the last picture of each device, for the list"
 msgstr "Guardar a última imagem de cada dispositivo, para a lista"
+
+msgid "Fade the buttons over the video in and out"
+msgstr "Mostrar e esconder aos poucos os botões sobre o vídeo"
