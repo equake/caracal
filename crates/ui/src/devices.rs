@@ -1961,6 +1961,7 @@ mod tests {
         w.invoke_open_device(id.clone());
         until("viewer", || w.get_page() == Page::Viewer).await;
         w.set_section(Section::Cameras);
+        assert_eq!(w.get_per_page(), 6, "until another size is chosen");
         w.invoke_toggle_channel(1);
         w.invoke_move_channel(5, false);
         w.invoke_set_per_page(4);
@@ -1983,6 +1984,14 @@ mod tests {
         w.invoke_step(false);
         assert_eq!((w.get_enlarged(), w.get_position(), w.get_page_number()), (3, 3, 0));
         assert_eq!(w.get_focused().name, "Cam 5");
+        // The others have pages of their own, and the enlarged one stays.
+        w.invoke_browse(true);
+        assert_eq!((names(&w), w.get_enlarged()), (vec!["Cam 4".to_owned()], 1));
+        assert_eq!((w.get_position(), w.get_focused().name.as_str()), (3, "Cam 5"));
+        w.invoke_browse(true);
+        assert_eq!(w.get_page_number(), 1, "that was the last page");
+        w.invoke_browse(false);
+        assert_eq!((names(&w).len(), w.get_enlarged(), w.get_page_number()), (4, 3, 0));
         motors(&w).await;
         zoom(&w);
         w.invoke_back();
@@ -1995,6 +2004,7 @@ mod tests {
         w.invoke_save_device(true);
         until("viewer", || w.get_page() == Page::Viewer).await;
         assert_eq!(names(&w), ["Cam 0", "Cam 2", "Cam 3", "Cam 5"]);
+        assert_eq!(w.get_per_page(), 4);
         alarms(&w).await;
         details(&w).await;
         changes(&w, dir).await;

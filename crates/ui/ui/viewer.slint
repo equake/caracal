@@ -316,6 +316,9 @@ component TileView inherits Rectangle {
     callback dragged(/* x */ length, /* y */ length);
     callback dropped;
     callback drag-cancelled;
+    // With a finger, to the side.
+    callback swiped(/* to the next */ bool);
+    property <bool> finger;
     property <bool> pressed;
     property <bool> carried;
     property <length> from-x;
@@ -362,6 +365,7 @@ component TileView inherits Rectangle {
             root.pointer-moved();
             if (event.kind == PointerEventKind.down) {
                 root.carried = false;
+                root.finger = event.touch-finger-id != 0;
                 root.pressed = root.movable && event.button == PointerEventButton.left && event.touch-finger-id == 0;
                 root.from-x = self.mouse-x;
                 root.from-y = self.mouse-y;
@@ -370,11 +374,20 @@ component TileView inherits Rectangle {
                     root.carried = true;
                 }
                 if (root.carried) { root.dragged(self.mouse-x, self.mouse-y); }
+            } else if (event.kind == PointerEventKind.up && root.finger) {
+                root.finger = false;
+                let across = self.mouse-x - root.from-x;
+                if (abs(across) > 50px && abs(across) > 2 * abs(self.mouse-y - root.from-y)) {
+                    // Not a tap.
+                    root.carried = true;
+                    root.swiped(across < 0px);
+                }
             } else if (event.kind == PointerEventKind.up && root.pressed) {
                 root.pressed = false;
                 if (root.carried) { root.dropped(); }
             } else if (event.kind == PointerEventKind.cancel) {
                 root.pressed = false;
+                root.finger = false;
                 root.drag-cancelled();
             }
         }
@@ -527,6 +540,39 @@ component ZoomView inherits Rectangle {
     }
 }
 
+component StepButtons inherits HorizontalLayout {
+    in property <bool> enlarged;
+    // Beside an enlarged camera, which has the keys.
+    in property <bool> aside;
+    in property <int> position;
+    in property <int> count;
+    in property <bool> over-video;
+    callback step(/* forward */ bool);
+    spacing: 4px;
+    width: self.preferred-width;
+    IconButton {
+        label: root.enlarged ? @tr("Previous camera") : @tr("Previous page");
+        key: root.aside ? "" : "←";
+        icon: Icons.left;
+        over-video: root.over-video;
+        enabled: root.position > 0;
+        clicked => { root.step(false); }
+    }
+    Text {
+        text: (root.position + 1) + "/" + root.count;
+        color: root.over-video ? OverVideo.text : Theme.text;
+        vertical-alignment: center;
+    }
+    IconButton {
+        label: root.enlarged ? @tr("Next camera") : @tr("Next page");
+        key: root.aside ? "" : "→";
+        icon: Icons.right;
+        over-video: root.over-video;
+        enabled: root.position < root.count - 1;
+        clicked => { root.step(true); }
+    }
+}
+
 component Pictures inherits Rectangle {
     in property <[Tile]> tiles;
     in property <Tile> focused;
@@ -543,11 +589,21 @@ component Pictures inherits Rectangle {
 
     // To the place of another.
     callback place(/* from */ int, /* to */ int);
+    in property <int> page-number;
+    in property <int> pages;
+    // To another page: of all the cameras, and of those beside the enlarged one.
+    callback step(/* forward */ bool);
+    callback browse(/* forward */ bool);
 
     property <bool> split: root.enlarged >= 0;
     property <bool> strip: root.split && !root.bare && root.tiles.length > 1;
     // The last page keeps the size of the others.
-    property <int> count: max(1, root.split || root.per-page == 0 ? root.tiles.length : root.per-page);
+    property <int> count: max(1, root.per-page == 0 ? root.tiles.length
+        : root.split ? min(root.per-page, root.beside) : root.per-page);
+    // At most how many are beside the enlarged one. The same as in player.rs.
+    property <int> beside: 6;
+    // For the buttons that change the page of those.
+    property <length> bar: root.strip && root.pages > 1 ? 44px : 0px;
     property <bool> portrait: root.under > 0px || root.height > root.width;
     property <length> gap: root.bare || root.tiles.length <= 1 ? 0px : 6px;
     // How wide a 16:9 picture can be with so many columns.
@@ -560,22 +616,38 @@ component Pictures inherits Rectangle {
     property <int> best-columns: root.fit(1) == root.best ? 1 : root.fit(2) == root.best ? 2
         : root.fit(3) == root.best ? 3 : root.fit(4) == root.best ? 4 : root.fit(5) == root.best ? 5
         : root.fit(6) == root.best ? 6 : root.fit(7) == root.best ? 7 : 8;
+    // Whether pictures as wide as that all fit in the height.
+    pure function fits(columns: int) -> bool {
+        ceil(root.count / columns) * ((root.width / columns - root.gap) * 9 / 16 + root.gap) <= root.height
+    }
+    property <int> standing-columns: root.fits(1) ? 1 : root.fits(2) || !Shape.wide ? 2
+        : root.fits(3) ? 3 : root.fits(4) ? 4 : 5;
     // Landscape: small pictures in a column on the left. Portrait: below the large one.
-    property <int> columns: root.split ? (root.portrait ? 3 : 1) : root.best-columns;
+    property <int> columns: root.split ? (root.portrait ? 3 : 1)
+        : root.portrait ? root.standing-columns : root.best-columns;
     property <int> rows: max(1, ceil(root.count / root.columns));
     property <length> side: root.strip && !root.portrait
-        ? min(root.width * 0.2, root.height / root.rows * 16 / 9) : 0px;
+        ? min(root.width * 0.2, (root.height - root.bar) / root.rows * 16 / 9) : 0px;
     out property <length> top: (root.strip || root.under > 0px) && root.portrait
         ? min(root.width * 9 / 16, root.height * 0.6) : 0px;
-    property <length> cell-width: !root.split ? root.best
+    // Standing, the pictures take the whole width, and scroll if they do not fit.
+    property <length> cell-width: !root.split ? (root.portrait ? root.width / root.columns : root.best)
         : (root.side > 0px ? root.side : root.width) / root.columns;
-    property <length> cell-height: !root.split ? (root.best - root.gap) * 9 / 16 + root.gap : root.portrait
-        ? min((root.height - root.top - root.under) / root.rows, (root.cell-width - root.gap) * 9 / 16 + root.gap)
-        : root.height / root.rows;
-    // Alone, the pictures are in the middle of the room there is.
+    property <length> cell-height: (root.cell-width - root.gap) * 9 / 16 + root.gap;
+    // Lying down, the pictures are in the middle of the room there is.
     property <length> left: root.split ? 0px : (root.width - root.cell-width * root.columns) / 2;
-    property <length> above: root.split ? root.top + root.under
-        : root.portrait ? 0px : (root.height - root.cell-height * root.rows) / 2;
+    property <length> above: root.split || root.portrait ? 0px
+        : (root.height - root.cell-height * root.rows) / 2;
+    // Where the user was, for when no camera is enlarged any more.
+    property <length> scrolled;
+    changed split => {
+        if (root.split) {
+            root.scrolled = area.content-y;
+            area.content-y = 0px;
+        } else {
+            area.content-y = min(0px, max(root.scrolled, area.visible-height - area.content-height));
+        }
+    }
 
     // The picture being taken elsewhere, over which other, and where the pointer is.
     property <int> carried: -1;
@@ -592,30 +664,52 @@ component Pictures inherits Rectangle {
         root.over = column >= 0 && column < root.columns && row >= 0 && to < root.tiles.length ? to : -1;
     }
 
-    for tile[i] in !root.split || root.strip ? root.tiles : []: TileView {
-        x: root.left + mod(i, root.columns) * root.cell-width + root.gap / 2;
-        y: root.above + floor(i / root.columns) * root.cell-height + root.gap / 2;
-        width: root.cell-width - root.gap;
-        height: root.cell-height - root.gap;
-        rounded: root.gap > 0px;
-        tile: tile;
-        selected: i == root.enlarged || (root.carried >= 0 && i == root.over && i != root.carried);
-        opacity: i == root.carried ? 0.4 : 1;
-        movable: !root.split;
-        clicked => { root.select(i == root.enlarged ? -1 : i); }
-        pointer-moved => { root.pointer-moved(); }
-        dragged(x, y) => { root.carry(i, x, y); }
-        dropped => {
-            let to = root.over;
-            root.carried = -1;
-            if (to >= 0 && to != i) { root.place(i, to); }
+    area := ScrollView {
+        x: 0;
+        y: root.split && root.portrait ? root.top + root.under : 0px;
+        width: root.split && !root.portrait ? root.side : root.width;
+        height: root.height - self.y - root.bar;
+        visible: !root.split || root.strip;
+        content-width: self.width;
+        content-height: root.portrait ? max(self.height, ceil(root.tiles.length / root.columns) * root.cell-height)
+            : self.height;
+        for tile[i] in !root.split || root.strip ? root.tiles : []: TileView {
+            x: root.left + mod(i, root.columns) * root.cell-width + root.gap / 2;
+            y: root.above + floor(i / root.columns) * root.cell-height + root.gap / 2;
+            width: root.cell-width - root.gap;
+            height: root.cell-height - root.gap;
+            rounded: root.gap > 0px;
+            tile: tile;
+            selected: i == root.enlarged || (root.carried >= 0 && i == root.over && i != root.carried);
+            opacity: i == root.carried ? 0.4 : 1;
+            movable: !root.split;
+            clicked => { root.select(i == root.enlarged ? -1 : i); }
+            pointer-moved => { root.pointer-moved(); }
+            dragged(x, y) => { root.carry(i, x, y); }
+            dropped => {
+                let to = root.over;
+                root.carried = -1;
+                if (to >= 0 && to != i) { root.place(i, to); }
+            }
+            drag-cancelled => { root.carried = -1; }
+            swiped(forward) => {
+                if (root.split) { root.browse(forward); } else { root.step(forward); }
+            }
         }
-        drag-cancelled => { root.carried = -1; }
+        if root.carried >= 0 && root.carried < root.tiles.length: Caption {
+            x: root.pointer-x + 12px;
+            y: root.pointer-y + 12px;
+            text: root.tiles[root.carried].name;
+        }
     }
-    if root.carried >= 0 && root.carried < root.tiles.length: Caption {
-        x: root.pointer-x + 12px;
-        y: root.pointer-y + 12px;
-        text: root.tiles[root.carried].name;
+    if root.bar > 0px: StepButtons {
+        x: (area.width - self.width) / 2;
+        y: min(root.height - root.bar, area.y + root.rows * root.cell-height) + (root.bar - self.height) / 2;
+        height: self.preferred-height;
+        aside: true;
+        position: root.page-number;
+        count: root.pages;
+        step(forward) => { root.browse(forward); }
     }
     if root.split: ZoomView {
         property <length> room: root.side > 0px ? root.gap / 2 : 0px;
@@ -702,7 +796,7 @@ component Arrange inherits Rectangle {
     // The row being taken elsewhere, and between which rows it would go.
     property <int> carried: -1;
     property <int> gap;
-    property <[int]> sizes: [0, 4, 9, 16];
+    property <[int]> sizes: [4, 6, 8, 9, 12, 16];
     background: Theme.surface;
 
     VerticalLayout {
@@ -732,9 +826,9 @@ component Arrange inherits Rectangle {
                 horizontal-stretch: 1;
             }
             ComboBox {
-                model: [@tr("All"), "4", "9", "16"];
-                current-index: root.per-page == 4 ? 1 : root.per-page == 9 ? 2
-                    : root.per-page == 16 ? 3 : 0;
+                model: ["4", "6", "8", "9", "12", "16"];
+                current-index: root.per-page == 4 ? 0 : root.per-page == 8 ? 2 : root.per-page == 9 ? 3
+                    : root.per-page == 12 ? 4 : root.per-page == 16 ? 5 : 1;
                 selected => { root.set-per-page(root.sizes[self.current-index]); }
             }
         }
@@ -1086,37 +1180,6 @@ component AlarmList inherits Rectangle {
     }
 }
 
-component StepButtons inherits HorizontalLayout {
-    in property <bool> enlarged;
-    in property <int> position;
-    in property <int> count;
-    in property <bool> over-video;
-    callback step(/* forward */ bool);
-    spacing: 4px;
-    width: self.preferred-width;
-    IconButton {
-        label: root.enlarged ? @tr("Previous camera") : @tr("Previous page");
-        key: "←";
-        icon: Icons.left;
-        over-video: root.over-video;
-        enabled: root.position > 0;
-        clicked => { root.step(false); }
-    }
-    Text {
-        text: (root.position + 1) + "/" + root.count;
-        color: root.over-video ? OverVideo.text : Theme.text;
-        vertical-alignment: center;
-    }
-    IconButton {
-        label: root.enlarged ? @tr("Next camera") : @tr("Next page");
-        key: "→";
-        icon: Icons.right;
-        over-video: root.over-video;
-        enabled: root.position < root.count - 1;
-        clicked => { root.step(true); }
-    }
-}
-
 // For the enlarged camera.
 component CameraButtons inherits HorizontalLayout {
     in property <bool> sound;
@@ -1287,6 +1350,7 @@ export component Viewer inherits Rectangle {
     callback open-settings;
     callback select(int);
     callback step(/* forward */ bool);
+    callback browse(/* forward */ bool);
     callback set-immersive(bool);
     // Events, if the device tells about them.
     in property <bool> has-alarms;
@@ -1434,12 +1498,17 @@ export component Viewer inherits Rectangle {
                             focused: root.focused;
                             enlarged: root.enlarged;
                             channel: root.position;
-                            per-page: root.per-page;
+                            // A single page has the size of what is in it.
+                            per-page: root.pages > 1 ? root.per-page : 0;
                             bare: root.bare;
                             button-room: root.back-button;
                             under: root.stacked ? between.preferred-height : 0px;
                             select(i) => { root.select(i); }
                             place(from, to) => { root.place-tile(from, to); }
+                            page-number: root.page-number;
+                            pages: root.pages;
+                            step(forward) => { root.step(forward); }
+                            browse(forward) => { root.browse(forward); }
                             pointer-moved => { root.show-hint(); }
                         }
                         between := VerticalLayout {

@@ -54,9 +54,12 @@ enlarge it; then the wheel or a pinch zooms, dragging moves the picture and a do
 click toggles the zoom. The arrow keys change page or camera, F11 is full screen and Esc
 goes back. The sections of a device are always in the same place: live, events, recordings
 and cameras, where the cameras are chosen, ordered (by dragging the dots at their left, or
-with the arrows) and paged. The mouse can also drag the pictures themselves to another place. With room to spare they are at
-the left and open beside the pictures, as on a computer or a tablet lying down; with less, as
-on a phone, they are at the bottom and take the whole screen. What acts on the enlarged
+with the arrows) and paged. With room to spare they are at the left and open beside the
+pictures, as on a computer or a tablet lying down; with less, as on a phone, they are at the
+bottom and take the whole screen. The mouse can also drag the pictures themselves to another
+place. Each device shows 6 cameras per page, or as many as chosen for it, up to 16: the
+arrows, or a finger to the side, go from one page to another. Beside an enlarged camera there
+are at most 6, with pages of their own, and only those on screen are asked of the device. What acts on the enlarged
 camera shows over its picture when the pointer moves, or just below it on a phone.
 
 The enlarged camera can also be heard (speaker button or M) and photographed in full

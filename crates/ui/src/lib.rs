@@ -172,6 +172,14 @@ fn connect_viewer(window: &Main, player: &Rc<RefCell<Player>>, save_picture: Sav
             }
         }
     });
+    window.on_browse({
+        let (player, window) = (player.clone(), window.as_weak());
+        move |forward| {
+            if let Some(window) = window.upgrade() {
+                player.borrow_mut().browse(&window, forward);
+            }
+        }
+    });
     window.on_set_immersive({
         let (player, window) = (player.clone(), window.as_weak());
         move |immersive| {

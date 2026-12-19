@@ -86,6 +86,30 @@ export component Choice inherits CheckBox {
     changed value => { root.checked = root.value; }
 }
 
+// The label of a check box does not wrap, and would widen the page past the window.
+export component LongChoice inherits HorizontalLayout {
+    in property <string> text;
+    in property <bool> value;
+    callback chosen(bool);
+    spacing: 4px;
+    Choice {
+        accessible-label: root.text;
+        value: root.value;
+        toggled => { root.chosen(self.checked); }
+    }
+    Text {
+        text: root.text;
+        color: Theme.text;
+        wrap: word-wrap;
+        vertical-alignment: center;
+        horizontal-stretch: 1;
+        TouchArea {
+            mouse-cursor: pointer;
+            clicked => { root.chosen(!root.value); }
+        }
+    }
+}
+
 export component ChoiceBox inherits ComboBox {
     in property <int> value;
     current-index: root.value;

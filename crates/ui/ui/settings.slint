@@ -1,6 +1,6 @@
 import { Icons, Theme } from "theme.slint";
 import { AboutSlint, ScrollView } from "std-widgets.slint";
-import { Choice, ChoiceBox, IconButton, Message } from "common.slint";
+import { ChoiceBox, IconButton, LongChoice, Message } from "common.slint";
 
 component Credit inherits Text {
     color: Theme.text-soft;
@@ -72,10 +72,10 @@ export component Settings inherits Rectangle {
                 value: root.appearance;
                 selected => { root.set-appearance(self.current-index); }
             }
-            Choice {
+            LongChoice {
                 text: @tr("Keep the last picture of each device, for the list");
                 value: root.previews;
-                toggled => { root.set-previews(self.checked); }
+                chosen(wanted) => { root.set-previews(wanted); }
             }
             Rectangle { height: 1px; background: Theme.pressed; }
             Text { text: @tr("About"); color: Theme.text; font-size: 16px; }

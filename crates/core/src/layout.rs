@@ -13,13 +13,22 @@ use crate::Camera;
 pub struct Layout {
     pub order: Vec<u16>,
     pub hidden: Vec<u16>,
-    /// 0 shows every channel in one page.
+    /// As chosen, or 0. See `page_size`.
     pub per_page: u16,
     #[serde(skip_serializing_if = "BTreeMap::is_empty")]
     pub cameras: BTreeMap<u16, Camera>,
 }
 
+/// Few enough to be seen, and received, all at once.
+const PAGE: u16 = 6;
+const LARGEST_PAGE: u16 = 16;
+
 impl Layout {
+    /// How many channels are shown at once.
+    pub fn page_size(&self) -> u16 {
+        if self.per_page == 0 { PAGE } else { self.per_page.min(LARGEST_PAGE) }
+    }
+
     pub fn is_default(&self) -> bool {
         *self == Self::default()
     }
@@ -70,7 +79,7 @@ impl Layout {
 /// Splits `count` items in pages. Returns the items of `page`, or of the last page
 /// if there are not so many, with its number and how many pages there are.
 pub fn page(count: usize, per_page: usize, page: usize) -> (std::ops::Range<usize>, usize, usize) {
-    let per_page = if per_page == 0 { count.max(1) } else { per_page };
+    let per_page = per_page.max(1);
     let pages = count.div_ceil(per_page).max(1);
     let page = page.min(pages - 1);
     (page * per_page..((page + 1) * per_page).min(count), page, pages)
@@ -121,8 +130,8 @@ mod tests {
     fn splits_pages() {
         assert_eq!(page(9, 4, 1), (4..8, 1, 3));
         assert_eq!(page(9, 4, 7), (8..9, 2, 3));
-        assert_eq!(page(9, 0, 3), (0..9, 0, 1));
         assert_eq!(page(0, 4, 0), (0..0, 0, 1));
-        assert_eq!(page(0, 0, 0), (0..0, 0, 1));
+        let size = |per_page| Layout { per_page, ..Default::default() }.page_size();
+        assert_eq!([size(0), size(4), size(16), size(40)], [6, 4, 16, 16]);
     }
 }

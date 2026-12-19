@@ -45,6 +45,8 @@ fn minimized(window: &Main) -> Option<bool> {
 /// Of movements, as the user sees them.
 const SPEEDS: [u8; 3] = [2, 5, 8];
 const JPEG_QUALITY: u8 = 92;
+/// At most how many cameras are beside the enlarged one. The same as in viewer.slint.
+const BESIDE: usize = 6;
 /// For the first camera to deliver the picture of the device, before others do.
 const PREVIEW_WAIT: std::time::Duration = std::time::Duration::from_secs(5);
 /// A window not painted for so long, though asked to, cannot be seen: some systems tell
@@ -440,7 +442,7 @@ impl Player {
         };
         let all = self.layout.arrange(&self.channel_ids());
         window.set_channels(ModelRc::new(VecModel::from_iter(all.into_iter().map(entry))));
-        window.set_per_page(self.layout.per_page.into());
+        window.set_per_page(self.layout.page_size().into());
         window.set_has_motors(self.device.as_ref().is_some_and(|d| d.ptz().is_some()));
     }
 
@@ -721,19 +723,46 @@ impl Player {
                 self.show_replaying(window);
             }
         }
+        let before = self.enlarged;
         self.enlarged = slot.filter(|s| *s < self.shown.len());
         self.sync_motor(window);
         if let Some(slot) = self.enlarged {
-            let per_page = usize::from(self.layout.per_page);
-            let page = slot.checked_div(per_page).unwrap_or(0);
-            if page != self.page {
-                self.show_page(window, page);
-            }
+            self.turn_to(window, slot);
+        } else if let Some(slot) = before {
+            self.turn_to(window, slot);
         }
         // It starts with the small picture, until the main stream delivers.
         let tile = self.enlarged_tile().and_then(|i| self.tiles.row_data(i));
         window.set_focused(tile.unwrap_or_default());
         self.sync(window);
+    }
+
+    /// To another page of the cameras beside the enlarged one, which stays.
+    pub fn browse(&mut self, window: &Main, forward: bool) {
+        let page = if forward { self.page + 1 } else { self.page.saturating_sub(1) };
+        if self.enlarged.is_none() || page == self.page {
+            return;
+        }
+        self.show_page(window, page);
+        if let Some(i) = self.enlarged_tile() {
+            // Its small picture comes from the large one.
+            self.tiles.set_row_data(i, window.get_focused());
+        }
+    }
+
+    fn page_size(&self) -> usize {
+        let chosen = usize::from(self.layout.page_size());
+        if self.enlarged.is_some() { chosen.min(BESIDE) } else { chosen }
+    }
+
+    /// Shows the page with this channel, unless it is the one on screen.
+    fn turn_to(&mut self, window: &Main, slot: usize) {
+        let size = self.page_size();
+        let number = slot / size;
+        let (range, ..) = page(self.shown.len(), size, number);
+        if (self.page, self.first, self.paged.len()) != (number, range.start, range.len()) {
+            self.show_page(window, number);
+        }
     }
 
     /// Position of the enlarged channel in the current page.
@@ -742,8 +771,7 @@ impl Player {
     }
 
     fn show_page(&mut self, window: &Main, number: usize) {
-        let per_page = usize::from(self.layout.per_page);
-        let (range, number, pages) = page(self.shown.len(), per_page, number);
+        let (range, number, pages) = page(self.shown.len(), self.page_size(), number);
         self.page = number;
         self.first = range.start;
         // Those that only changed places go on as they are.
@@ -774,7 +802,9 @@ impl Player {
     /// Starts and stops streams so that only what is on screen is received.
     fn sync(&mut self, window: &Main) {
         let enlarged = self.enlarged_tile();
-        window.set_enlarged(enlarged.map_or(-1, |i| i as i32));
+        // After the last one, when it is in another page.
+        let elsewhere = self.enlarged.map(|_| self.tiles.row_count());
+        window.set_enlarged(enlarged.or(elsewhere).map_or(-1, |i| i as i32));
         window.set_position(self.enlarged.map_or(0, |slot| slot as i32));
         window.set_shown(self.shown.len() as i32);
         self.dirty.store(true, Ordering::Release);

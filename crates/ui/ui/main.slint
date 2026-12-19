@@ -482,7 +482,8 @@ export component Main inherits Window {
     // The cameras of the current page.
     in property <[Tile]> tiles;
     in property <Tile> focused;
-    // Index of the enlarged tile, or -1 for the plain grid.
+    // Index of the enlarged tile, or -1 for the plain grid. Past the last one if the
+    // enlarged camera is in another page.
     in property <int> enlarged: -1;
     // Where the enlarged camera is among all those shown.
     in property <int> position;
@@ -492,6 +493,8 @@ export component Main inherits Window {
     in property <int> pages: 1;
     // To the next or previous page or, if one is enlarged, camera.
     callback step(/* forward */ bool);
+    // To another page of the cameras beside the enlarged one.
+    callback browse(/* forward */ bool);
     // Nothing but pictures.
     in property <bool> immersive;
     callback set-immersive(bool);
@@ -706,6 +709,7 @@ export component Main inherits Window {
                 open-settings => { root.open-settings(); }
                 select(i) => { root.select(i); }
                 step(forward) => { root.step(forward); }
+                browse(forward) => { root.browse(forward); }
                 set-immersive(on) => { root.set-immersive(on); }
                 toggle-channel(i) => { root.toggle-channel(i); }
                 move-channel(i, later) => { root.move-channel(i, later); }

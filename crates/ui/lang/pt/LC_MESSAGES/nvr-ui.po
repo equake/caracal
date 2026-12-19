@@ -13,9 +13,6 @@ msgstr "Adicionar"
 msgid "Address, or address:port"
 msgstr "Endereço, ou endereço:porta"
 
-msgid "All"
-msgstr "Todas"
-
 msgid "Already added"
 msgstr "Já adicionado"
 

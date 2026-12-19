@@ -12,11 +12,13 @@ use slint::{
 };
 
 const SIZES: [(u32, u32); 4] = [(1280, 720), (1024, 768), (400, 850), (850, 400)];
-const SCENES: [&str; 10] = [
+const SCENES: [&str; 12] = [
     "devices",
     "form",
     "grid",
     "enlarged",
+    "many",
+    "many-enlarged",
     "events",
     "picker",
     "cameras",
@@ -75,7 +77,7 @@ const CAMERAS: [&str; 9] = [
 
 fn tile(i: usize) -> Tile {
     Tile {
-        name: CAMERAS[i].into(),
+        name: CAMERAS[i % CAMERAS.len()].into(),
         alarm: if i == 3 { "Motion".into() } else { "".into() },
         status: if i == 7 {
             "Reconnecting: The device takes too long to answer".into()
@@ -195,6 +197,17 @@ fn scene(w: &Main, name: &str) {
     let r = w.global::<Recordings>();
     match name {
         "enlarged" => enlarged(w),
+        // 32 cameras, in pages.
+        "many" | "many-enlarged" => {
+            let size = 6;
+            w.set_per_page(if name == "many" { 6 } else { 16 });
+            w.set_pages(32_i32.div_euclid(size as i32) + i32::from(32 % size > 0));
+            w.set_tiles(model((0..size).map(tile)));
+            w.set_shown(32);
+            if name == "many-enlarged" {
+                enlarged(w);
+            }
+        }
         "events" => w.set_section(Section::Events),
         "picker" => w.set_section(Section::Recordings),
         "cameras" => w.set_section(Section::Cameras),
@@ -220,12 +233,14 @@ fn scene(w: &Main, name: &str) {
 fn main() -> Result<(), Box<dyn std::error::Error>> {
     let folder = PathBuf::from(std::env::args().nth(1).ok_or("which folder?")?);
     std::fs::create_dir_all(&folder)?;
+    let language = std::env::args().nth(2).unwrap_or_default();
     let adapter = MinimalSoftwareWindow::new(RepaintBufferType::NewBuffer);
     slint::platform::set_platform(Box::new(Headless(adapter.clone())))?;
     let all = SIZES.iter().flat_map(|size| [(size, "light", 1), (size, "dark", 2)]);
     for (&(width, height), theme, appearance) in all {
         for name in SCENES {
             let window = Main::new()?;
+            slint::select_bundled_translation(&language)?;
             window.show()?;
             adapter.set_size(PhysicalSize::new(width, height));
             window.set_appearance(appearance);
