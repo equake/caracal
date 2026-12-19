@@ -92,7 +92,6 @@ fn devices(w: &Main) {
         name: name.into(),
         address: address.into(),
         cloud,
-        ..Default::default()
     };
     w.set_devices(model([
         device("a", "Home", "192.168.0.20", false),

@@ -52,6 +52,19 @@ impl Layout {
             self.order = order;
         }
     }
+
+    /// Takes a channel to just before or after another, shown or not.
+    pub fn place(&mut self, channels: &[u16], id: u16, beside: u16, after: bool) {
+        let mut order: Vec<u16> =
+            self.arrange(channels).into_iter().map(|(i, _)| channels[i]).collect();
+        if id == beside || !order.contains(&id) {
+            return;
+        }
+        order.retain(|o| *o != id);
+        let Some(at) = order.iter().position(|o| *o == beside) else { return };
+        order.insert(at + usize::from(after), id);
+        self.order = order;
+    }
 }
 
 /// Splits `count` items in pages. Returns the items of `page`, or of the last page
@@ -85,6 +98,23 @@ mod tests {
         assert_eq!(layout, before, "nowhere to go");
         layout.toggle(1);
         assert_eq!(layout.arrange(&[0, 1, 2])[2], (1, true));
+    }
+
+    #[test]
+    fn places_channels() {
+        let all = [0, 1, 2, 3];
+        let mut layout = Layout::default();
+        layout.place(&all, 3, 1, false);
+        assert_eq!(layout.order, [0, 3, 1, 2]);
+        layout.place(&all, 0, 2, true);
+        assert_eq!(layout.order, [3, 1, 2, 0]);
+        layout.place(&all, 2, 3, false);
+        assert_eq!(layout.order, [2, 3, 1, 0]);
+        let before = layout.clone();
+        layout.place(&all, 2, 2, true);
+        layout.place(&all, 9, 2, true);
+        layout.place(&all, 2, 9, true);
+        assert_eq!(layout, before, "nothing to do");
     }
 
     #[test]

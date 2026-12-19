@@ -531,6 +531,9 @@ export component Main inherits Window {
     in property <int> per-page;
     callback toggle-channel(int);
     callback move-channel(int, /* later */ bool);
+    // Where another is, in the list or on screen.
+    callback place-channel(int, /* beside */ int, /* after it */ bool);
+    callback place-tile(/* from */ int, /* to the place of */ int);
     callback set-per-page(int);
 
     title: root.page == Page.viewer ? root.device-name + " - Caracal" : "Caracal";
@@ -661,6 +664,8 @@ export component Main inherits Window {
                 set-immersive(on) => { root.set-immersive(on); }
                 toggle-channel(i) => { root.toggle-channel(i); }
                 move-channel(i, later) => { root.move-channel(i, later); }
+                place-channel(i, beside, after) => { root.place-channel(i, beside, after); }
+                place-tile(from, to) => { root.place-tile(from, to); }
                 set-per-page(n) => { root.set-per-page(n); }
             }
             if root.page == Page.devices: DeviceList {

@@ -270,7 +270,7 @@ component Status inherits Rectangle {
             overflow: elide;
             horizontal-alignment: center;
             vertical-alignment: center;
-            wrap: root.height < 36px ? no-wrap : word-wrap;
+            wrap: root.height < 56px ? no-wrap : word-wrap;
         }
     }
 }
@@ -289,16 +289,41 @@ component AlarmLabel inherits Rectangle {
     }
 }
 
+// Rounds the corners of what it covers by painting over them, which costs nothing while the
+// video plays. Clipping to a round shape would draw each picture twice.
+component Corners inherits Rectangle {
+    in property <length> thickness: 4px;
+    Rectangle {
+        x: -root.thickness;
+        y: -root.thickness;
+        width: root.width + 2 * root.thickness;
+        height: root.height + 2 * root.thickness;
+        border-width: root.thickness;
+        border-radius: Theme.radius + root.thickness;
+        border-color: Theme.background;
+    }
+}
+
 component TileView inherits Rectangle {
     in property <Tile> tile;
     in property <bool> selected;
-    callback clicked <=> touch.clicked;
+    in property <bool> rounded;
+    // Whether the mouse can take it elsewhere. Fingers have the list for that.
+    in property <bool> movable;
+    callback clicked;
     callback pointer-moved;
+    // From its corner.
+    callback dragged(/* x */ length, /* y */ length);
+    callback dropped;
+    callback drag-cancelled;
+    property <bool> pressed;
+    property <bool> carried;
+    property <length> from-x;
+    property <length> from-y;
     background: OverVideo.background;
-    clip: true;
     accessible-role: button;
     accessible-label: root.tile.name;
-    accessible-action-default => { touch.clicked(); }
+    accessible-action-default => { root.clicked(); }
 
     Image {
         x: 1px;
@@ -308,8 +333,10 @@ component TileView inherits Rectangle {
         source: root.tile.video;
         image-fit: contain;
     }
+    if root.rounded: Corners {}
     // Over the picture, so that the size of the video does not change with it.
     Rectangle {
+        border-radius: root.rounded ? Theme.radius : 0px;
         border-width: root.selected || root.tile.alarm != "" ? 2px : 1px;
         border-color: root.tile.alarm != "" ? OverVideo.alarm : root.selected ? OverVideo.held : OverVideo.button;
     }
@@ -330,7 +357,27 @@ component TileView inherits Rectangle {
         text: root.tile.alarm;
     }
     touch := TouchArea {
-        pointer-event(event) => { root.pointer-moved(); }
+        clicked => { if (!root.carried) { root.clicked(); } }
+        pointer-event(event) => {
+            root.pointer-moved();
+            if (event.kind == PointerEventKind.down) {
+                root.carried = false;
+                root.pressed = root.movable && event.button == PointerEventButton.left && event.touch-finger-id == 0;
+                root.from-x = self.mouse-x;
+                root.from-y = self.mouse-y;
+            } else if (event.kind == PointerEventKind.move && root.pressed) {
+                if (abs(self.mouse-x - root.from-x) > 10px || abs(self.mouse-y - root.from-y) > 10px) {
+                    root.carried = true;
+                }
+                if (root.carried) { root.dragged(self.mouse-x, self.mouse-y); }
+            } else if (event.kind == PointerEventKind.up && root.pressed) {
+                root.pressed = false;
+                if (root.carried) { root.dropped(); }
+            } else if (event.kind == PointerEventKind.cancel) {
+                root.pressed = false;
+                root.drag-cancelled();
+            }
+        }
     }
 }
 
@@ -469,8 +516,8 @@ component ZoomView inherits Rectangle {
         }
     }
     caption := Caption {
-        x: root.button-room ? 56px : 6px;
-        y: root.button-room ? 8px + (40px - self.height) / 2 : 6px;
+        x: root.button-room ? (Shape.wide ? 64px : 68px) : 6px;
+        y: root.button-room ? 8px + ((Shape.wide ? 40px : 52px) - self.height) / 2 : 6px;
         text: root.tile.name + (root.zoom > 1 ? "  " + round(root.zoom * 10) / 10 + "×" : "");
     }
     if root.tile.alarm != "": AlarmLabel {
@@ -494,43 +541,93 @@ component Pictures inherits Rectangle {
     callback select(int);
     callback pointer-moved;
 
+    // To the place of another.
+    callback place(/* from */ int, /* to */ int);
+
     property <bool> split: root.enlarged >= 0;
     property <bool> strip: root.split && !root.bare && root.tiles.length > 1;
     // The last page keeps the size of the others.
-    property <int> count: root.split || root.per-page == 0 ? root.tiles.length : root.per-page;
+    property <int> count: max(1, root.split || root.per-page == 0 ? root.tiles.length : root.per-page);
     property <bool> portrait: root.under > 0px || root.height > root.width;
+    property <length> gap: root.bare || root.tiles.length <= 1 ? 0px : 6px;
+    // How wide a 16:9 picture can be with so many columns.
+    pure function fit(columns: int) -> length {
+        min(root.width / columns,
+            (root.height / ceil(root.count / columns) - root.gap) * 16 / 9 + root.gap)
+    }
+    property <length> best: max(root.fit(1), max(root.fit(2), max(root.fit(3), max(root.fit(4),
+        max(root.fit(5), max(root.fit(6), max(root.fit(7), root.fit(8))))))));
+    property <int> best-columns: root.fit(1) == root.best ? 1 : root.fit(2) == root.best ? 2
+        : root.fit(3) == root.best ? 3 : root.fit(4) == root.best ? 4 : root.fit(5) == root.best ? 5
+        : root.fit(6) == root.best ? 6 : root.fit(7) == root.best ? 7 : 8;
     // Landscape: small pictures in a column on the left. Portrait: below the large one.
-    property <int> columns: max(1, root.split ? (root.portrait ? 3 : 1)
-        : root.portrait ? round(sqrt(root.count) * 0.6) : ceil(sqrt(root.count)));
+    property <int> columns: root.split ? (root.portrait ? 3 : 1) : root.best-columns;
     property <int> rows: max(1, ceil(root.count / root.columns));
     property <length> side: root.strip && !root.portrait
         ? min(root.width * 0.2, root.height / root.rows * 16 / 9) : 0px;
     out property <length> top: (root.strip || root.under > 0px) && root.portrait
         ? min(root.width * 9 / 16, root.height * 0.6) : 0px;
-    property <length> cell-width: (root.side > 0px ? root.side : root.width) / root.columns;
-    property <length> cell-height: root.portrait
-        ? min((root.height - root.top - root.under) / root.rows, root.cell-width * 9 / 16)
+    property <length> cell-width: !root.split ? root.best
+        : (root.side > 0px ? root.side : root.width) / root.columns;
+    property <length> cell-height: !root.split ? (root.best - root.gap) * 9 / 16 + root.gap : root.portrait
+        ? min((root.height - root.top - root.under) / root.rows, (root.cell-width - root.gap) * 9 / 16 + root.gap)
         : root.height / root.rows;
+    // Alone, the pictures are in the middle of the room there is.
+    property <length> left: root.split ? 0px : (root.width - root.cell-width * root.columns) / 2;
+    property <length> above: root.split ? root.top + root.under
+        : root.portrait ? 0px : (root.height - root.cell-height * root.rows) / 2;
+
+    // The picture being taken elsewhere, over which other, and where the pointer is.
+    property <int> carried: -1;
+    property <int> over: -1;
+    property <length> pointer-x;
+    property <length> pointer-y;
+    function carry(i: int, x: length, y: length) {
+        root.carried = i;
+        root.pointer-x = root.left + mod(i, root.columns) * root.cell-width + root.gap / 2 + x;
+        root.pointer-y = root.above + floor(i / root.columns) * root.cell-height + root.gap / 2 + y;
+        let column = floor((root.pointer-x - root.left) / root.cell-width);
+        let row = floor((root.pointer-y - root.above) / root.cell-height);
+        let to = row * root.columns + column;
+        root.over = column >= 0 && column < root.columns && row >= 0 && to < root.tiles.length ? to : -1;
+    }
 
     for tile[i] in !root.split || root.strip ? root.tiles : []: TileView {
-        x: mod(i, root.columns) * root.cell-width;
-        y: root.top + root.under + floor(i / root.columns) * root.cell-height;
-        width: root.cell-width;
-        height: root.cell-height;
+        x: root.left + mod(i, root.columns) * root.cell-width + root.gap / 2;
+        y: root.above + floor(i / root.columns) * root.cell-height + root.gap / 2;
+        width: root.cell-width - root.gap;
+        height: root.cell-height - root.gap;
+        rounded: root.gap > 0px;
         tile: tile;
-        selected: i == root.enlarged;
+        selected: i == root.enlarged || (root.carried >= 0 && i == root.over && i != root.carried);
+        opacity: i == root.carried ? 0.4 : 1;
+        movable: !root.split;
         clicked => { root.select(i == root.enlarged ? -1 : i); }
         pointer-moved => { root.pointer-moved(); }
+        dragged(x, y) => { root.carry(i, x, y); }
+        dropped => {
+            let to = root.over;
+            root.carried = -1;
+            if (to >= 0 && to != i) { root.place(i, to); }
+        }
+        drag-cancelled => { root.carried = -1; }
+    }
+    if root.carried >= 0 && root.carried < root.tiles.length: Caption {
+        x: root.pointer-x + 12px;
+        y: root.pointer-y + 12px;
+        text: root.tiles[root.carried].name;
     }
     if root.split: ZoomView {
-        x: root.side;
-        y: 0;
-        width: root.width - root.side;
-        height: root.top > 0px ? root.top : root.height;
+        property <length> room: root.side > 0px ? root.gap / 2 : 0px;
+        x: root.side + self.room;
+        y: self.room;
+        width: root.width - root.side - 2 * self.room;
+        height: (root.top > 0px ? root.top : root.height) - 2 * self.room;
         tile: root.focused;
         channel: root.channel;
         button-room: root.button-room;
         pointer-moved => { root.pointer-moved(); }
+        if self.room > 0px: Corners {}
     }
 }
 
@@ -599,7 +696,12 @@ component Arrange inherits Rectangle {
     callback toggle(int);
     callback configure(int);
     callback move(int, /* later */ bool);
+    callback place(int, /* beside */ int, /* after it */ bool);
     callback set-per-page(int);
+    property <length> row-height: 44px;
+    // The row being taken elsewhere, and between which rows it would go.
+    property <int> carried: -1;
+    property <int> gap;
     property <[int]> sizes: [0, 4, 9, 16];
     background: Theme.surface;
 
@@ -637,40 +739,108 @@ component Arrange inherits Rectangle {
             }
         }
         if root.message != "": Message { text: root.message; }
-        ScrollView {
+        Rectangle {
             vertical-stretch: 1;
-            VerticalLayout {
-                alignment: start;
-                for channel[i] in root.channels: VerticalLayout {
-                    HorizontalLayout {
-                        height: 44px;
-                        padding-top: Shape.wide ? 6px : 0px;
-                        padding-bottom: self.padding-top;
-                        spacing: 4px;
-                        CheckBox {
-                            text: channel.name;
-                            checked: channel.shown;
-                            horizontal-stretch: 1;
-                            toggled => { root.toggle(channel.index); }
-                        }
-                        IconButton {
-                            label: @tr("Settings of {}", channel.name);
-                            icon: Icons.sliders;
-                            clicked => { root.configure(channel.index); }
-                        }
-                        IconButton {
-                            label: @tr("Move up");
-                            icon: Icons.up;
-                            enabled: i > 0;
-                            clicked => { root.move(channel.index, false); }
-                        }
-                        IconButton {
-                            label: @tr("Move down");
-                            icon: Icons.down;
-                            enabled: i < root.channels.length - 1;
-                            clicked => { root.move(channel.index, true); }
+            min-height: 100px;
+            list := ScrollView {
+                VerticalLayout {
+                    alignment: start;
+                    for channel[i] in root.channels: Rectangle {
+                        height: root.row-height;
+                        border-radius: Theme.small-radius;
+                        background: i == root.carried ? Theme.selection : transparent;
+                        HorizontalLayout {
+                            padding-top: Shape.wide ? 6px : 0px;
+                            padding-bottom: self.padding-top;
+                            spacing: 4px;
+                            Rectangle {
+                                width: root.channels.length > 1 ? 28px : 0px;
+                                if root.channels.length > 1: Path {
+                                    width: 24px;
+                                    height: 24px;
+                                    viewbox-width: 24;
+                                    viewbox-height: 24;
+                                    stroke: Theme.text-soft;
+                                    stroke-width: 3px;
+                                    stroke-line-cap: round;
+                                    commands: Icons.grip;
+                                }
+                            }
+                            CheckBox {
+                                text: channel.name;
+                                checked: channel.shown;
+                                horizontal-stretch: 1;
+                                toggled => { root.toggle(channel.index); }
+                            }
+                            IconButton {
+                                label: @tr("Settings of {}", channel.name);
+                                icon: Icons.sliders;
+                                clicked => { root.configure(channel.index); }
+                            }
+                            IconButton {
+                                label: @tr("Move up");
+                                icon: Icons.up;
+                                enabled: i > 0;
+                                clicked => { root.move(channel.index, false); }
+                            }
+                            IconButton {
+                                label: @tr("Move down");
+                                icon: Icons.down;
+                                enabled: i < root.channels.length - 1;
+                                clicked => { root.move(channel.index, true); }
+                            }
                         }
                     }
+                }
+            }
+            if root.carried >= 0: Rectangle {
+                y: clamp(list.content-y + root.gap * root.row-height - 1.5px, 0px, parent.height - 3px);
+                height: 3px;
+                border-radius: 1.5px;
+                background: Theme.accent;
+            }
+            // Outside of what scrolls, which would take the gesture.
+            handles := TouchArea {
+                x: 0;
+                width: 30px;
+                enabled: root.channels.length > 1;
+                mouse-cursor: root.carried >= 0 ? grabbing : grab;
+                function aim() {
+                    root.gap = clamp(round((self.mouse-y - list.content-y) / root.row-height), 0, root.channels.length);
+                }
+                pointer-event(event) => {
+                    if (event.kind == PointerEventKind.down) {
+                        let row = floor((self.mouse-y - list.content-y) / root.row-height);
+                        if (row < root.channels.length) {
+                            root.carried = row;
+                            self.aim();
+                        }
+                    } else if (event.kind == PointerEventKind.up && root.carried >= 0) {
+                        let from = root.carried;
+                        root.carried = -1;
+                        if (root.gap < from) {
+                            root.place(root.channels[from].index, root.channels[root.gap].index, false);
+                        } else if (root.gap > from + 1) {
+                            root.place(root.channels[from].index, root.channels[root.gap - 1].index, true);
+                        }
+                    } else if (event.kind == PointerEventKind.cancel) {
+                        root.carried = -1;
+                    }
+                }
+                moved => { if (root.carried >= 0) { self.aim(); } }
+                scroll-event(event) => {
+                    list.content-y = clamp(list.content-y + event.delta-y, min(0px, list.visible-height - list.content-height), 0px);
+                    accept
+                }
+            }
+            // Goes on past the edges.
+            Timer {
+                interval: 16ms;
+                running: root.carried >= 0 && (handles.mouse-y < 20px || handles.mouse-y > handles.height - 20px);
+                triggered => {
+                    let by = handles.mouse-y < 20px ? 6px : -6px;
+                    list.content-y = clamp(list.content-y + by, min(0px, list.visible-height - list.content-height), 0px);
+                    handles.aim();
                 }
             }
         }
@@ -1126,6 +1296,8 @@ export component Viewer inherits Rectangle {
     callback open-camera(/* channel */ int);
     callback toggle-channel(int);
     callback move-channel(int, /* later */ bool);
+    callback place-channel(int, /* beside */ int, /* after it */ bool);
+    callback place-tile(/* from */ int, /* to the place of */ int);
     callback set-per-page(int);
 
     property <bool> wide: Shape.wide;
@@ -1140,6 +1312,7 @@ export component Viewer inherits Rectangle {
     // On a phone standing, what acts on the camera is between it and the others.
     property <bool> stacked: !root.wide && !root.bare && root.enlarged >= 0
         && root.height > root.width * 1.2;
+    background: root.bare ? black : transparent;
     property <length> panel-width: root.wide ? 360px : root.width;
 
     // Of the camera now enlarged.
@@ -1262,6 +1435,7 @@ export component Viewer inherits Rectangle {
                             button-room: root.back-button;
                             under: root.stacked ? between.preferred-height : 0px;
                             select(i) => { root.select(i); }
+                            place(from, to) => { root.place-tile(from, to); }
                             pointer-moved => { root.show-hint(); }
                         }
                         between := VerticalLayout {
@@ -1438,6 +1612,7 @@ export component Viewer inherits Rectangle {
                     configure(i) => { root.configure(i); }
                     toggle(i) => { root.toggle-channel(i); }
                     move(i, later) => { root.move-channel(i, later); }
+                    place(i, beside, after) => { root.place-channel(i, beside, after); }
                     set-per-page(n) => { root.set-per-page(n); }
                 }
             }

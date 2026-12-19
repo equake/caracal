@@ -79,6 +79,8 @@ pub struct Player {
     tiles: Rc<VecModel<Tile>>,
     /// The low resolution stream of each tile, while it is needed.
     grid: Vec<Option<Watched>>,
+    /// The channels of the pictures above.
+    paged: Vec<usize>,
     /// Position in `shown` of the enlarged channel.
     enlarged: Option<usize>,
     main: Option<Watched>,
@@ -153,6 +155,7 @@ impl Player {
             first: 0,
             tiles,
             grid: vec![],
+            paged: vec![],
             enlarged: None,
             main: None,
             immersive: false,
@@ -186,6 +189,7 @@ impl Player {
         }
         window.set_has_details(device.details().is_some());
         self.device = Some(device);
+        self.paged.clear();
         self.renamed.clear();
         self.page = 0;
         self.set_layout(window, layout);
@@ -662,6 +666,12 @@ impl Player {
         self.enlarge(window, tile.map(|i| self.first + i));
     }
 
+    /// The id of the channel of a picture of this page.
+    pub fn tile_id(&self, tile: i32) -> Option<u16> {
+        let slot = self.first + usize::try_from(tile).ok()?;
+        self.channel(*self.shown.get(slot)?).map(|c| c.id.0)
+    }
+
     /// To the next or previous page, or channel if one is enlarged.
     pub fn step(&mut self, window: &Main, forward: bool) {
         let step = |from: usize| if forward { from + 1 } else { from.saturating_sub(1) };
@@ -710,10 +720,20 @@ impl Player {
         let (range, number, pages) = page(self.shown.len(), per_page, number);
         self.page = number;
         self.first = range.start;
+        // Those that only changed places go on as they are.
+        let channels = self.shown[range].to_vec();
+        let before = std::mem::replace(&mut self.paged, channels);
+        let mut kept: HashMap<usize, _> =
+            before.into_iter().zip(self.tiles.iter().zip(self.grid.drain(..))).collect();
         let tile =
             |channel: &usize| Tile { name: self.name(*channel).into(), ..Default::default() };
-        self.tiles.set_vec(self.shown[range.clone()].iter().map(tile).collect::<Vec<_>>());
-        self.grid = range.map(|_| None).collect();
+        let (tiles, grid): (Vec<Tile>, Vec<_>) = self
+            .paged
+            .iter()
+            .map(|c| kept.remove(c).filter(|(_, w)| w.is_some()).unwrap_or_else(|| (tile(c), None)))
+            .unzip();
+        self.tiles.set_vec(tiles);
+        self.grid = grid;
         window.set_page_number(number as i32);
         window.set_pages(pages as i32);
         self.sync_alarms(window);

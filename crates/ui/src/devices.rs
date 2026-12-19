@@ -203,6 +203,28 @@ impl Devices {
                 })
             }
         });
+        window.on_place_channel({
+            let this = this.clone();
+            move |i, beside, after| {
+                this.arrange(|layout, ids| {
+                    if let (Some(id), Some(beside)) = (at(ids, i), at(ids, beside)) {
+                        layout.place(ids, id, beside, after);
+                    }
+                })
+            }
+        });
+        window.on_place_tile({
+            let this = this.clone();
+            move |from, to| {
+                let (id, beside) = {
+                    let player = this.player.borrow();
+                    (player.tile_id(from), player.tile_id(to))
+                };
+                if let (Some(id), Some(beside)) = (id, beside) {
+                    this.arrange(|layout, ids| layout.place(ids, id, beside, to > from));
+                }
+            }
+        });
         window.on_set_per_page({
             let this = this.clone();
             move |n| this.arrange(|layout, _| layout.per_page = u16::try_from(n).unwrap_or(0))
@@ -1304,7 +1326,13 @@ mod tests {
     /// The same sections with a lot of room and with little, from the size of the window.
     async fn sections(w: &Main) {
         use i_slint_backend_testing::ElementHandle;
-        let count = |label: &str| ElementHandle::find_by_accessible_label(w, label).count();
+        // Not the words in them.
+        let count = |label: &str| {
+            let button = |e: &ElementHandle| {
+                e.accessible_role() == Some(i_slint_backend_testing::AccessibleRole::Button)
+            };
+            ElementHandle::find_by_accessible_label(w, label).filter(button).count()
+        };
         let press = |label: &str| {
             let found = ElementHandle::find_by_accessible_label(w, label).next();
             found.unwrap().invoke_accessible_default_action();
@@ -1345,6 +1373,65 @@ mod tests {
         }
         size(1280., 720.);
         until("the layout", || count("Devices") == 1).await;
+    }
+
+    /// Reorders the cameras with the mouse, and puts them back.
+    async fn drags(w: &Main) {
+        use i_slint_backend_testing::ElementHandle;
+        use slint::platform::{PointerEventButton, WindowEvent};
+        let names = || w.get_tiles().iter().map(|t| t.name.to_string()).collect::<Vec<_>>();
+        let order = || w.get_channels().iter().map(|c| c.name.to_string()).collect::<Vec<_>>();
+        let button = PointerEventButton::Left;
+        let send = |event| w.window().dispatch_event(event);
+        let drag = |from: slint::LogicalPosition, to: slint::LogicalPosition| {
+            send(WindowEvent::PointerMoved { position: from });
+            send(WindowEvent::PointerPressed { position: from, button });
+            for part in [0.3, 0.7, 1.0] {
+                let x = from.x + (to.x - from.x) * part;
+                let y = from.y + (to.y - from.y) * part;
+                send(WindowEvent::PointerMoved { position: slint::LogicalPosition::new(x, y) });
+            }
+            send(WindowEvent::PointerReleased { position: to, button });
+        };
+        let middle = |label: &str| {
+            let found = ElementHandle::find_by_accessible_label(w, label).next().unwrap();
+            let (at, size) = (found.absolute_position(), found.size());
+            slint::LogicalPosition::new(at.x + size.width / 2.0, at.y + size.height / 2.0)
+        };
+        // In the list, by the handle at the left of the row.
+        let start = order();
+        let section = w.get_section();
+        w.set_section(Section::Cameras);
+        until("the list", || {
+            ElementHandle::find_by_accessible_label(w, "Settings of Cam 0").next().is_some()
+        })
+        .await;
+        let panel = w.window().size().width as f32 - 360.0;
+        let handle = |name: &str, down: f32| {
+            let y = middle(&format!("Settings of {name}")).y + down;
+            slint::LogicalPosition::new(panel + 24.0, y)
+        };
+        drag(handle(&start[0], 0.0), handle(&start[2], 12.0));
+        let moved = [&start[1], &start[2], &start[0]];
+        assert_eq!(order().iter().take(3).collect::<Vec<_>>(), moved);
+        until("the new order", || {
+            middle(&format!("Settings of {}", start[0])).y
+                > middle(&format!("Settings of {}", start[2])).y
+        })
+        .await;
+        drag(handle(&start[0], 0.0), handle(&start[1], -12.0));
+        assert_eq!(order(), start);
+        w.set_section(Section::Live);
+        // On screen, the picture itself. It is not enlarged by that.
+        let start = names();
+        until("the pictures", || middle(&start[0]).x < middle(&start[1]).x).await;
+        drag(middle(&start[0]), middle(&start[1]));
+        assert_eq!(names()[..2], [start[1].clone(), start[0].clone()]);
+        assert!(w.get_enlarged() < 0);
+        until("the new places", || middle(&start[1]).x < middle(&start[0]).x).await;
+        drag(middle(&start[0]), middle(&start[1]));
+        assert_eq!(names(), start);
+        w.set_section(section);
     }
 
     /// The keys work with the panel open, and after closing it.
@@ -1847,6 +1934,8 @@ mod tests {
         w.invoke_toggle_channel(1);
         w.invoke_move_channel(5, false);
         w.invoke_set_per_page(4);
+        assert_eq!(names(&w), ["Cam 0", "Cam 2", "Cam 3", "Cam 5"]);
+        drags(&w).await;
         assert_eq!(names(&w), ["Cam 0", "Cam 2", "Cam 3", "Cam 5"]);
         assert!(
             w.invoke_back_key() && w.get_section() == Section::Live && w.get_page() == Page::Viewer
