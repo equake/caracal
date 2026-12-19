@@ -162,6 +162,8 @@ pub struct Sim {
     /// Whether a single camera reports PTZ support; `None` leaves the probe unsupported.
     pub ptz_motor: Option<bool>,
     pub presets: Vec<u8>,
+    /// Answers PTZ requests with 403 after a successful login, as a restricted user does.
+    pub forbid_ptz: bool,
     pub ptz: Option<UnboundedSender<PtzCommand>>,
     pub video: Arc<SimClip>,
     pub audio: SimAudio,
@@ -202,6 +204,7 @@ impl Default for Sim {
             rtsp_port: Some(554),
             ptz_motor: None,
             presets: vec![],
+            forbid_ptz: false,
             ptz: None,
             video: Arc::new(SimClip::synthetic(SimCodec::H264)),
             audio: SimAudio::PcmAlaw,
@@ -689,6 +692,9 @@ async fn handle_http_connection(sim: Sim, auth: AuthServer, tcp: &mut TcpStream)
             return write_json(tcp, &json!([{"channel": 0, "state": "OK"}])).await;
         }
         ("GET", "/cgi-bin/ptz.cgi") => {
+            if sim.forbid_ptz {
+                return write_response(tcp, 403, "Forbidden", &[], b"forbidden").await;
+            }
             handle_ptz(&sim, target, tcp).await?;
             return Ok(());
         }

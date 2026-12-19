@@ -199,7 +199,8 @@ fn check_status(response: &crate::http::Response) -> Result<()> {
         return Ok(());
     }
     match response.status {
-        401 | 403 => Err(Error::Auth),
+        401 => Err(Error::Auth),
+        403 => Err(Error::Forbidden),
         400 | 404 | 415 => Err(Error::Unsupported),
         code => {
             let body: String =

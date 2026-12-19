@@ -2,9 +2,13 @@
 
 Status: research notes and implementation brief. Implemented in `crates/dahua`,
 `crates/driver-dahua` and `tools/dahua-sim` (HTTP CGI + Digest/Basic, RTSP
-H.264/H.265 + G.711, multipart events, DHIP discovery, PTZ and partial RPC2
-fallback). Hardware validation on real devices is still pending; the legacy
-binary protocol on TCP 37777 is not implemented.
+H.264/H.265 + G.711, multipart events including chunked responses, DHIP
+discovery, PTZ and partial RPC2 fallback). The driver currently exposes
+discovery, channels, live video/audio, PTZ/presets and events; recordings and
+details/settings remain unimplemented. Hardware validation on real devices is
+still pending; the legacy binary protocol on TCP 37777 is not implemented, and
+`eventManager.cgi` with `codes=[All]` may surface internal device events that
+need filtering once a real recorder can be tested.
 
 This document covers DVRs and NVRs sold by Intelbras that are built on the
 Dahua platform (MHDX, iMHDX, NVD, iNVD), including their OEM variants. The goal
@@ -636,8 +640,11 @@ No contract changes are required for the initial HTTP + RTSP path.
 - `Events`: `snapManager.cgi` multipart subscription; map event names/actions
   to `Event`/`EventKind`; `Unsupported` on 4xx or missing endpoint.
 - Error mapping:
-  - HTTP 401 after retry, 403, invalid credentials, binary auth failure ->
+  - HTTP 401 after retry, invalid credentials, binary auth failure ->
     `Error::Auth`.
+  - A 403 before any authenticated request is treated as a rejected login
+    (`Error::Auth`), since Dahua often answers a wrong digest with 403. A 403
+    after a successful request is a missing permission (`Error::Forbidden`).
   - timeout -> `Error::Timeout`.
   - 404/400/unsupported endpoint/binary service -> `Error::Unsupported` or
     protocol debug context.
@@ -720,8 +727,10 @@ When a real Intelbras/Dahua device is available:
 7. Validate RTSP with `ffprobe -rtsp_transport tcp`:
    SDP, codecs, audio codec/sample rate, keyframes, 401 handling, 404 behavior.
 8. Test PTZ for all directions, diagonals, zoom in/out naming, focus, presets.
-9. Test `snapManager.cgi` with `Events=All`, list actual event codes and
-   `Action` values, heartbeat behavior, disconnect/reconnect.
+9. Test `snapManager.cgi` with `Events=All` and `eventManager.cgi` with
+   `codes=[All]`, list actual event codes and `Action` values, and decide
+   which device-internal events must be filtered out; check heartbeat behavior,
+   disconnect/reconnect and chunked transfer encoding.
 10. Test discovery with firewall on/off; capture which destination/module
     (`.231`, `.251`, broadcast) the device answers.
 11. If implementing binary fallback, capture login and one call per feature;

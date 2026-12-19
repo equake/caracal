@@ -50,9 +50,13 @@ impl dev::Driver for DahuaDriver {
         let cgi = Cgi::new(endpoint.host.clone(), port, credentials.clone());
         match cgi.device_type().await {
             Ok(device_type) => self.connect_http(endpoint, port, cgi, device_type).await,
-            Err(e @ (dahua::Error::Auth | dahua::Error::Forbidden)) => {
+            Err(e @ dahua::Error::Auth) => {
                 log::debug!("Dahua HTTP authentication rejected: {e}");
                 Err(dev::Error::Auth)
+            }
+            Err(e @ dahua::Error::Forbidden) => {
+                log::debug!("Dahua HTTP user without permission: {e}");
+                Err(dev::Error::Forbidden)
             }
             Err(http_error) if can_fall_back(&http_error) => {
                 log::debug!("Dahua HTTP unavailable ({http_error}); trying RPC2");
@@ -759,10 +763,12 @@ fn event_kind(name: &str) -> dev::EventKind {
 
 fn convert(error: dahua::Error) -> dev::Error {
     match error {
-        dahua::Error::Auth | dahua::Error::Forbidden | dahua::Error::Login(_) => dev::Error::Auth,
+        dahua::Error::Auth | dahua::Error::Login(_) => dev::Error::Auth,
+        dahua::Error::Forbidden => dev::Error::Forbidden,
         dahua::Error::Timeout(what) => dev::Error::Timeout(what),
         dahua::Error::Unsupported => dev::Error::Unsupported,
-        dahua::Error::Status { code: 401 | 403, .. } => dev::Error::Auth,
+        dahua::Error::Status { code: 401, .. } => dev::Error::Auth,
+        dahua::Error::Status { code: 403, .. } => dev::Error::Forbidden,
         dahua::Error::Status { code: 400 | 404 | 415, .. } => dev::Error::Unsupported,
         dahua::Error::Status { code, body } => dev::Error::Protocol(format!("HTTP {code}: {body}")),
         dahua::Error::Protocol(message) => dev::Error::Protocol(message),

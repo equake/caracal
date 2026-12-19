@@ -92,6 +92,37 @@ async fn refuses_impossible_chunks() {
     }
 }
 
+fn chunked(data: &[u8], chunk_size: usize) -> Vec<u8> {
+    let mut out = Vec::new();
+    for chunk in data.chunks(chunk_size.max(1)) {
+        out.extend(format!("{:x}\r\n", chunk.len()).bytes());
+        out.extend_from_slice(chunk);
+        out.extend_from_slice(b"\r\n");
+    }
+    out.extend_from_slice(b"0\r\n\r\n");
+    out
+}
+
+#[tokio::test]
+async fn events_work_through_chunked_transfer_encoding() {
+    let multipart = b"--b\r\nContent-Type: text/plain\r\n\r\n\
+Events[0].EventBaseInfo.Code=VideoMotion\r\n\
+Events[0].EventBaseInfo.Action=Start\r\n\
+Events[0].Channel=0\r\n\
+--b\r\nContent-Type: image/jpeg\r\nContent-Length: 4\r\n\r\n\xff\xd8\xff\xd9\r\n\
+--b--\r\n";
+    let mut answer = b"HTTP/1.1 200 OK\r\nContent-Type: multipart/x-mixed-replace; boundary=b\r\nTransfer-Encoding: chunked\r\n\r\n".to_vec();
+    answer.extend(chunked(multipart, 13));
+    let (port, _) = device(answer).await;
+    let mut events = events::open(&Cgi::new("127.0.0.1", port, login())).await.unwrap();
+    let event = events.next_event().await.unwrap().unwrap();
+    assert_eq!(
+        (event.code.as_str(), event.channel, event.action),
+        ("VideoMotion", Some(0), nvr_dahua::events::EventAction::Start)
+    );
+    assert!(events.next_event().await.unwrap().is_none());
+}
+
 #[tokio::test]
 async fn large_pictures_do_not_stop_the_events() {
     const SIZE: usize = 5_000_000;

@@ -68,6 +68,7 @@ pub async fn connect(
         base_url,
         credentials,
         auth: AuthState::default(),
+        authenticated: false,
         cseq: 0,
         session_id: None,
         keepalive_after: Duration::from_secs(30),
@@ -136,6 +137,7 @@ pub struct RtspSession {
     base_url: String,
     credentials: Credentials,
     auth: AuthState,
+    authenticated: bool,
     cseq: u32,
     session_id: Option<String>,
     keepalive_after: Duration,
@@ -280,7 +282,13 @@ impl RtspSession {
                                 self.auth.retry(&mut tries, sent, challenges)?;
                                 continue 'retry;
                             }
-                            Some(403) => return Err(Error::Auth),
+                            Some(403) => {
+                                return Err(if self.authenticated {
+                                    Error::Forbidden
+                                } else {
+                                    Error::Auth
+                                });
+                            }
                             Some(code) if !(200..300).contains(&code) => {
                                 let body: String = message
                                     .body
@@ -291,7 +299,10 @@ impl RtspSession {
                                     .collect();
                                 return Err(Error::Status { code, body });
                             }
-                            Some(_) => return Ok(message),
+                            Some(_) => {
+                                self.authenticated = true;
+                                return Ok(message);
+                            }
                             None => {
                                 return Err(Error::Protocol("RTSP reply without status".into()));
                             }

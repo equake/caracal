@@ -3,9 +3,12 @@
 Light client for DVRs and NVRs, with XMEye/Sofia (Xiongmai, DVRIP protocol) and
 Dahua/Intelbras (HTTP CGI + RTSP, with partial RPC2 fallback) drivers. **Status: early
 development.** It finds devices on the local network, keeps a list of them, shows live video
-with sound, moves the cameras that have a motor and tells about events such as motion, plays
-and downloads recordings, and shows and changes the main settings. Away from the local
-network it can reach XMEye devices through the maker's cloud (experimental).
+with sound, moves the cameras that have a motor and tells about events such as motion. For
+XMEye/Sofia devices it also plays and downloads recordings and shows and changes the main
+settings. Away from the local network it can reach XMEye devices through the maker's cloud
+(experimental). The Dahua/Intelbras driver currently covers LAN discovery, live video with
+sound, PTZ and events; recordings playback/download and the details/settings screens are not
+implemented for it yet.
 
 ## Layout
 
@@ -165,12 +168,17 @@ DVRIP is not encrypted. Use it on a trusted network or a VPN, and never expose
 port 34567 to the internet.
 
 Dahua/Intelbras recorders use HTTP Digest/Basic for CGI, RTSP for live video, UDP 37810 for
-discovery and optionally TCP 5000/37777 for the RPC2 fallback. These protocols also do not
-encrypt video or credentials, and repeated wrong logins can lock the account: use them on a
-trusted network or a VPN, and never expose ports 80, 554, 5000, 37777 or 37810 to the
-internet. The legacy binary protocol on 37777 is not implemented yet; devices without the
-HTTP CGI service get only partial capabilities through RPC2 (identity, channels and RTSP
-live video). To try the ecosystem without hardware:
+discovery and optionally TCP 5000/37777 for the RPC2 fallback. This driver supports LAN
+discovery, channels, live video with audio, PTZ/presets and events. Playing or downloading
+recordings, the device/camera details screen and changing settings are not implemented for
+Dahua/Intelbras yet (they remain XMEye/Sofia only). These protocols also do not encrypt video
+or credentials, and repeated wrong logins can lock the account: use them on a trusted
+network or a VPN, and never expose ports 80, 554, 5000, 37777 or 37810 to the internet. The
+legacy binary protocol on 37777 is not implemented yet; devices without the HTTP CGI service
+get only partial capabilities through RPC2 (identity, channels and RTSP live video). Event
+names and which events a firmware sends for `codes=[All]` still need validation on real
+devices; unknown event names are reported as `Other(name)` and may include internal device
+events on some firmware. To try the ecosystem without hardware:
 
 ```sh
 cargo run -p nvr-dahua-sim -- --profile modern --http 8080 --rtsp 8554 --rpc2 5000

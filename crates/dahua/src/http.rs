@@ -2,6 +2,7 @@
 
 use std::io;
 use std::sync::Mutex;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
@@ -50,6 +51,10 @@ pub struct HttpStream {
     conn: Conn,
     pub status: u16,
     pub headers: Vec<(String, String)>,
+    chunked: bool,
+    chunk_remaining: usize,
+    chunk_crlf: bool,
+    chunk_done: bool,
 }
 
 impl HttpStream {
@@ -57,12 +62,73 @@ impl HttpStream {
         self.headers.iter().find(|(k, _)| k.eq_ignore_ascii_case(name)).map(|(_, v)| v.as_str())
     }
 
+    /// Reads the body, unframing `Transfer-Encoding: chunked` when present.
     pub async fn read(&mut self, buf: &mut [u8]) -> Result<usize> {
-        self.conn.read_some(buf).await
+        if buf.is_empty() {
+            return Ok(0);
+        }
+        if !self.chunked {
+            return self.conn.read_some(buf).await;
+        }
+        loop {
+            if self.chunk_done {
+                return Ok(0);
+            }
+            if self.chunk_remaining > 0 {
+                let want = buf.len().min(self.chunk_remaining);
+                let n = self.conn.read_some(&mut buf[..want]).await?;
+                if n == 0 {
+                    return Err(Error::Io(io::Error::new(
+                        io::ErrorKind::UnexpectedEof,
+                        "connection closed mid-chunk",
+                    )));
+                }
+                self.chunk_remaining -= n;
+                return Ok(n);
+            }
+            if self.chunk_crlf {
+                let mut crlf = [0u8; 2];
+                self.conn.read_exact(&mut crlf).await?;
+                if crlf != *b"\r\n" {
+                    return Err(Error::Protocol("bad chunk terminator".into()));
+                }
+                self.chunk_crlf = false;
+            }
+            let line = self.conn.read_line(1024).await?;
+            let size_text = line.split(';').next().unwrap_or_default().trim();
+            let size = usize::from_str_radix(size_text, 16)
+                .map_err(|_| Error::Protocol(format!("bad chunk size: {line:?}")))?;
+            if size == 0 {
+                loop {
+                    let trailer = self.conn.read_line(MAX_HEAD).await?;
+                    if trailer.is_empty() {
+                        break;
+                    }
+                }
+                self.chunk_done = true;
+                return Ok(0);
+            }
+            if size > MAX_BODY {
+                return Err(Error::Protocol("HTTP chunk too large".into()));
+            }
+            self.chunk_remaining = size;
+            self.chunk_crlf = true;
+        }
     }
 
     pub async fn read_exact(&mut self, buf: &mut [u8]) -> Result<()> {
-        self.conn.read_exact(buf).await
+        let mut filled = 0;
+        while filled < buf.len() {
+            let n = self.read(&mut buf[filled..]).await?;
+            if n == 0 {
+                return Err(Error::Io(io::Error::new(
+                    io::ErrorKind::UnexpectedEof,
+                    "connection closed",
+                )));
+            }
+            filled += n;
+        }
+        Ok(())
     }
 }
 
@@ -71,11 +137,21 @@ pub struct HttpClient {
     port: u16,
     credentials: Credentials,
     auth: Mutex<AuthState>,
+    /// Whether any request was accepted by the device. A 403 before that is a rejected
+    /// login (Dahua devices often use 403 for a wrong digest); after that it is a missing
+    /// permission.
+    authenticated: AtomicBool,
 }
 
 impl HttpClient {
     pub fn new(host: impl Into<String>, port: u16, credentials: Credentials) -> Self {
-        Self { host: host.into(), port, credentials, auth: Mutex::new(AuthState::default()) }
+        Self {
+            host: host.into(),
+            port,
+            credentials,
+            auth: Mutex::new(AuthState::default()),
+            authenticated: AtomicBool::new(false),
+        }
     }
 
     pub async fn get(&self, path: &str) -> Result<Response> {
@@ -109,7 +185,13 @@ impl HttpClient {
                 self.retry(&mut tries, sent, &head)?;
                 continue;
             }
-            // 403 is normally a rejected digest on Dahua devices: the CGI layer tells.
+            if head.status == 403 && !self.authenticated.load(Ordering::Relaxed) {
+                return Err(Error::Auth);
+            }
+            if head.status != 403 {
+                self.authenticated.store(true, Ordering::Relaxed);
+            }
+            // A 403 after authentication is permission, left for the CGI layer to tell.
             let Head { status, reason, headers } = head;
             return Ok(Response { status, reason, headers, body });
         }
@@ -135,16 +217,34 @@ impl HttpClient {
                 self.retry(&mut tries, sent, &head)?;
                 continue;
             }
+            if head.status == 403 {
+                return Err(if self.authenticated.load(Ordering::Relaxed) {
+                    Error::Forbidden
+                } else {
+                    Error::Auth
+                });
+            }
+            self.authenticated.store(true, Ordering::Relaxed);
             if !(200..300).contains(&head.status) {
-                if head.status == 403 {
-                    return Err(Error::Auth);
-                }
                 if head.status == 400 || head.status == 404 || head.status == 415 {
                     return Err(Error::Unsupported);
                 }
                 return Err(Error::Status { code: head.status, body: head.reason });
             }
-            return Ok(HttpStream { conn, status: head.status, headers: head.headers });
+            let chunked = head
+                .headers
+                .iter()
+                .filter(|(k, _)| k.eq_ignore_ascii_case("transfer-encoding"))
+                .any(|(_, v)| v.to_ascii_lowercase().split(',').any(|p| p.trim() == "chunked"));
+            return Ok(HttpStream {
+                conn,
+                status: head.status,
+                headers: head.headers,
+                chunked,
+                chunk_remaining: 0,
+                chunk_crlf: false,
+                chunk_done: false,
+            });
         }
     }
 

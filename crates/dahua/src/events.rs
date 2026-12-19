@@ -49,6 +49,9 @@ pub async fn open(cgi: &Cgi) -> Result<EventStream> {
     match cgi.open_stream(&legacy).await {
         Ok(stream) => EventStream::from_stream(stream),
         Err(Error::Unsupported | Error::Status { code: 404 | 405 | 500, .. }) => {
+            // `codes=[All]` is the documented catch-all, but some firmware may also send
+            // internal device events through it. Which codes those are can only be checked
+            // on a real recorder; unknown codes stay `Other(name)` until then.
             let newer = format!(
                 "/cgi-bin/eventManager.cgi?action=attach&codes=[All]&heartbeat={HEARTBEAT}"
             );

@@ -274,6 +274,17 @@ async fn retries_stale_nonces_once_without_breaking_connection() {
 }
 
 #[tokio::test]
+async fn permission_denied_after_login_is_forbidden_not_auth() {
+    let sim = Sim { forbid_ptz: true, ..Default::default() };
+    let (http_port, _, _) = start_http_rtsp(sim).await;
+    let driver = DahuaDriver::new();
+    let device = driver.connect(&endpoint("127.0.0.1", http_port, "secret")).await.unwrap();
+    let mut ptz = device.ptz().unwrap().open(ChannelId(0)).await.unwrap();
+    let result = ptz.act(PtzAction::Start(Move::Up, 5)).await;
+    assert!(matches!(result, Err(Error::Forbidden)));
+}
+
+#[tokio::test]
 async fn wrong_password_is_auth_and_does_not_fall_back() {
     let (http_addr, http_listener) = listener().await.unwrap();
     let (rpc_addr, rpc_listener) = listener().await.unwrap();
