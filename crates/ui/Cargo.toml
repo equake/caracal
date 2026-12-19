@@ -23,6 +23,8 @@ wgpu = { version = "30", default-features = false, features = ["wgsl"] }
 [dev-dependencies]
 async-trait.workspace = true
 i-slint-backend-testing = "~1.19"
+# Only for the example that draws the screens.
+slint = { version = "~1.19", default-features = false, features = ["renderer-software"] }
 tempfile = "3"
 
 [build-dependencies]

@@ -1,0 +1,246 @@
+//! Draws the screens of the app with made-up data, in several sizes, without opening a
+//! window: `cargo run -p nvr-ui --example shots -- <folder>`. Writes PPM files.
+
+use std::path::PathBuf;
+use std::rc::Rc;
+
+use nvr_ui::*;
+use slint::platform::software_renderer::{MinimalSoftwareWindow, RepaintBufferType};
+use slint::platform::{Platform, PlatformError, WindowAdapter};
+use slint::{
+    ComponentHandle, Image, LogicalSize, ModelRc, PhysicalSize, Rgb8Pixel, SharedPixelBuffer,
+    VecModel,
+};
+
+const SIZES: [(u32, u32); 4] = [(1280, 720), (1024, 768), (400, 850), (850, 400)];
+const SCENES: [&str; 9] = [
+    "devices",
+    "form",
+    "grid",
+    "enlarged",
+    "events",
+    "cameras",
+    "recordings",
+    "playing",
+    "settings",
+];
+
+struct Headless(Rc<MinimalSoftwareWindow>);
+
+impl Platform for Headless {
+    fn create_window_adapter(&self) -> Result<Rc<dyn WindowAdapter>, PlatformError> {
+        Ok(self.0.clone())
+    }
+}
+
+fn model<T: Clone + 'static>(items: impl IntoIterator<Item = T>) -> ModelRc<T> {
+    ModelRc::new(VecModel::from_iter(items))
+}
+
+/// Something like a place seen by a camera.
+fn picture(seed: u32) -> Image {
+    let (w, h) = (640u32, 360u32);
+    let mut pixels = SharedPixelBuffer::<Rgb8Pixel>::new(w, h);
+    let horizon = 110 + seed * 37 % 90;
+    let sky = [(120, 150, 175), (70, 80, 95), (160, 165, 160), (95, 120, 140)][seed as usize % 4];
+    let ground = [(85, 105, 70), (110, 105, 98), (60, 62, 66), (125, 110, 90)][seed as usize % 4];
+    for (i, p) in pixels.make_mut_slice().iter_mut().enumerate() {
+        let (x, y) = (i as u32 % w, i as u32 / w);
+        let house = x > 60 + seed * 53 % 200 && x < 260 + seed * 53 % 200 && y > 60 && y < 230;
+        let path = y > horizon && x.abs_diff(420) < (y - horizon) / 2 + 12;
+        let (r, g, b) = match (house, path, y < horizon) {
+            (true, _, _) => (150, 130, 115),
+            (_, true, _) => (165, 160, 150),
+            (_, _, true) => sky,
+            _ => ground,
+        };
+        let shade =
+            |c: i32| (c + y as i32 / 12 - 15 + (x * 7 + y * 13) as i32 % 5).clamp(0, 255) as u8;
+        *p = Rgb8Pixel { r: shade(r), g: shade(g), b: shade(b) };
+    }
+    Image::from_rgb8(pixels)
+}
+
+const CAMERAS: [&str; 9] = [
+    "Front gate",
+    "Garage",
+    "Back yard",
+    "Street",
+    "Pool",
+    "Kitchen door",
+    "Hall",
+    "Side alley",
+    "Roof",
+];
+
+fn tile(i: usize) -> Tile {
+    Tile {
+        name: CAMERAS[i].into(),
+        alarm: if i == 3 { "Motion".into() } else { "".into() },
+        status: if i == 7 {
+            "Reconnecting: The device takes too long to answer".into()
+        } else {
+            "".into()
+        },
+        video: if i == 7 { Image::default() } else { picture(i as u32) },
+    }
+}
+
+fn devices(w: &Main) {
+    let device = |id: &str, name: &str, address: &str, cloud| DeviceEntry {
+        id: id.into(),
+        name: name.into(),
+        address: address.into(),
+        cloud,
+        ..Default::default()
+    };
+    w.set_devices(model([
+        device("a", "Home", "192.168.0.20", false),
+        device("b", "Beach house", "192.168.15.8", true),
+        device("c", "Shop", "", true),
+    ]));
+    w.set_found(model([FoundEntry {
+        driver: "xmeye".into(),
+        name: "HVR".into(),
+        address: "192.168.0.31".into(),
+        known: false,
+    }]));
+    w.set_version("0.1.0".into());
+}
+
+fn viewer(w: &Main) {
+    w.set_page(Page::Viewer);
+    w.set_device_name("Home".into());
+    w.set_tiles(model((0..9).map(tile)));
+    w.set_shown(9);
+    w.set_channels(model((0..9).map(|i| ChannelEntry {
+        index: i,
+        name: CAMERAS[i as usize].into(),
+        shown: i != 8,
+    })));
+    w.set_has_details(true);
+    w.set_has_motors(true);
+    w.set_has_alarms(true);
+    w.set_unseen_alarms(true);
+    let alarm = |id, channel: usize, what: &str, when: &str, active| AlarmEntry {
+        id,
+        channel: channel as i32,
+        name: CAMERAS[channel].into(),
+        what: what.into(),
+        when: when.into(),
+        active,
+    };
+    w.set_alarms(model([
+        alarm(4, 3, "Motion", "14:32:10 · now", true),
+        alarm(3, 0, "Person", "14:20:41 – 14:21:03", false),
+        alarm(2, 2, "Motion", "13:58:00 – 13:58:12", false),
+        alarm(1, 7, "No picture", "12:01:30 – 12:05:00", false),
+    ]));
+    w.global::<Recordings>().set_can(true);
+}
+
+fn enlarged(w: &Main) {
+    w.set_enlarged(3);
+    w.set_position(3);
+    w.set_focused(tile(3));
+    w.set_has_sound(true);
+    w.set_can_move(true);
+}
+
+fn recordings(w: &Main) {
+    let r = w.global::<Recordings>();
+    r.set_camera(CAMERAS[3].into());
+    r.set_month("December 2026".into());
+    r.set_offset(2);
+    r.set_length(31);
+    r.set_last(19);
+    r.set_recorded(model((1..=31).map(|d| d > 4 && d < 20)));
+    r.set_day(18);
+    r.set_day_title("18 December 2026".into());
+    let span = |from: f32, to: f32, kind| DaySpan { from, to, kind };
+    let spans = [
+        span(0.0, 0.3, 0),
+        span(0.3, 0.34, 1),
+        span(0.34, 0.5, 0),
+        span(0.5, 0.53, 1),
+        span(0.55, 0.6, 2),
+        span(0.6, 1.0, 0),
+    ];
+    r.set_spans(model(spans.clone()));
+    r.set_track(model(spans));
+    let file =
+        |when: &str, what: &str, kind| FileRow { when: when.into(), what: what.into(), kind };
+    r.set_files(model([
+        file("00:00:00 – 07:12:00", "Continuous · 1.2 GB", 0),
+        file("07:12:00 – 08:09:36", "Motion · 210 MB", 1),
+        file("08:09:36 – 12:00:00", "Continuous · 640 MB", 0),
+        file("12:00:00 – 12:43:12", "Motion · 96 MB", 1),
+        file("13:12:00 – 14:24:00", "Sensor · 180 MB", 2),
+    ]));
+    r.set_same_day(true);
+}
+
+fn scene(w: &Main, name: &str) {
+    devices(w);
+    match name {
+        "form" => {
+            w.set_page(Page::Form);
+            w.set_form(Form { username: "admin".into(), ..Default::default() });
+        }
+        "settings" => w.set_page(Page::Settings),
+        "devices" => {}
+        _ => viewer(w),
+    }
+    let r = w.global::<Recordings>();
+    match name {
+        "enlarged" => enlarged(w),
+        "events" => w.set_showing_alarms(true),
+        "cameras" => w.set_arranging(true),
+        "recordings" => {
+            enlarged(w);
+            recordings(w);
+            r.set_showing(true);
+        }
+        "playing" => {
+            enlarged(w);
+            recordings(w);
+            r.set_replaying(true);
+            r.set_playing(3);
+            r.set_clock("12:20:31".into());
+            r.set_track_now(0.5142);
+            r.set_first_motion(0.3);
+            r.set_last_motion(0.5);
+        }
+        _ => {}
+    }
+}
+
+fn main() -> Result<(), Box<dyn std::error::Error>> {
+    let folder = PathBuf::from(std::env::args().nth(1).ok_or("which folder?")?);
+    std::fs::create_dir_all(&folder)?;
+    let adapter = MinimalSoftwareWindow::new(RepaintBufferType::NewBuffer);
+    slint::platform::set_platform(Box::new(Headless(adapter.clone())))?;
+    for (width, height) in SIZES {
+        for name in SCENES {
+            let window = Main::new()?;
+            window.show()?;
+            adapter.set_size(PhysicalSize::new(width, height));
+            let _ = LogicalSize::new(width as f32, height as f32);
+            scene(&window, name);
+            // What follows from the first paint, such as sizes, shows in the next ones.
+            let mut pixels = SharedPixelBuffer::<Rgb8Pixel>::new(width, height);
+            for _ in 0..3 {
+                slint::platform::update_timers_and_animations();
+                adapter.request_redraw();
+                adapter.draw_if_needed(|r| {
+                    r.render(pixels.make_mut_slice(), width as usize);
+                });
+            }
+            let mut file = format!("P6 {width} {height} 255\n").into_bytes();
+            file.extend(pixels.as_bytes());
+            std::fs::write(folder.join(format!("{name}-{width}x{height}.ppm")), file)?;
+            window.hide()?;
+        }
+    }
+    Ok(())
+}
