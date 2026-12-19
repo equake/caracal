@@ -100,3 +100,47 @@ fn probe(path: &std::path::Path, codec: VideoCodec, sound: bool) {
         String::from_utf8_lossy(&out.stderr)
     );
 }
+
+/// Seconds of sound in the file, by FFmpeg's own tools where the machine has them.
+fn sound_seconds(path: &std::path::Path) -> Option<f64> {
+    let out = Command::new("ffprobe")
+        .args(["-v", "error", "-select_streams", "a", "-show_entries", "stream=duration"])
+        .args(["-of", "csv=p=0"])
+        .arg(path)
+        .output()
+        .ok()?;
+    String::from_utf8_lossy(&out.stdout).trim().parse().ok()
+}
+
+/// Two seconds of pictures, with sound for the tenths `sound` gives as many times.
+fn with_sound(path: &std::path::Path, sound: impl Fn(usize) -> usize) {
+    let clip = Clip::parse(CLIPS[1].1, 10).unwrap();
+    let tone = vec![1000i16; 800];
+    let mut mp4 = Mp4::create(path, VideoCodec::H265, &clip.frames[0].1, Some(8000)).unwrap();
+    for n in 0..20 {
+        let (key, frame) = &clip.frames[n % clip.frames.len()];
+        let at = n as i64 * 100_000;
+        mp4.video(frame, *key, at).unwrap();
+        for _ in 0..sound(n) {
+            mp4.sound(&tone, at).unwrap();
+        }
+    }
+    mp4.finish().unwrap();
+}
+
+#[test]
+fn keeps_the_sound_with_the_pictures() {
+    let dir = tempfile::tempdir().unwrap();
+    // Missing for a second: silence in its place.
+    let path = dir.path().join("missing.mp4");
+    with_sound(&path, |n| usize::from(!(5..15).contains(&n)));
+    if let Some(seconds) = sound_seconds(&path) {
+        assert!((seconds - 2.0).abs() < 0.15, "{seconds}");
+    }
+    // Twice as much as heard: no more than half a second ahead.
+    let path = dir.path().join("more.mp4");
+    with_sound(&path, |_| 2);
+    if let Some(seconds) = sound_seconds(&path) {
+        assert!(seconds > 1.9 && seconds < 2.7, "{seconds}");
+    }
+}

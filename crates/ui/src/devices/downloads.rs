@@ -11,7 +11,7 @@ use slint::ComponentHandle;
 use super::Devices;
 use crate::{Main, Recordings, Texts, language};
 
-/// Ends the names of files still being written.
+/// In the names of files still being written, and of the parts kept beside them.
 const PARTIAL: &str = ".part.mp4";
 
 #[derive(Default)]
@@ -33,7 +33,7 @@ struct Job {
 impl Devices {
     pub(super) fn attach_downloads(self: &Rc<Self>, window: &Main) {
         // What a closed app left unfinished.
-        let partial = |e: &std::fs::DirEntry| e.file_name().to_string_lossy().ends_with(PARTIAL);
+        let partial = |e: &std::fs::DirEntry| e.file_name().to_string_lossy().contains(PARTIAL);
         if let Ok(entries) = std::fs::read_dir(&self.platform.videos.folder) {
             for entry in entries.flatten().filter(partial) {
                 let _ = std::fs::remove_file(entry.path());

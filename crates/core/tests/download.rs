@@ -39,27 +39,49 @@ async fn start(settings: Settings, data: &[u8]) -> Arc<dyn Device> {
 
 /// Of 20 seconds.
 fn recording() -> Recording {
-    let at = |second| DateTime { year: 2025, month: 12, day: 31, hour: 10, minute: 0, second };
+    recording_of(20)
+}
+
+fn recording_of(seconds: u32) -> Recording {
+    let at = |s: u32| DateTime {
+        year: 2025,
+        month: 12,
+        day: 31,
+        hour: 10,
+        minute: (s / 60) as u8,
+        second: (s % 60) as u8,
+    };
+    let to = at(seconds);
     Recording {
-        id: "/idea0/2025-12-31/001/10.00.00-10.00.20[R][@1][0].h264".into(),
+        id: format!(
+            "/idea0/2025-12-31/001/10.00.00-10.{:02}.{:02}[R][@1][0].h264",
+            to.minute, to.second
+        ),
         from: at(0),
-        to: at(20),
+        to,
         kind: RecordingKind::Continuous,
         bytes: None,
     }
 }
 
 fn begin(device: Arc<dyn Device>, path: &Path, kept: &Path) -> Download {
+    begin_of(device, recording(), path, kept)
+}
+
+fn begin_of(device: Arc<dyn Device>, recording: Recording, path: &Path, kept: &Path) -> Download {
     let rt = tokio::runtime::Handle::current();
     let kept = kept.to_owned();
     let keep =
         move |from: &Path| std::fs::rename(from, &kept).map(|()| kept).map_err(|e| e.to_string());
-    Download::start(&rt, device, ChannelId(0), recording(), path.to_owned(), keep, || {})
+    Download::start(&rt, device, ChannelId(0), recording, path.to_owned(), keep, || {})
 }
 
 async fn download(device: Arc<dyn Device>, path: &Path, kept: &Path) -> Progress {
-    let download = begin(device, path, kept);
-    for _ in 0..200 {
+    wait(begin(device, path, kept)).await
+}
+
+async fn wait(download: Download) -> Progress {
+    for _ in 0..600 {
         match download.progress() {
             Progress::Running(_) => tokio::time::sleep(Duration::from_millis(50)).await,
             done => return done,
@@ -153,4 +175,134 @@ async fn removes_what_it_did_not_finish() {
     drop(download);
     tokio::time::sleep(Duration::from_millis(200)).await;
     assert!(wrote && !path.exists() && !kept.exists());
+}
+
+/// Four minutes, in parts.
+async fn download_long(settings: Settings) -> (tempfile::TempDir, PathBuf, Progress) {
+    let device = start(settings, H265).await;
+    let dir = tempfile::tempdir().unwrap();
+    let (path, kept) = paths(&dir);
+    let done = wait(begin_of(device, recording_of(240), &path, &kept)).await;
+    // Nothing is left beside it.
+    let names: Vec<_> =
+        std::fs::read_dir(dir.path()).unwrap().flatten().map(|e| e.file_name()).collect();
+    assert_eq!(names, ["kept.mp4"]);
+    (dir, kept, done)
+}
+
+fn starts(played: &std::sync::Mutex<Vec<String>>) -> usize {
+    played.lock().unwrap().iter().filter(|a| a.ends_with("Start")).count()
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn takes_long_recordings_in_parts_at_once() {
+    let settings = Settings::default();
+    let played = settings.played.clone();
+    let (_dir, kept, done) = download_long(settings).await;
+    assert_eq!(done, Progress::Done(kept.clone()));
+    assert_eq!(starts(&played), 4);
+    if let Some(streams) = probe(&kept) {
+        let (codec, seconds, frames) = &streams[0];
+        assert_eq!((codec.as_str(), *frames), ("hevc", 2400), "{streams:?}");
+        assert!((seconds - 240.0).abs() < 0.2, "{streams:?}");
+        let (codec, seconds, _) = &streams[1];
+        assert!(codec == "aac" && (seconds - 240.0).abs() < 0.3, "{streams:?}");
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn takes_fewer_parts_where_the_device_plays_fewer() {
+    let settings = Settings { max_replays: Some(2), ..Default::default() };
+    let (_dir, kept, done) = download_long(settings).await;
+    assert_eq!(done, Progress::Done(kept.clone()));
+    if let Some(streams) = probe(&kept) {
+        let (_, seconds, frames) = &streams[0];
+        assert_eq!(*frames, 2400, "{streams:?}");
+        assert!((seconds - 240.0).abs() < 0.2, "{streams:?}");
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn goes_on_where_the_device_hung_up_on_a_part() {
+    let settings = Settings::default();
+    // The first part, and then another.
+    settings.cut_replays.lock().unwrap().extend([300, 0, 0, 450]);
+    let played = settings.played.clone();
+    let (_dir, kept, done) = download_long(settings).await;
+    assert_eq!(done, Progress::Done(kept.clone()));
+    assert!(starts(&played) >= 5, "{played:?}");
+    if let Some(streams) = probe(&kept) {
+        let (_, seconds, frames) = &streams[0];
+        assert!((2340..=2400).contains(frames), "{streams:?}");
+        assert!((seconds - 240.0).abs() < 1.0, "{streams:?}");
+    }
+}
+
+/// On a real device, only reads: keeps the longest recording of today on channel
+/// `CARACAL_CHANNEL` (0 if not set), finished, in the temporary folder, and tells how
+/// long it took.
+///
+/// `CARACAL_CHANGE_HOST=... CARACAL_USER=... CARACAL_PASSWORD=... cargo test -p nvr-core --test download -- --ignored --nocapture`
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "needs a real device"]
+async fn keeps_a_recording_of_a_real_device() {
+    use chrono::{Datelike, Timelike};
+    let var = |name: &str| std::env::var(name).unwrap_or_default();
+    let endpoint = Endpoint {
+        host: var("CARACAL_CHANGE_HOST"),
+        port: None,
+        credentials: Credentials {
+            username: var("CARACAL_USER"),
+            password: var("CARACAL_PASSWORD"),
+        },
+    };
+    let device = XmeyeDriver.connect(&endpoint).await.unwrap();
+    let channel = ChannelId(var("CARACAL_CHANNEL").parse().unwrap_or(0));
+    let now = chrono::Local::now();
+    let at = |hour: u32| DateTime {
+        year: now.year() as u16,
+        month: now.month() as u8,
+        day: now.day() as u8,
+        hour: hour as u8,
+        minute: 0,
+        second: 0,
+    };
+    let found = device.recordings().unwrap().find(channel, at(0), at(now.hour())).await.unwrap();
+    let length = |r: &Recording| {
+        let s =
+            |t: DateTime| i64::from(t.hour) * 3600 + i64::from(t.minute) * 60 + i64::from(t.second);
+        s(r.to) - s(r.from)
+    };
+    let file = found.iter().max_by_key(|r| length(r)).expect("no recordings today").clone();
+    println!("{:?}-{:?}, {:?} bytes", file.from, file.to, file.bytes);
+    let dir = tempfile::tempdir().unwrap();
+    let (path, kept) = paths(&dir);
+    let rt = tokio::runtime::Handle::current();
+    let keep = {
+        let kept = kept.clone();
+        move |from: &Path| std::fs::rename(from, &kept).map(|()| kept).map_err(|e| e.to_string())
+    };
+    let started = std::time::Instant::now();
+    let download = Download::start(&rt, device, channel, file.clone(), path, keep, || {});
+    let done = loop {
+        match download.progress() {
+            Progress::Running(_) => tokio::time::sleep(Duration::from_millis(200)).await,
+            done => break done,
+        }
+    };
+    let took = started.elapsed();
+    let size = std::fs::metadata(&kept).map_or(0, |m| m.len());
+    println!(
+        "{done:?} in {took:?}: {} MB, {:.0} KB/s, {:.1}x real time",
+        size >> 20,
+        size as f64 / 1024.0 / took.as_secs_f64(),
+        length(&file) as f64 / took.as_secs_f64()
+    );
+    // Without counting the frames, which takes long on a long recording.
+    let out = Command::new("ffprobe")
+        .args(["-v", "error", "-show_entries", "stream=codec_name,duration,nb_frames"])
+        .args(["-of", "csv=p=0"])
+        .arg(&kept)
+        .output();
+    println!("{}", out.map_or(String::new(), |o| String::from_utf8_lossy(&o.stdout).into_owned()));
 }

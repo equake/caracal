@@ -168,13 +168,22 @@ impl Mp4 {
         }
     }
 
-    /// Samples that follow each other; the first ones heard `at` microseconds after the
-    /// start of the file. Ignored without sound.
+    /// Samples heard `at` microseconds after the start of the file, about: those that
+    /// follow each other are kept so, but sound missing is made up with silence, and
+    /// sound too early is left out, so as to keep with the pictures. Ignored without
+    /// sound.
     pub fn sound(&mut self, samples: &[i16], at: i64) -> Result<()> {
         let Some(sound) = self.sound.as_mut() else { return Ok(()) };
-        if sound.next.is_none() {
-            // SAFETY: plain arithmetic.
-            sound.next = Some(unsafe { ff::av_rescale_q(at.max(0), MICROS, sound.base) });
+        // SAFETY: plain arithmetic.
+        let at = unsafe { ff::av_rescale_q(at.max(0), MICROS, sound.base) };
+        let next = *sound.next.get_or_insert(at);
+        let off = at - (next + sound.waiting.len() as i64);
+        // Half a second, in samples.
+        let slack = i64::from(sound.base.den / sound.base.num.max(1)) / 2;
+        if off > slack {
+            sound.waiting.resize(sound.waiting.len() + off as usize, 0.0);
+        } else if off < -slack {
+            return Ok(());
         }
         sound.waiting.extend(samples.iter().map(|s| f32::from(*s) / 32768.0));
         let size = sound.frame_size();

@@ -4,13 +4,16 @@
 //! the second they were recorded, and from the rate of the pictures between them.
 
 use std::collections::VecDeque;
+use std::io::Write;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicI64, AtomicU32, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use nvr_device::{ChannelId, Device, Error, MediaPacket, Recording, VideoPacket};
 use nvr_media::Mp4;
 use tokio::runtime::Handle;
+use tokio::sync::watch;
 use tokio::task::JoinHandle;
 
 use crate::Problem;
@@ -27,6 +30,11 @@ const SOUND_WAIT: f64 = 2.0;
 const DRIFT: f64 = 2.0;
 /// Seconds short of its end for a recording to be cut off, rather than ended early.
 const SHORT: i64 = 10;
+/// Connections at once, at most. Devices send each at a rate of their own: a recorder
+/// that sends 600 KB/s on each sends four times as much on four.
+const PARTS: i64 = 4;
+/// Seconds of a part, at least.
+const MIN_PART: i64 = 60;
 
 #[derive(Debug, Clone, PartialEq)]
 pub enum Progress {
@@ -60,12 +68,11 @@ impl Download {
             let progress = progress.clone();
             async move {
                 let file = Partial(path);
-                let report = |p: Progress| {
+                let report: Report = Arc::new(move |p: Progress| {
                     *progress.lock().unwrap_or_else(|e| e.into_inner()) = p;
                     changed();
-                };
-                let mut writing = Writing::new(&recording);
-                let result = writing.fetch(&*device, channel, &recording, &file.0, &report).await;
+                });
+                let result = fetch(device, channel, recording, &file.0, report.clone()).await;
                 let done = match result {
                     Ok(Some(mp4)) => finish(mp4, file, keep).await,
                     Ok(None) => Progress::Failed(Problem::NoRecording),
@@ -79,6 +86,406 @@ impl Download {
 
     pub fn progress(&self) -> Progress {
         self.progress.lock().unwrap_or_else(|e| e.into_inner()).clone()
+    }
+}
+
+type Report = Arc<dyn Fn(Progress) + Send + Sync>;
+
+/// The whole recording, or `None` if it had no pictures. Devices send each connection
+/// at a rate of their own, so parts of a long recording come at once over connections
+/// of their own: the first is written as it comes, the others kept beside the file
+/// until it gets to them.
+async fn fetch(
+    device: Arc<dyn Device>,
+    channel: ChannelId,
+    recording: Recording,
+    path: &Path,
+    report: Report,
+) -> nvr_device::Result<Option<Mp4>> {
+    let plan = Arc::new(Plan::new(&recording, report));
+    let parts = plan.starts.len();
+    let spools: Vec<Partial> = (1..parts).map(|k| Partial(spool_path(path, k))).collect();
+    let recording = Arc::new(recording);
+    let mut set = tokio::task::JoinSet::new();
+    set.spawn({
+        let (device, recording, plan, path) =
+            (device.clone(), recording.clone(), plan.clone(), path.to_owned());
+        async move {
+            let mut writing = Writing::new();
+            receive(&*device, channel, &recording, &plan, 0, |p| writing.take(p, &path)).await?;
+            Ok(Some(writing))
+        }
+    });
+    for (k, spool) in spools.iter().enumerate().map(|(k, s)| (k + 1, s.0.clone())) {
+        let (device, recording, plan) = (device.clone(), recording.clone(), plan.clone());
+        set.spawn(async move {
+            let mut out = std::io::BufWriter::new(std::fs::File::create(&spool)?);
+            receive(&*device, channel, &recording, &plan, k, |p| Ok(spool::write(&mut out, &p)?))
+                .await?;
+            out.flush()?;
+            Ok(None)
+        });
+    }
+    let mut writing = None;
+    // The first to fail stops the others.
+    while let Some(joined) = set.join_next().await {
+        match joined {
+            Ok(Ok(Some(w))) => writing = Some(w),
+            Ok(Ok(None)) => {}
+            Ok(Err(e)) => return Err(e),
+            Err(e) => return Err(Error::Protocol(e.to_string())),
+        }
+    }
+    let Some(mut writing) = writing else { return Ok(None) };
+    let path = path.to_owned();
+    let report = plan.report.clone();
+    // Reading back is work for the disk.
+    tokio::task::spawn_blocking(move || {
+        for (k, spool) in spools.iter().enumerate() {
+            let mut input = std::io::BufReader::new(std::fs::File::open(&spool.0)?);
+            while let Some(packet) = spool::read(&mut input)? {
+                writing.take(packet, &path)?;
+            }
+            drop(input);
+            let _ = std::fs::remove_file(&spool.0);
+            let done = RECEIVED + (1.0 - RECEIVED) * (k + 1) as f32 / spools.len() as f32;
+            report(Progress::Running(done.min(0.99)));
+        }
+        // Short recordings may end before the wait for sound.
+        if writing.mp4.is_none() && !writing.waiting.is_empty() {
+            writing.begin(&path)?;
+        }
+        Ok(writing.mp4.take())
+    })
+    .await
+    .map_err(|e| Error::Protocol(e.to_string()))?
+}
+
+/// Of the progress, the part for receiving when parts are kept to be written later.
+const RECEIVED: f32 = 0.95;
+
+/// Where each part starts, and how far it got.
+struct Plan {
+    /// Seconds, as the device tells them.
+    starts: Vec<i64>,
+    end: i64,
+    /// The first key frame of each part, where the one before stops.
+    begun: Vec<watch::Sender<Begun>>,
+    /// Seconds of each part received.
+    got: Vec<AtomicI64>,
+    report: Report,
+    /// In hundredths.
+    reported: AtomicU32,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+enum Begun {
+    Waiting,
+    At(i64),
+    /// It could not play: the part before goes on in its place.
+    Never,
+}
+
+impl Plan {
+    fn new(recording: &Recording, report: Report) -> Self {
+        let (from, end) = (seconds(recording.from), seconds(recording.to));
+        let length = (end - from).max(1);
+        let parts = (length / MIN_PART).clamp(1, PARTS);
+        let starts: Vec<i64> = (0..parts).map(|k| from + length * k / parts).collect();
+        Self {
+            begun: starts.iter().map(|_| watch::Sender::new(Begun::Waiting)).collect(),
+            got: starts.iter().map(|_| AtomicI64::new(0)).collect(),
+            starts,
+            end,
+            report,
+            reported: AtomicU32::new(0),
+        }
+    }
+
+    /// Whether the part should stop before this key frame: the next part that plays
+    /// starts there. Waits for it to start when it gets there.
+    async fn stops_at(&self, part: usize, at: i64) -> bool {
+        for next in part + 1..self.starts.len() {
+            let mut begun = self.begun[next].subscribe();
+            let mut state = *begun.borrow();
+            if state == Begun::Waiting && at >= self.starts[next] {
+                state = begun.wait_for(|s| *s != Begun::Waiting).await.map_or(Begun::Never, |s| *s);
+            }
+            match state {
+                Begun::At(first) => return at >= first,
+                Begun::Never => continue,
+                Begun::Waiting => return false,
+            }
+        }
+        false
+    }
+
+    fn got(&self, part: usize, at: i64) {
+        self.got[part].store(at - self.starts[part], Ordering::Relaxed);
+        let length = (self.end - self.starts[0]).max(1) as f32;
+        let got: i64 = self.got.iter().map(|g| g.load(Ordering::Relaxed)).sum();
+        let scale = if self.starts.len() > 1 { RECEIVED } else { 1.0 };
+        let done = (got as f32 / length).clamp(0.0, 1.0) * scale;
+        // Each hundredth, so as not to keep the interface busy.
+        let hundredths = (done * 100.0) as u32;
+        if self.reported.swap(hundredths, Ordering::Relaxed) != hundredths {
+            (self.report)(Progress::Running(done));
+        }
+    }
+}
+
+/// Tells the part before that this one will not start, unless it did.
+struct NotBegun<'a>(&'a watch::Sender<Begun>);
+
+impl Drop for NotBegun<'_> {
+    fn drop(&mut self) {
+        self.0.send_if_modified(|s| {
+            let waiting = *s == Begun::Waiting;
+            if waiting {
+                *s = Begun::Never;
+            }
+            waiting
+        });
+    }
+}
+
+fn spool_path(path: &Path, part: usize) -> PathBuf {
+    let mut name = path.file_name().unwrap_or_default().to_owned();
+    name.push(format!(".{part}"));
+    path.with_file_name(name)
+}
+
+/// One part of the recording, from its first key frame to the first key frame of the
+/// next part, given to `sink`. Goes on where it was if the device hangs up.
+async fn receive(
+    device: &dyn Device,
+    channel: ChannelId,
+    recording: &Recording,
+    plan: &Plan,
+    part: usize,
+    mut sink: impl FnMut(MediaPacket) -> nvr_device::Result<()>,
+) -> nvr_device::Result<()> {
+    let begun = NotBegun(&plan.begun[part]);
+    let recordings = device.recordings().ok_or(Error::Unsupported)?;
+    // The first part takes the first connection: the device may play few at once.
+    if part > 0 {
+        let first = plan.begun[0].subscribe().wait_for(|s| *s != Begun::Waiting).await.map(|s| *s);
+        if !matches!(first, Ok(Begun::At(_))) {
+            return Ok(());
+        }
+    }
+    let start = plan.starts[part];
+    let end = plan.starts.get(part + 1).copied().unwrap_or(plan.end);
+    let mut from = if part == 0 { recording.from } else { time_at(start) };
+    let (mut retries, mut last_key, mut skip_until) = (0, None, None::<i64>);
+    loop {
+        let before = last_key;
+        let result = async {
+            let mut media = recordings.play(channel, recording, from).await?;
+            while let Some(packet) = media.next().await? {
+                if let MediaPacket::Video(v) = &packet
+                    && v.keyframe
+                    && let Some(at) = v.at.map(seconds)
+                {
+                    // After a new connection, what was already received comes again.
+                    if skip_until.is_some_and(|s| at <= s) {
+                        continue;
+                    }
+                    skip_until = None;
+                    begun.0.send_if_modified(|s| {
+                        let first = *s == Begun::Waiting;
+                        if first {
+                            *s = Begun::At(at);
+                        }
+                        first
+                    });
+                    if plan.stops_at(part, at).await {
+                        return Ok(true);
+                    }
+                    (last_key, retries) = (Some(at), 0);
+                    plan.got(part, at);
+                }
+                // Nothing can be shown before the first key frame.
+                if skip_until.is_some() || last_key.is_none() {
+                    continue;
+                }
+                sink(packet)?;
+            }
+            Ok(false)
+        }
+        .await;
+        // Devices that hang up end the file early, as if it had ended.
+        let cut = last_key.is_some_and(|k| k < end - SHORT) && last_key != before;
+        let result = match result {
+            Ok(false) if cut => Err(Error::Io(std::io::ErrorKind::UnexpectedEof.into())),
+            other => other,
+        };
+        match result {
+            Ok(_) => return Ok(()),
+            Err(e @ (Error::Auth | Error::Unsupported | Error::Forbidden)) if part == 0 => {
+                return Err(e);
+            }
+            // From the last key frame written, if the device tells their times.
+            Err(e) if retries < RETRIES && last_key.is_some() => {
+                log::info!("download, part {part}: {e}");
+                retries += 1;
+                tokio::time::sleep(crate::spread(Duration::from_secs(1))).await;
+                let last = last_key.unwrap_or_default();
+                from = time_at(last);
+                skip_until = Some(last);
+            }
+            // The device may play fewer at once: the part before goes on in its place.
+            Err(e) if part > 0 && last_key.is_none() => {
+                log::info!("download, part {part} not played: {e}");
+                return Ok(());
+            }
+            Err(e) => return Err(e),
+        }
+    }
+}
+
+/// Parts kept on disk as they came.
+mod spool {
+    use std::io::{self, Read, Write};
+
+    use nvr_device::{AudioCodec, AudioPacket, MediaPacket, VideoCodec, VideoPacket};
+
+    use crate::replay::{seconds, time_at};
+
+    /// Larger than any picture a device sends.
+    const MAX: usize = 64 << 20;
+
+    pub(super) fn write(out: &mut impl Write, packet: &MediaPacket) -> io::Result<()> {
+        match packet {
+            MediaPacket::Video(v) => {
+                let codec = match v.codec {
+                    VideoCodec::H264 => 0,
+                    VideoCodec::H265 => 1,
+                    VideoCodec::Mjpeg => 2,
+                };
+                out.write_all(&[0, codec, u8::from(v.keyframe), v.fps.unwrap_or(0)])?;
+                out.write_all(&v.at.map_or(i64::MIN, seconds).to_le_bytes())?;
+                out.write_all(&(v.data.len() as u32).to_le_bytes())?;
+                out.write_all(&v.data)
+            }
+            MediaPacket::Audio(a) => {
+                let codec = match a.codec {
+                    AudioCodec::PcmAlaw => 0,
+                    AudioCodec::PcmMulaw => 1,
+                };
+                out.write_all(&[1, codec])?;
+                out.write_all(&a.sample_rate.to_le_bytes())?;
+                out.write_all(&(a.data.len() as u32).to_le_bytes())?;
+                out.write_all(&a.data)
+            }
+        }
+    }
+
+    /// `None` at the end.
+    pub(super) fn read(input: &mut impl Read) -> io::Result<Option<MediaPacket>> {
+        let mut kind = [0u8; 2];
+        match input.read_exact(&mut kind) {
+            Err(e) if e.kind() == io::ErrorKind::UnexpectedEof => return Ok(None),
+            other => other?,
+        }
+        let bad = || io::Error::new(io::ErrorKind::InvalidData, "bad part of a download");
+        let data = |input: &mut dyn Read| -> io::Result<Vec<u8>> {
+            let mut len = [0u8; 4];
+            input.read_exact(&mut len)?;
+            let len = u32::from_le_bytes(len) as usize;
+            if len > MAX {
+                return Err(bad());
+            }
+            let mut data = vec![0; len];
+            input.read_exact(&mut data)?;
+            Ok(data)
+        };
+        match kind {
+            [0, codec] => {
+                let mut head = [0u8; 10];
+                input.read_exact(&mut head)?;
+                let codec = match codec {
+                    0 => VideoCodec::H264,
+                    1 => VideoCodec::H265,
+                    2 => VideoCodec::Mjpeg,
+                    _ => return Err(bad()),
+                };
+                let at = i64::from_le_bytes(head[2..].try_into().map_err(|_| bad())?);
+                Ok(Some(MediaPacket::Video(VideoPacket {
+                    codec,
+                    keyframe: head[0] != 0,
+                    fps: Some(head[1]).filter(|f| *f != 0),
+                    at: (at != i64::MIN).then(|| time_at(at)),
+                    data: data(input)?.into(),
+                })))
+            }
+            [1, codec] => {
+                let mut rate = [0u8; 4];
+                input.read_exact(&mut rate)?;
+                let codec = match codec {
+                    0 => AudioCodec::PcmAlaw,
+                    1 => AudioCodec::PcmMulaw,
+                    _ => return Err(bad()),
+                };
+                Ok(Some(MediaPacket::Audio(AudioPacket {
+                    codec,
+                    sample_rate: u32::from_le_bytes(rate),
+                    data: data(input)?.into(),
+                })))
+            }
+            _ => Err(bad()),
+        }
+    }
+
+    #[cfg(test)]
+    mod tests {
+        use super::*;
+
+        #[test]
+        fn reads_what_it_wrote() {
+            let at = nvr_device::DateTime {
+                year: 2025,
+                month: 12,
+                day: 31,
+                hour: 10,
+                minute: 1,
+                second: 2,
+            };
+            let packets = [
+                MediaPacket::Video(VideoPacket {
+                    codec: VideoCodec::H265,
+                    keyframe: true,
+                    fps: Some(15),
+                    at: Some(at),
+                    data: vec![0, 0, 1, 2].into(),
+                }),
+                MediaPacket::Audio(AudioPacket {
+                    codec: AudioCodec::PcmMulaw,
+                    sample_rate: 8000,
+                    data: vec![9; 320].into(),
+                }),
+                MediaPacket::Video(VideoPacket {
+                    codec: VideoCodec::H265,
+                    keyframe: false,
+                    fps: None,
+                    at: None,
+                    data: vec![7; 100].into(),
+                }),
+            ];
+            let mut wire = vec![];
+            for p in &packets {
+                write(&mut wire, p).unwrap();
+            }
+            let mut input = wire.as_slice();
+            let mut back = vec![];
+            while let Some(p) = read(&mut input).unwrap() {
+                back.push(format!("{p:?}"));
+            }
+            assert_eq!(back, packets.iter().map(|p| format!("{p:?}")).collect::<Vec<_>>());
+            // Cut short.
+            let mut cut = &wire[..wire.len() - 1];
+            assert!((0..3).any(|_| read(&mut cut).is_err()));
+        }
     }
 }
 
@@ -127,8 +534,6 @@ async fn finish(
 
 /// What is known of the recording while it is written.
 struct Writing {
-    from: i64,
-    length: f64,
     mp4: Option<Mp4>,
     /// What came before the file could be started: from the first key frame.
     waiting: Vec<MediaPacket>,
@@ -143,18 +548,11 @@ struct Writing {
     first_key: Option<i64>,
     /// Of the last key frame written.
     last_key: Option<i64>,
-    /// After a new connection, what was already written comes again.
-    skip_until: Option<i64>,
-    /// Of what was done.
-    reported: f32,
 }
 
 impl Writing {
-    fn new(recording: &Recording) -> Self {
-        let from = seconds(recording.from);
+    fn new() -> Self {
         Self {
-            from,
-            length: (seconds(recording.to) - from).max(1) as f64,
             mp4: None,
             waiting: vec![],
             sound_rate: None,
@@ -165,89 +563,10 @@ impl Writing {
             clock: 0.0,
             first_key: None,
             last_key: None,
-            skip_until: None,
-            reported: 0.0,
         }
     }
 
-    /// The whole recording, or `None` if it had no pictures.
-    async fn fetch(
-        &mut self,
-        device: &dyn Device,
-        channel: ChannelId,
-        recording: &Recording,
-        path: &Path,
-        report: &(impl Fn(Progress) + Sync),
-    ) -> nvr_device::Result<Option<Mp4>> {
-        let recordings = device.recordings().ok_or(Error::Unsupported)?;
-        let mut from = recording.from;
-        let mut retries = 0;
-        let end = seconds(recording.to);
-        loop {
-            let before = self.last_key;
-            let result = async {
-                let mut media = recordings.play(channel, recording, from).await?;
-                while let Some(packet) = media.next().await? {
-                    if self.take(packet, path)? {
-                        retries = 0;
-                        // Each hundredth, so as not to keep the interface busy.
-                        let done = self.done();
-                        if (done * 100.0) as u32 != (self.reported * 100.0) as u32 {
-                            self.reported = done;
-                            report(Progress::Running(done));
-                        }
-                    }
-                }
-                Ok(())
-            }
-            .await;
-            // Devices that hang up end the file early, as if it had ended.
-            let cut = self.last_key.is_some_and(|k| k < end - SHORT) && self.last_key != before;
-            let result = match result {
-                Ok(()) if cut => Err(Error::Io(std::io::ErrorKind::UnexpectedEof.into())),
-                other => other,
-            };
-            match result {
-                Ok(()) => break,
-                Err(e @ (Error::Auth | Error::Unsupported | Error::Forbidden)) => return Err(e),
-                // From the last key frame written, if the device tells their times.
-                Err(e) if retries < RETRIES && self.last_key.is_some() => {
-                    log::info!("download: {e}");
-                    retries += 1;
-                    tokio::time::sleep(crate::spread(Duration::from_secs(1))).await;
-                    let last = self.last_key.unwrap_or_default();
-                    from = time_at(last);
-                    self.skip_until = Some(last);
-                }
-                Err(e) => return Err(e),
-            }
-        }
-        // Short recordings may end before the wait for sound.
-        if self.mp4.is_none() && !self.waiting.is_empty() {
-            self.begin(path)?;
-        }
-        Ok(self.mp4.take())
-    }
-
-    fn done(&self) -> f32 {
-        let at = self.last_key.map_or(0.0, |k| (k - self.from) as f64);
-        (at / self.length).clamp(0.0, 1.0) as f32
-    }
-
-    /// Whether it was a key frame written.
-    fn take(&mut self, packet: MediaPacket, path: &Path) -> nvr_device::Result<bool> {
-        if let MediaPacket::Video(video) = &packet
-            && video.keyframe
-            && let Some(skip) = self.skip_until
-        {
-            match video.at.map(seconds) {
-                Some(at) if at > skip => self.skip_until = None,
-                _ => return Ok(false),
-            }
-        }
-        if self.skip_until.is_some() {
-            return Ok(false);
-        }
+    fn take(&mut self, packet: MediaPacket, path: &Path) -> nvr_device::Result<()> {
         if self.mp4.is_some() {
             return self.write(packet);
         }
@@ -257,15 +576,14 @@ impl Writing {
                 self.sound_rate.get_or_insert(a.sample_rate);
             }
             // Nothing can be shown before the first key frame.
-            _ => return Ok(false),
+            _ => return Ok(()),
         }
         self.waiting.push(packet);
         let pictures = self.waiting.iter().filter(|p| matches!(p, MediaPacket::Video(_))).count();
         if self.sound_rate.is_some() || pictures as f64 >= self.fps() * SOUND_WAIT {
             self.begin(path)?;
-            return Ok(true);
         }
-        Ok(false)
+        Ok(())
     }
 
     fn fps(&self) -> f64 {
@@ -289,7 +607,7 @@ impl Writing {
         Ok(())
     }
 
-    fn write(&mut self, packet: MediaPacket) -> nvr_device::Result<bool> {
+    fn write(&mut self, packet: MediaPacket) -> nvr_device::Result<()> {
         let at = (self.clock * 1e6) as i64;
         let video = match packet {
             MediaPacket::Audio(audio) => {
@@ -297,29 +615,28 @@ impl Writing {
                 if let Some(mp4) = self.mp4.as_mut() {
                     mp4.sound(&samples, at).map_err(|e| Error::Protocol(e.to_string()))?;
                 }
-                return Ok(false);
+                return Ok(());
             }
             MediaPacket::Video(video) => video,
         };
-        let key = self.time(&video);
+        self.time(&video);
         let at = (self.clock * 1e6) as i64;
-        let Some(mp4) = self.mp4.as_mut() else { return Ok(false) };
+        let Some(mp4) = self.mp4.as_mut() else { return Ok(()) };
         mp4.video(&video.data, video.keyframe, at).map_err(|e| Error::Protocol(e.to_string()))?;
         self.pictures += 1;
         self.clock += 1.0 / self.fps;
-        Ok(key)
+        Ok(())
     }
 
-    /// Works out the rate and the time of the picture from key frames. Whether it is
-    /// one that tells its time.
-    fn time(&mut self, video: &VideoPacket) -> bool {
+    /// Works out the rate and the time of the picture from key frames.
+    fn time(&mut self, video: &VideoPacket) {
         if !video.keyframe {
-            return false;
+            return;
         }
         if let Some(told) = video.fps.filter(|_| !self.measured) {
             self.fps = f64::from(told).max(1.0);
         }
-        let Some(at) = video.at.map(seconds) else { return false };
+        let Some(at) = video.at.map(seconds) else { return };
         let first = *self.first_key.get_or_insert(at);
         // Times tell whole seconds: the first key frame of a second is nearest to it.
         let new_second = self.last_key != Some(at);
@@ -331,6 +648,5 @@ impl Writing {
         if (told - self.clock).abs() > DRIFT {
             self.clock = told.max(self.clock);
         }
-        true
     }
 }

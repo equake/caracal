@@ -95,9 +95,13 @@ pub struct Settings {
     pub real_time_only: bool,
     /// What was asked about playing files, in order.
     pub played: Arc<Mutex<Vec<String>>>,
-    /// Connections that claimed a playback, waiting for it to start.
+    /// Connections that claimed a playback, waiting for it to start, by session.
     /// Kept by the simulator: leave it as by default.
-    pub waiting: Arc<Mutex<Vec<tokio::sync::oneshot::Sender<Value>>>>,
+    pub waiting: Arc<Mutex<HashMap<String, tokio::sync::oneshot::Sender<Value>>>>,
+    /// Playbacks at once, past which claims are refused.
+    pub max_replays: Option<usize>,
+    /// Playbacks now. Kept by the simulator: leave it as by default.
+    pub replays: Arc<std::sync::atomic::AtomicUsize>,
     /// How many times someone logged in.
     pub logins: Arc<std::sync::atomic::AtomicUsize>,
     /// Hangs up on a connection quiet for so long.
@@ -152,11 +156,14 @@ impl Sim {
             match id {
                 1000 => {
                     let ok = req["PassWord"] == self.password_hash.as_str();
-                    if ok {
-                        self.settings.logins.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-                    }
+                    let logins = if ok {
+                        self.settings.logins.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+                    } else {
+                        0
+                    };
+                    let session = format!("0x{:08X}", 0x2A + logins);
                     let body = if ok {
-                        json!({"Ret": 100, "SessionID": "0x0000002A", "AliveInterval": 20,
+                        json!({"Ret": 100, "SessionID": session, "AliveInterval": 20,
                                "ChannelNum": self.channels, "DeviceType ": "HVR"})
                     } else {
                         json!({"Ret": 203, "SessionID": "0x00000000"})
@@ -272,8 +279,26 @@ impl Sim {
                 }
                 1500 if !self.events.is_empty() => return self.tell(tcp).await,
                 1424 if req["OPPlayBack"]["Action"] == "Claim" => {
+                    use std::sync::atomic::Ordering::Relaxed;
+                    let replays = self.settings.replays.clone();
+                    if replays.fetch_add(1, Relaxed)
+                        >= self.settings.max_replays.unwrap_or(usize::MAX)
+                    {
+                        replays.fetch_sub(1, Relaxed);
+                        write(&mut tcp, 1425, &text(&json!({"Ret": 503, "Name": "OPPlayBack"})))
+                            .await?;
+                        return Ok(());
+                    }
+                    struct Ended(Arc<std::sync::atomic::AtomicUsize>);
+                    impl Drop for Ended {
+                        fn drop(&mut self) {
+                            self.0.fetch_sub(1, std::sync::atomic::Ordering::Relaxed);
+                        }
+                    }
+                    let _ended = Ended(replays);
                     let (tx, rx) = tokio::sync::oneshot::channel();
-                    self.settings.waiting.lock().unwrap().push(tx);
+                    let session = req["SessionID"].as_str().unwrap_or_default().to_owned();
+                    self.settings.waiting.lock().unwrap().insert(session, tx);
                     write(&mut tcp, 1425, &text(&json!({"Ret": 100, "Name": "OPPlayBack"})))
                         .await?;
                     let start = tokio::time::timeout(Duration::from_secs(10), rx).await??;
@@ -287,7 +312,8 @@ impl Sim {
                     let claimed = if refused || !action.ends_with("Start") {
                         None
                     } else {
-                        self.settings.waiting.lock().unwrap().pop()
+                        let session = req["SessionID"].as_str().unwrap_or_default();
+                        self.settings.waiting.lock().unwrap().remove(session)
                     };
                     let ret = match claimed {
                         Some(media) => {
