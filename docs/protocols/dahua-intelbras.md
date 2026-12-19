@@ -642,9 +642,10 @@ No contract changes are required for the initial HTTP + RTSP path.
 - Error mapping:
   - HTTP 401 after retry, invalid credentials, binary auth failure ->
     `Error::Auth`.
-  - A 403 before any authenticated request is treated as a rejected login
-    (`Error::Auth`), since Dahua often answers a wrong digest with 403. A 403
-    after a successful request is a missing permission (`Error::Forbidden`).
+  - HTTP 403 is a missing permission (`Error::Forbidden`), per the Intelbras
+    API status codes. A wrong password is 401. (Some older notes mention 403
+    for a rejected digest; if a real device does that, the two cannot be told
+    apart without another endpoint.)
   - timeout -> `Error::Timeout`.
   - 404/400/unsupported endpoint/binary service -> `Error::Unsupported` or
     protocol debug context.

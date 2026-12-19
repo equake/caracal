@@ -453,7 +453,7 @@ impl AuthServer {
                 return Ok(true);
             }
             self.record_failure();
-            write_response(tcp, 403, "Forbidden", &[], b"forbidden").await?;
+            self.challenge(tcp, request_id, false).await?;
             return Ok(false);
         }
         let Some(params) = authorization.trim().strip_prefix("Digest ") else {
@@ -502,7 +502,7 @@ impl AuthServer {
             return Ok(true);
         }
         self.record_failure();
-        write_response(tcp, 403, "Forbidden", &[], b"forbidden").await?;
+        self.challenge(tcp, request_id, false).await?;
         Ok(false)
     }
 
@@ -958,7 +958,7 @@ async fn rtsp_auth_check(
             return Ok(true);
         }
         auth.record_failure();
-        write_rtsp_response(tcp, 403, "Forbidden", &request.cseq, &[], b"").await?;
+        challenge_rtsp(auth, &request.cseq, tcp, false).await?;
         return Ok(false);
     }
     let Some(params) = authorization.strip_prefix("Digest ") else {
@@ -1009,7 +1009,7 @@ async fn rtsp_auth_check(
         return Ok(true);
     }
     auth.record_failure();
-    write_rtsp_response(tcp, 403, "Forbidden", &request.cseq, &[], b"").await?;
+    challenge_rtsp(auth, &request.cseq, tcp, false).await?;
     Ok(false)
 }
 

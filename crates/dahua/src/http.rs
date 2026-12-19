@@ -2,7 +2,6 @@
 
 use std::io;
 use std::sync::Mutex;
-use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
@@ -137,21 +136,11 @@ pub struct HttpClient {
     port: u16,
     credentials: Credentials,
     auth: Mutex<AuthState>,
-    /// Whether any request was accepted by the device. A 403 before that is a rejected
-    /// login (Dahua devices often use 403 for a wrong digest); after that it is a missing
-    /// permission.
-    authenticated: AtomicBool,
 }
 
 impl HttpClient {
     pub fn new(host: impl Into<String>, port: u16, credentials: Credentials) -> Self {
-        Self {
-            host: host.into(),
-            port,
-            credentials,
-            auth: Mutex::new(AuthState::default()),
-            authenticated: AtomicBool::new(false),
-        }
+        Self { host: host.into(), port, credentials, auth: Mutex::new(AuthState::default()) }
     }
 
     pub async fn get(&self, path: &str) -> Result<Response> {
@@ -185,13 +174,7 @@ impl HttpClient {
                 self.retry(&mut tries, sent, &head)?;
                 continue;
             }
-            if head.status == 403 && !self.authenticated.load(Ordering::Relaxed) {
-                return Err(Error::Auth);
-            }
-            if head.status != 403 {
-                self.authenticated.store(true, Ordering::Relaxed);
-            }
-            // A 403 after authentication is permission, left for the CGI layer to tell.
+            // 403 is a permission refusal, not a wrong password (401 is).
             let Head { status, reason, headers } = head;
             return Ok(Response { status, reason, headers, body });
         }
@@ -204,7 +187,13 @@ impl HttpClient {
             .iter()
             .filter(|(k, _)| k.eq_ignore_ascii_case("www-authenticate"))
             .map(|(_, v)| v.as_str());
-        lock(&self.auth).retry(tries, sent, challenges).map_err(|_| Error::Auth)
+        lock(&self.auth).retry(tries, sent, challenges).map_err(|e| match e {
+            Error::Auth => Error::Auth,
+            other => {
+                log::warn!("Dahua HTTP authentication challenge could not be used: {other}");
+                other
+            }
+        })
     }
 
     /// Authenticates a streaming GET and returns the open response body.
@@ -218,13 +207,8 @@ impl HttpClient {
                 continue;
             }
             if head.status == 403 {
-                return Err(if self.authenticated.load(Ordering::Relaxed) {
-                    Error::Forbidden
-                } else {
-                    Error::Auth
-                });
+                return Err(Error::Forbidden);
             }
-            self.authenticated.store(true, Ordering::Relaxed);
             if !(200..300).contains(&head.status) {
                 if head.status == 400 || head.status == 404 || head.status == 415 {
                     return Err(Error::Unsupported);

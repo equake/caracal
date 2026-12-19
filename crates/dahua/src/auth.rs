@@ -53,7 +53,9 @@ pub fn parse_challenge(header: &str) -> Option<Challenge> {
     let get = |name: &str| params.iter().find(|(k, _)| k == name).map(|(_, v)| v.clone());
     let realm = get("realm")?;
     let nonce = get("nonce")?;
-    let opaque = get("opaque").filter(|v| !v.is_empty());
+    // Keep an empty opaque too: Intelbras/Dahua firmwares send `opaque=""`, and some
+    // reject a digest answer that does not echo the parameter back.
+    let opaque = get("opaque");
     let qop = get("qop")
         .map(|q| {
             q.split(',').map(|p| p.trim().to_ascii_lowercase()).filter(|p| !p.is_empty()).collect()
@@ -418,9 +420,22 @@ mod tests {
         assert_eq!(d.realm, r#"Login to "cam""#);
         assert_eq!(d.qop, ["auth", "auth-int"]);
         assert_eq!(d.nonce, "abc,123");
-        assert_eq!(d.opaque, None);
+        assert_eq!(d.opaque.as_deref(), Some(""));
         assert_eq!(d.algorithm.as_deref(), Some("MD5"));
         assert!(d.stale);
+    }
+
+    #[test]
+    fn echoes_an_empty_opaque() {
+        let Some(Challenge::Digest(d)) = parse_challenge(
+            r#"Digest realm="Login to 192.168.15.76", qop="auth", nonce="abc", opaque="""#,
+        ) else {
+            panic!();
+        };
+        let auth = d
+            .authorization(&creds(), "GET", "/cgi-bin/magicBox.cgi?action=getDeviceType", 1)
+            .unwrap();
+        assert!(auth.contains(r#"opaque="""#), "{auth}");
     }
 
     #[test]
