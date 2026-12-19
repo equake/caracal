@@ -45,6 +45,8 @@ fn minimized(window: &Main) -> Option<bool> {
 /// Of movements, as the user sees them.
 const SPEEDS: [u8; 3] = [2, 5, 8];
 const JPEG_QUALITY: u8 = 92;
+/// For the first camera to deliver the picture of the device, before others do.
+const PREVIEW_WAIT: std::time::Duration = std::time::Duration::from_secs(5);
 /// A window not painted for so long, though asked to, cannot be seen: some systems tell
 /// nobody that it was minimized.
 const UNSEEN: std::time::Duration = std::time::Duration::from_secs(3);
@@ -79,6 +81,8 @@ pub struct Player {
     tiles: Rc<VecModel<Tile>>,
     /// The low resolution stream of each tile, while it is needed.
     grid: Vec<Option<Watched>>,
+    /// Who wants a picture of this device, and since when.
+    preview: Option<(std::time::Instant, Grab)>,
     /// The channels of the pictures above.
     paged: Vec<usize>,
     /// Position in `shown` of the enlarged channel.
@@ -156,6 +160,7 @@ impl Player {
             tiles,
             grid: vec![],
             paged: vec![],
+            preview: None,
             enlarged: None,
             main: None,
             immersive: false,
@@ -190,6 +195,7 @@ impl Player {
         window.set_has_details(device.details().is_some());
         self.device = Some(device);
         self.paged.clear();
+        self.preview = None;
         self.renamed.clear();
         self.page = 0;
         self.set_layout(window, layout);
@@ -201,6 +207,7 @@ impl Player {
     /// Disconnects from the device.
     pub fn close(&mut self, window: &Main) {
         self.device = None;
+        self.preview = None;
         self.alarms = None;
         self.forget_details(window);
         window.set_section(Section::Live);
@@ -661,6 +668,25 @@ impl Player {
         }));
     }
 
+    /// Gives a frame of the first camera or, if that takes long, of any other.
+    pub fn want_preview(&mut self, grab: impl FnOnce(Frame) + 'static) {
+        self.preview = Some((std::time::Instant::now(), Box::new(grab)));
+    }
+
+    /// Asks for the frame after one that came, as whoever is still connecting may never.
+    fn give_preview(&mut self) {
+        let Some((since, _)) = &self.preview else { return };
+        let late = since.elapsed() > PREVIEW_WAIT;
+        let single = self.single() && self.replay.is_none();
+        let first = if late { self.grid.len() } else { 1 };
+        let ready = |w: &&mut Watched| !w.surface.is_empty() && w.grab.is_none();
+        let grid = self.grid.iter_mut().take(first).flatten();
+        let Some(watched) = grid.chain(self.main.iter_mut().filter(|_| single)).find(ready) else {
+            return;
+        };
+        watched.grab = self.preview.take().map(|(_, grab)| grab);
+    }
+
     /// Enlarges a tile, or goes back to all of them.
     pub fn select(&mut self, window: &Main, tile: Option<usize>) {
         self.enlarge(window, tile.map(|i| self.first + i));
@@ -976,6 +1002,7 @@ impl Player {
                 }
             }
         });
+        self.give_preview();
         self.show_replay(window);
         let Some(main) = &self.main else { return };
         if main.settled() != settled || main.surface.is_empty() == delivered {
@@ -1062,12 +1089,14 @@ fn alarm_time(alarm: &Alarm, now: chrono::DateTime<chrono::Local>, going: &str) 
     }
 }
 
+type Grab = Box<dyn FnOnce(Frame)>;
+
 struct Watched {
     view: LiveView,
     surface: Surface,
     status: String,
     /// What to do with the next frame, besides showing it.
-    grab: Option<Box<dyn FnOnce(Frame)>>,
+    grab: Option<Grab>,
     /// Whether its sound goes to the speaker.
     heard: bool,
 }

@@ -18,6 +18,7 @@ use crate::player::Player;
 
 mod copies;
 mod downloads;
+mod previews;
 mod raw;
 mod recordings;
 mod scan;
@@ -47,6 +48,8 @@ pub struct Devices {
     raw: RefCell<raw::RawState>,
     recordings: RefCell<recordings::RecordingState>,
     downloads: RefCell<downloads::DownloadState>,
+    /// The pictures of the devices, by id. Empty while one is read, or if there is none.
+    previews: RefCell<HashMap<String, slint::Image>>,
 }
 
 impl Devices {
@@ -83,6 +86,7 @@ impl Devices {
             raw: RefCell::default(),
             recordings: RefCell::default(),
             downloads: RefCell::default(),
+            previews: RefCell::default(),
         });
         this.attach_recordings(window);
         this.attach_downloads(window);
@@ -122,6 +126,11 @@ impl Devices {
         window.on_set_appearance({
             let this = this.clone();
             move |i| this.set_appearance(i)
+        });
+        window.set_previews(this.registry.borrow().as_ref().is_ok_and(Registry::previews));
+        window.on_set_wants_previews({
+            let this = this.clone();
+            move |wanted| this.set_previews(wanted)
         });
         window.on_toggle_channel({
             let this = this.clone();
@@ -694,6 +703,7 @@ impl Devices {
             return window.set_message(window.global::<Texts>().invoke_cannot_remove(e));
         }
         self.typed.borrow_mut().remove(&id);
+        self.forget_preview(&id);
         window.set_message("".into());
         self.show_list(window);
         self.spawn(|this, epoch| async move {
@@ -777,7 +787,7 @@ impl Devices {
     }
 
     fn show_device(
-        &self,
+        self: &Rc<Self>,
         window: &Main,
         device: Arc<dyn Device>,
         saved: Option<&SavedDevice>,
@@ -799,6 +809,9 @@ impl Devices {
         self.player.borrow_mut().open(window, device, layout, models, focus);
         self.reset_recordings(window);
         *self.current.borrow_mut() = saved.map(|s| s.id.clone());
+        if let Some(saved) = saved {
+            self.want_preview(saved.id.clone());
+        }
         window.set_message("".into());
         window.set_device_name(name.into());
         self.stop_search();
@@ -815,7 +828,7 @@ impl Devices {
     }
 
     /// Leaves the message alone, for the caller to choose.
-    fn show_list(&self, window: &Main) {
+    fn show_list(self: &Rc<Self>, window: &Main) {
         self.stop_search();
         // Also drops a typed password.
         window.set_form(Form::default());
@@ -824,7 +837,7 @@ impl Devices {
         window.set_page(Page::Devices);
     }
 
-    fn refresh_list(&self, window: &Main) {
+    fn refresh_list(self: &Rc<Self>, window: &Main) {
         let registry = self.registry.borrow();
         let devices = registry.as_ref().map(Registry::devices).unwrap_or_default();
         let entry = |d: &SavedDevice| DeviceEntry {
@@ -832,6 +845,7 @@ impl Devices {
             name: d.name.as_str().into(),
             address: join_port(&d.host, d.port).into(),
             cloud: d.use_cloud,
+            picture: self.preview(&d.id),
         };
         window.set_devices(ModelRc::new(VecModel::from_iter(devices.iter().map(entry))));
     }
@@ -1921,6 +1935,22 @@ mod tests {
         w.invoke_save_device(false);
         until("list", || w.get_page() == Page::Devices).await;
         assert_eq!(w.get_devices().row_data(0).unwrap().name, "Home");
+
+        // The last picture of the device, until they are not wanted or it is removed.
+        let previews = dir.join("previews");
+        let width = |w: &Main| w.get_devices().row_data(0).unwrap().picture.size().width;
+        assert_eq!(width(&w), 0);
+        let picture = include_bytes!("../../media/tests/data/red.mjpeg");
+        nvr_core::save_preview(&previews, &id, picture).unwrap();
+        let w = start(rt, &file, &vault);
+        until("the picture", || width(&w) > 0).await;
+        assert!(w.get_previews());
+        w.invoke_set_wants_previews(false);
+        assert!(!w.get_previews() && width(&w) == 0 && !previews.exists());
+        let w = start(rt, &file, &vault);
+        assert!(!w.get_previews());
+        w.invoke_set_wants_previews(true);
+        nvr_core::save_preview(&previews, &id, picture).unwrap();
         assert_eq!(vault.entries.lock().unwrap()[id.as_str()], "right");
         w.invoke_open_device(id.clone());
         until("viewer", || w.get_page() == Page::Viewer).await;
@@ -2018,6 +2048,7 @@ mod tests {
         w.invoke_remove_device();
         until("vault entry gone", || vault.entries.lock().unwrap().is_empty()).await;
         assert_eq!(w.get_devices().row_count(), 0);
+        assert_eq!(walk(&previews).len(), 0);
 
         // A file that cannot be read is reported and never overwritten.
         std::fs::write(&file, "{oops").unwrap();

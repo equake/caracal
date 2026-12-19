@@ -87,16 +87,17 @@ fn tile(i: usize) -> Tile {
 }
 
 fn devices(w: &Main) {
-    let device = |id: &str, name: &str, address: &str, cloud| DeviceEntry {
+    let device = |id: &str, name: &str, address: &str, cloud, picture| DeviceEntry {
         id: id.into(),
         name: name.into(),
         address: address.into(),
         cloud,
+        picture,
     };
     w.set_devices(model([
-        device("a", "Home", "192.168.0.20", false),
-        device("b", "Beach house", "192.168.15.8", true),
-        device("c", "Shop", "", true),
+        device("a", "Home", "192.168.0.20", false, tile(0).video),
+        device("b", "Beach house", "192.168.15.8", true, tile(4).video),
+        device("c", "Shop", "", true, Default::default()),
     ]));
     w.set_found(model([FoundEntry {
         driver: "xmeye".into(),
@@ -104,6 +105,7 @@ fn devices(w: &Main) {
         address: "192.168.0.31".into(),
         known: false,
     }]));
+    w.set_previews(true);
     w.set_version("0.1.0".into());
 }
 

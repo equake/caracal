@@ -44,6 +44,10 @@ their passwords only in the system vault: Secret Service (GNOME Keyring, KWallet
 Keychain, Windows Credential Manager or Android Keystore. Without a vault the app asks
 for the password once per session.
 
+The list shows the last picture of each device. It is taken from the first camera each time
+the device is opened, and kept in the folder `previews` next to `devices.json`, for this user
+only. It goes away with the device, and a choice in the settings keeps none.
+
 To skip the device list, set `CARACAL_HOST`, `CARACAL_USER` and `CARACAL_PASSWORD`; an
 argument (`caracal 1`) then starts with that channel enlarged. Click a camera to
 enlarge it; then the wheel or a pinch zooms, dragging moves the picture and a double

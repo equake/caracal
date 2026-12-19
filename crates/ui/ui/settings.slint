@@ -1,6 +1,6 @@
 import { Icons, Theme } from "theme.slint";
 import { AboutSlint, ScrollView } from "std-widgets.slint";
-import { ChoiceBox, IconButton, Message } from "common.slint";
+import { Choice, ChoiceBox, IconButton, Message } from "common.slint";
 
 component Credit inherits Text {
     color: Theme.text-soft;
@@ -33,6 +33,8 @@ export component Settings inherits Rectangle {
     // Position in the list, where the first is the system's.
     in property <int> appearance;
     callback set-appearance(int);
+    in property <bool> previews;
+    callback set-previews(bool);
     callback back;
 
     ScrollView {
@@ -69,6 +71,11 @@ export component Settings inherits Rectangle {
                 model: [@tr("Same as the system"), @tr("Light"), @tr("Dark")];
                 value: root.appearance;
                 selected => { root.set-appearance(self.current-index); }
+            }
+            Choice {
+                text: @tr("Keep the last picture of each device, for the list");
+                value: root.previews;
+                toggled => { root.set-previews(self.checked); }
             }
             Rectangle { height: 1px; background: Theme.pressed; }
             Text { text: @tr("About"); color: Theme.text; font-size: 16px; }

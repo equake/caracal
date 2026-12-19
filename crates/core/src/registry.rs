@@ -54,6 +54,9 @@ struct File {
     language: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     appearance: Option<Appearance>,
+    /// Told only when they are not wanted.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    no_previews: bool,
 }
 
 /// `None` where it is used stands for the system's.
@@ -82,6 +85,7 @@ impl Registry {
                 models: Models::default(),
                 language: None,
                 appearance: None,
+                no_previews: false,
             },
             Err(e) => return Err(e),
         };
@@ -116,6 +120,15 @@ impl Registry {
 
     pub fn save_appearance(&mut self, appearance: Option<Appearance>) -> io::Result<()> {
         self.write(File { appearance, ..self.file.clone() })
+    }
+
+    /// Whether to keep the last picture of each device.
+    pub fn previews(&self) -> bool {
+        !self.file.no_previews
+    }
+
+    pub fn save_previews(&mut self, wanted: bool) -> io::Result<()> {
+        self.write(File { no_previews: !wanted, ..self.file.clone() })
     }
 
     /// Adds the device, or replaces the one with the same id. Returns the id.
@@ -202,6 +215,8 @@ mod tests {
         reg.save_language(Some("pt".into())).unwrap();
         assert_eq!(reg.appearance(), None);
         reg.save_appearance(Some(Appearance::Light)).unwrap();
+        assert!(reg.previews());
+        reg.save_previews(false).unwrap();
 
         let mut reg = Registry::open(&path).unwrap();
         assert_eq!(reg.models(), &models);
@@ -211,6 +226,7 @@ mod tests {
         reg.remove(&a).unwrap();
         assert_eq!(reg.language(), Some("pt"));
         assert_eq!(reg.appearance(), Some(Appearance::Light));
+        assert!(!reg.previews());
         let reg = Registry::open(&path).unwrap();
         assert_eq!(reg.models(), &models);
         assert_eq!(reg.devices().iter().map(|d| &d.id).collect::<Vec<_>>(), [&b]);

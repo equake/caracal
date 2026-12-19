@@ -20,6 +20,8 @@ export struct DeviceEntry {
     address: string,
     // Reached also through the cloud.
     cloud: bool,
+    // The last one seen of it. Empty if there is none.
+    picture: image,
 }
 
 // A device seen on the local network.
@@ -50,15 +52,16 @@ export struct Form {
     cloud: string,
 }
 
-component DeviceRow inherits Rectangle {
+component DeviceCard inherits Rectangle {
     in property <DeviceEntry> device;
     in property <bool> busy;
     in property <bool> enabled;
     callback open;
     callback edit;
-    height: 60px;
-    border-radius: 6px;
-    background: touch.has-hover || root.busy ? Theme.raised : Theme.surface;
+    border-radius: Theme.radius;
+    border-width: 1px;
+    border-color: touch.has-hover || root.busy ? Theme.accent : Theme.border;
+    background: Theme.surface;
     accessible-role: button;
     accessible-label: root.device.name;
     accessible-action-default => { touch.clicked(); }
@@ -67,9 +70,38 @@ component DeviceRow inherits Rectangle {
         enabled: root.enabled;
         clicked => { root.open(); }
     }
+    Rectangle {
+        x: 1px;
+        y: 1px;
+        width: parent.width - 2px;
+        height: parent.height - 57px;
+        border-top-left-radius: Theme.radius - 1px;
+        border-top-right-radius: Theme.radius - 1px;
+        clip: true;
+        background: OverVideo.background;
+        if root.device.picture.width > 0: Image {
+            width: 100%;
+            height: 100%;
+            source: root.device.picture;
+            image-fit: cover;
+        }
+        if root.device.picture.width == 0: Path {
+            width: 48px;
+            height: 48px;
+            viewbox-width: 24;
+            viewbox-height: 24;
+            stroke: OverVideo.text-soft;
+            stroke-width: 2px;
+            opacity: 0.5;
+            commands: Icons.camera;
+        }
+    }
     HorizontalLayout {
-        padding: 10px;
-        spacing: 10px;
+        y: parent.height - self.height;
+        height: 56px;
+        padding-left: 12px;
+        padding-right: 6px;
+        spacing: 6px;
         VerticalLayout {
             horizontal-stretch: 1;
             alignment: center;
@@ -84,15 +116,19 @@ component DeviceRow inherits Rectangle {
                     : root.device.address == "" ? @tr("Through the cloud")
                     : root.device.cloud ? @tr("{} · or through the cloud", root.device.address)
                     : root.device.address;
-                color: Theme.text-soft;
+                color: root.busy ? Theme.accent : Theme.text-soft;
                 font-size: 12px;
                 overflow: elide;
             }
         }
-        Button {
-            text: @tr("Edit");
-            enabled: root.enabled;
-            clicked => { root.edit(); }
+        VerticalLayout {
+            alignment: center;
+            IconButton {
+                label: @tr("Edit");
+                icon: Icons.edit;
+                enabled: root.enabled;
+                clicked => { root.edit(); }
+            }
         }
     }
 }
@@ -135,18 +171,24 @@ component DeviceList inherits VerticalBox {
         color: Theme.text-soft;
         wrap: word-wrap;
     }
-    ScrollView {
+    list := ScrollView {
         vertical-stretch: 1;
-        VerticalLayout {
-            alignment: start;
-            spacing: 6px;
-            for device in root.devices: DeviceRow {
-                device: device;
-                busy: root.busy && device.id == root.busy-id;
-                enabled: !root.busy;
-                open => { root.open(device.id); }
-                edit => { root.edit(device.id); }
-            }
+        property <length> gap: 12px;
+        property <int> columns: max(1, floor((self.visible-width + self.gap) / (260px + self.gap)));
+        property <length> card-width: (self.visible-width - self.gap * (self.columns - 1)) / self.columns;
+        property <length> card-height: self.card-width * 9 / 16 + 56px;
+        content-width: self.visible-width;
+        content-height: ceil(root.devices.length / self.columns) * (self.card-height + self.gap);
+        for device[i] in root.devices: DeviceCard {
+            x: mod(i, list.columns) * (list.card-width + list.gap);
+            y: floor(i / list.columns) * (list.card-height + list.gap);
+            width: list.card-width;
+            height: list.card-height;
+            device: device;
+            busy: root.busy && device.id == root.busy-id;
+            enabled: !root.busy;
+            open => { root.open(device.id); }
+            edit => { root.edit(device.id); }
         }
     }
 }
@@ -418,6 +460,9 @@ export component Main inherits Window {
             : root.appearance == 2 ? ColorScheme.dark : ColorScheme.unknown;
     }
     changed appearance => { root.show-appearance(); }
+    // Whether to keep the last picture of each device.
+    in property <bool> previews;
+    callback set-wants-previews(bool);
     // Devices on the local network, for the form of a new device.
     in property <[FoundEntry]> found;
     in property <bool> searching;
@@ -669,7 +714,7 @@ export component Main inherits Window {
                 set-per-page(n) => { root.set-per-page(n); }
             }
             if root.page == Page.devices: DeviceList {
-                width: min(parent.width, 560px);
+                width: min(parent.width, 1200px);
                 height: parent.height;
                 devices: root.devices;
                 message: root.message;
@@ -690,6 +735,8 @@ export component Main inherits Window {
                 set-language(i) => { root.set-language(i); }
                 appearance: root.appearance;
                 set-appearance(i) => { root.set-appearance(i); }
+                previews: root.previews;
+                set-previews(wanted) => { root.set-wants-previews(wanted); }
                 back => { root.back(); }
             }
             if root.page == Page.form: DeviceForm {

@@ -936,3 +936,6 @@ msgstr "Câmeras"
 
 msgid "Choose a camera."
 msgstr "Escolha uma câmera."
+
+msgid "Keep the last picture of each device, for the list"
+msgstr "Guardar a última imagem de cada dispositivo, para a lista"
