@@ -192,10 +192,11 @@ With no arguments the simulator starts the 9-channel `nvr` profile (Cam 1 to Cam
 1-based channels answer RTSP 404. By default it binds and advertises `127.0.0.1`, so it
 appears only once in the app's search on the same computer. For other devices on the LAN,
 use `--bind-ip 0.0.0.0 --advertise-ip <this computer's LAN IP>`. The default simulator user
-is `admin` and password is `secret`. It can also replay a clip with
-`--clip samples/sub.h264` (Annex-B with access unit delimiters). Point the app at
-`127.0.0.1` with the HTTP port, or for the RPC2 profile at the RPC2 port (the driver probes
-HTTP first and then falls back).
+is `admin` and password is `secret`. Like the XMEye simulator, it can replay real Annex-B
+clips with `--main-clip main.h264` and `--sub-clip sub.h264` (or `--clip` for the same clip
+on both), and `--fps N` sets the replay rate. Audio is a per-channel G.711 tone (PCMA/PCMU)
+at 8 kHz. Point the app at `127.0.0.1` with the HTTP port, or for the RPC2 profile at the
+RPC2 port (the driver probes HTTP first and then falls back).
 
 ### Through the cloud
 

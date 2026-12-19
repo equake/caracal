@@ -23,7 +23,10 @@ async fn main() -> Result<()> {
     let mut bind_ip: Option<IpAddr> = None;
     let mut advertise_ip: Option<IpAddr> = None;
     let mut no_http = false;
-    let mut clip_path: Option<String> = None;
+    let mut fps: u32 = 15;
+    let mut main_clip: Option<String> = None;
+    let mut sub_clip: Option<String> = None;
+    let mut one_clip_for_both = false;
     let mut args = std::env::args().skip(1);
     while let Some(arg) = args.next() {
         match arg.as_str() {
@@ -59,19 +62,35 @@ async fn main() -> Result<()> {
             "--rtsp" => rtsp_port = args.next().context("--rtsp needs a port")?.parse()?,
             "--rpc2" => rpc2_port = args.next().context("--rpc2 needs a port")?.parse()?,
             "--no-http" => no_http = true,
-            "--clip" => clip_path = Some(args.next().context("--clip needs a path")?),
+            "--fps" => {
+                fps = args
+                    .next()
+                    .context("--fps needs a number")?
+                    .parse::<u32>()
+                    .context("fps")?
+                    .max(1);
+            }
+            "--main-clip" => main_clip = Some(args.next().context("--main-clip needs a path")?),
+            "--sub-clip" => sub_clip = Some(args.next().context("--sub-clip needs a path")?),
+            "--clip" => {
+                main_clip = Some(args.next().context("--clip needs a path")?);
+                one_clip_for_both = true;
+            }
             "--help" | "-h" => {
                 println!(
                     "usage: nvr-dahua-sim [--profile nvr|default|modern|legacy|partial|rpc2]\n\
-                     \x20                    [--channels N] [--offline 8,9]\n\
+                     \x20                    [--channels N] [--offline 8,9] [--fps N]\n\
                      \x20                    [--bind-ip ADDR] [--advertise-ip ADDR]\n\
                      \x20                    [--http PORT] [--rtsp PORT] [--rpc2 PORT] [--no-http]\n\
-                     \x20                    [--clip main.h264|main.h265]"
+                     \x20                    [--main-clip main.h264|main.h265]\n\
+                     \x20                    [--sub-clip sub.h264|sub.h265]\n\
+                     \x20                    [--clip clip.h264|clip.h265] (same for main and sub)"
                 );
                 return Ok(());
             }
-            other if !other.starts_with('-') && clip_path.is_none() => {
-                clip_path = Some(other.to_owned());
+            other if !other.starts_with('-') && main_clip.is_none() => {
+                main_clip = Some(other.to_owned());
+                one_clip_for_both = true;
             }
             other => anyhow::bail!("unknown argument: {other} (try --help)"),
         }
@@ -99,10 +118,21 @@ async fn main() -> Result<()> {
     if !offline.is_empty() {
         sim.rtsp_bad_channels = offline;
     }
-    if let Some(path) = clip_path {
+    if let Some(path) = main_clip {
         let data = std::fs::read(&path).with_context(|| format!("reading {path}"))?;
-        sim.video = Arc::new(SimClip::parse(&data, 15).with_context(|| format!("parsing {path}"))?);
+        let clip = Arc::new(SimClip::parse(&data, fps).with_context(|| format!("parsing {path}"))?);
+        sim.video = clip.clone();
+        if one_clip_for_both || sub_clip.is_none() {
+            sim.sub_video = clip;
+        }
     }
+    if let Some(path) = sub_clip {
+        let data = std::fs::read(&path).with_context(|| format!("reading {path}"))?;
+        sim.sub_video =
+            Arc::new(SimClip::parse(&data, fps).with_context(|| format!("parsing {path}"))?);
+    }
+    Arc::make_mut(&mut sim.video).fps = fps;
+    Arc::make_mut(&mut sim.sub_video).fps = fps;
     sim.rtsp_port = Some(rtsp_port);
     if sim.events.is_empty() {
         sim.events = vec![
@@ -141,10 +171,11 @@ async fn main() -> Result<()> {
 
     println!("profile: {profile}");
     println!(
-        "device: {} - {} ({} channels)",
+        "device: {} - {} ({} channels, {} fps)",
         sim.device_type,
         sim.machine_name,
-        sim.channels.len()
+        sim.channels.len(),
+        fps
     );
     println!("user: {}  password: {}", sim.username, sim.password);
     println!("bind: {bind_ip}  advertise: {advertise_ip}");

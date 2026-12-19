@@ -49,14 +49,28 @@ pub struct SimClip {
 }
 
 impl SimClip {
-    /// A small real Annex-B clip generated with ffmpeg (320x180, 15 fps, 2 s), with
-    /// parameter sets and key frames repeated, so decoders can play it.
-    pub fn synthetic(codec: SimCodec) -> Self {
+    /// Main-stream clip: a small real Annex-B stream generated with ffmpeg (640x360,
+    /// 15 fps, 2 s) with parameter sets and key frames repeated.
+    pub fn sample_main(codec: SimCodec) -> Self {
+        let data: &[u8] = match codec {
+            SimCodec::H264 => include_bytes!("../clips/main_h264.h264"),
+            SimCodec::H265 => include_bytes!("../clips/main_h265.hevc"),
+        };
+        Self::parse(data, 15).expect("embedded main simulator clip")
+    }
+
+    /// Sub-stream clip: same fixture at 320x180.
+    pub fn sample_sub(codec: SimCodec) -> Self {
         let data: &[u8] = match codec {
             SimCodec::H264 => include_bytes!("../clips/h264.h264"),
             SimCodec::H265 => include_bytes!("../clips/h265.hevc"),
         };
-        Self::parse(data, 15).expect("embedded simulator clip")
+        Self::parse(data, 15).expect("embedded sub simulator clip")
+    }
+
+    /// Kept as the old constructor name; returns the main-stream sample.
+    pub fn synthetic(codec: SimCodec) -> Self {
+        Self::sample_main(codec)
     }
 
     /// Splits an Annex-B clip into access units at its access unit delimiters.
@@ -151,7 +165,10 @@ pub struct Sim {
     /// Answers PTZ requests with 403 after a successful login, as a restricted user does.
     pub forbid_ptz: bool,
     pub ptz: Option<UnboundedSender<PtzCommand>>,
+    /// Main stream clip, used for RTSP `subtype=0`.
     pub video: Arc<SimClip>,
+    /// Sub stream clip, used for RTSP `subtype=1` and above.
+    pub sub_video: Arc<SimClip>,
     pub audio: SimAudio,
     pub events: Vec<SimEvent>,
     pub event_interval: Duration,
@@ -192,7 +209,8 @@ impl Default for Sim {
             presets: vec![],
             forbid_ptz: false,
             ptz: None,
-            video: Arc::new(SimClip::synthetic(SimCodec::H264)),
+            video: Arc::new(SimClip::sample_main(SimCodec::H264)),
+            sub_video: Arc::new(SimClip::sample_sub(SimCodec::H264)),
             audio: SimAudio::PcmAlaw,
             events: vec![
                 SimEvent { channel: 0, code: "VideoMotion", action: "Start" },
@@ -229,7 +247,8 @@ impl Sim {
             channels: vec!["Driveway".into()],
             max_remote_channels: Some(1),
             local_video_inputs: Some(1),
-            video: Arc::new(SimClip::synthetic(SimCodec::H265)),
+            video: Arc::new(SimClip::sample_main(SimCodec::H265)),
+            sub_video: Arc::new(SimClip::sample_sub(SimCodec::H265)),
             ..Default::default()
         }
     }
@@ -1048,6 +1067,8 @@ struct RtpTrack {
 async fn handle_rtsp_connection(sim: Sim, auth: AuthServer, mut tcp: TcpStream) -> io::Result<()> {
     let mut video_track: Option<RtpTrack> = None;
     let mut audio_track: Option<RtpTrack> = None;
+    let mut clip = sim.video.clone();
+    let mut channel = 1u16;
     let session = "simsession1";
     let mut playing = false;
     while !playing {
@@ -1059,9 +1080,12 @@ async fn handle_rtsp_connection(sim: Sim, auth: AuthServer, mut tcp: TcpStream) 
         match request.method.as_str() {
             "DESCRIBE" => {
                 sim.stats.rtsp_describes.fetch_add(1, Ordering::Relaxed);
-                let channel = query_value(&request.uri, "channel")
+                channel = query_value(&request.uri, "channel")
                     .and_then(|v| v.parse::<u16>().ok())
                     .unwrap_or(1);
+                let subtype = query_value(&request.uri, "subtype")
+                    .and_then(|v| v.parse::<u8>().ok())
+                    .unwrap_or(0);
                 if sim.rtsp_bad_channels.contains(&channel)
                     || channel == 0
                     || channel as usize > sim.channels.len().max(1)
@@ -1070,7 +1094,8 @@ async fn handle_rtsp_connection(sim: Sim, auth: AuthServer, mut tcp: TcpStream) 
                         .await?;
                     continue;
                 }
-                let sdp = build_sdp(&sim);
+                clip = if subtype == 0 { sim.video.clone() } else { sim.sub_video.clone() };
+                let sdp = build_sdp(&sim, &clip);
                 write_rtsp_response(
                     &mut tcp,
                     200,
@@ -1162,11 +1187,11 @@ async fn handle_rtsp_connection(sim: Sim, auth: AuthServer, mut tcp: TcpStream) 
         timestamp: 0,
         ssrc: 0x22222222,
     }));
-    stream_rtp(sim, tcp, session.to_owned(), video_track, audio_track).await
+    stream_rtp(sim, clip, channel, tcp, session.to_owned(), video_track, audio_track).await
 }
 
-fn build_sdp(sim: &Sim) -> String {
-    let (video_pt, video_name) = match sim.video.codec {
+fn build_sdp(sim: &Sim, clip: &SimClip) -> String {
+    let (video_pt, video_name) = match clip.codec {
         SimCodec::H264 => (96, "H264"),
         SimCodec::H265 => (98, "H265"),
     };
@@ -1190,11 +1215,15 @@ a=control:trackID=0\r\n"
 
 async fn stream_rtp(
     sim: Sim,
+    clip: Arc<SimClip>,
+    rtsp_channel: u16,
     tcp: TcpStream,
     session: String,
     mut video: RtpTrack,
     mut audio: Option<RtpTrack>,
 ) -> io::Result<()> {
+    // Channels are not in phase on real devices.
+    tokio::time::sleep(Duration::from_millis(u64::from(rtsp_channel.saturating_sub(1)) * 7)).await;
     let (read_half, write_half) = tcp.into_split();
     let write_half = Arc::new(tokio::sync::Mutex::new(write_half));
     let stop = Arc::new(AtomicBool::new(false));
@@ -1226,14 +1255,19 @@ async fn stream_rtp(
         })
     };
 
-    let frame_interval = Duration::from_millis(1000 / u64::from(sim.video.fps.max(1)));
+    let fps = clip.fps.max(1);
+    let frame_interval = Duration::from_millis(1000 / u64::from(fps));
+    // A tone at 8000 samples per second, higher for each channel, as in dvrip-sim.
+    let pitch = 220.0 + 55.0 * f32::from(rtsp_channel.saturating_sub(1));
+    let mut audio_sample = 0u32;
+    let mut audio_due = 0u32;
     let mut frame_index = 0usize;
     'outer: loop {
         if stop.load(Ordering::Relaxed) {
             break;
         }
-        let frame = &sim.video.frames[frame_index % sim.video.frames.len()];
-        let packets = video_packets(&sim.video, frame, &mut video);
+        let frame = &clip.frames[frame_index % clip.frames.len()];
+        let packets = video_packets(&clip, frame, &mut video);
         for packet in packets {
             if stop.load(Ordering::Relaxed) {
                 break 'outer;
@@ -1248,29 +1282,26 @@ async fn stream_rtp(
                 break 'outer;
             }
         }
+        audio_due += 8000 / fps;
         if let Some(track) = audio.as_mut() {
-            let samples: Vec<u8> = vec![
-                match sim.audio {
-                    SimAudio::PcmAlaw => 0xd5,
-                    SimAudio::PcmMulaw => 0xff,
-                    SimAudio::None => 0,
+            while audio_due >= 320 {
+                audio_due -= 320;
+                let samples = tone(&mut audio_sample, pitch, sim.audio, 320);
+                let payload_type = match sim.audio {
+                    SimAudio::PcmAlaw => 8,
+                    SimAudio::PcmMulaw => 0,
+                    SimAudio::None => 8,
                 };
-                160
-            ];
-            let payload_type = match sim.audio {
-                SimAudio::PcmAlaw => 8,
-                SimAudio::PcmMulaw => 0,
-                SimAudio::None => 8,
-            };
-            let packet = audio_packet(track, payload_type, &samples, true);
-            let mut out = Vec::with_capacity(4 + packet.len());
-            out.push(b'$');
-            out.push(track.channel);
-            out.extend_from_slice(&(packet.len() as u16).to_be_bytes());
-            out.extend_from_slice(&packet);
-            let mut write = write_half.lock().await;
-            if write.write_all(&out).await.is_err() {
-                break;
+                let packet = audio_packet(track, payload_type, &samples, false);
+                let mut out = Vec::with_capacity(4 + packet.len());
+                out.push(b'$');
+                out.push(track.channel);
+                out.extend_from_slice(&(packet.len() as u16).to_be_bytes());
+                out.extend_from_slice(&packet);
+                let mut write = write_half.lock().await;
+                if write.write_all(&out).await.is_err() {
+                    break 'outer;
+                }
             }
         }
         frame_index += 1;
@@ -1431,8 +1462,44 @@ fn video_packets(clip: &SimClip, frame: &[u8], track: &mut RtpTrack) -> Vec<Vec<
 
 fn audio_packet(track: &mut RtpTrack, payload_type: u8, data: &[u8], marker: bool) -> Vec<u8> {
     let packet = build_rtp(track, payload_type, marker, data);
-    track.timestamp = track.timestamp.wrapping_add(160);
+    track.timestamp = track.timestamp.wrapping_add(data.len() as u32);
     packet
+}
+
+/// Generates a G.711 tone chunk at 8000 samples per second, matching dvrip-sim's
+/// per-channel audio pattern.
+fn tone(sample: &mut u32, pitch: f32, codec: SimAudio, count: usize) -> Vec<u8> {
+    let mut out = Vec::with_capacity(count);
+    for _ in 0..count {
+        let i = *sample;
+        *sample = sample.wrapping_add(1);
+        let t = (i % 8000) as f32 / 8000.0;
+        let value = (t * pitch * std::f32::consts::TAU).sin() * 0.25;
+        match codec {
+            SimAudio::PcmAlaw => out.push(alaw(value)),
+            SimAudio::PcmMulaw => out.push(mulaw(value)),
+            SimAudio::None => out.push(0),
+        }
+    }
+    out
+}
+
+/// G.711 A-law, by its formula (same as dvrip-sim).
+fn alaw(sample: f32) -> u8 {
+    const A: f32 = 87.6;
+    let x = sample.abs();
+    let compressed = if x < 1.0 / A { A * x } else { 1.0 + (A * x).ln() } / (1.0 + A.ln());
+    let sign = if sample >= 0.0 { 0x80 } else { 0 };
+    (sign | (compressed * 127.0) as u8) ^ 0x55
+}
+
+/// G.711 mu-law for the PCMU audio option.
+fn mulaw(sample: f32) -> u8 {
+    const MU: f32 = 255.0;
+    let sign = if sample >= 0.0 { 0xFF } else { 0x7F };
+    let x = sample.abs().min(1.0);
+    let magnitude = ((1.0 + MU * x).ln() / (1.0 + MU).ln() * 127.0).round() as u8;
+    sign ^ magnitude
 }
 
 fn build_rtp(track: &mut RtpTrack, payload_type: u8, marker: bool, payload: &[u8]) -> Vec<u8> {
