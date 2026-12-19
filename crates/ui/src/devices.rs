@@ -253,6 +253,9 @@ impl Devices {
             Page::Viewer if window.get_showing_details() => window.set_showing_details(false),
             Page::Viewer if window.get_arranging() => window.set_arranging(false),
             Page::Viewer if window.get_showing_alarms() => window.set_showing_alarms(false),
+            Page::Viewer if window.global::<crate::Recordings>().get_cutting() => {
+                window.global::<crate::Recordings>().set_cutting(false);
+            }
             Page::Viewer if window.global::<crate::Recordings>().get_showing() => {
                 window.global::<crate::Recordings>().set_showing(false);
             }
@@ -1028,7 +1031,16 @@ mod tests {
         async fn next(&mut self) -> Result<Option<Event>, Error> {
             match self.0.pop() {
                 Some((i, kind)) => {
-                    Ok(Some(Event { channel: Some(ChannelId(i)), kind, active: true }))
+                    let at = nvr_device::DateTime {
+                        year: 2026,
+                        month: 1,
+                        day: 2,
+                        hour: 12,
+                        minute: 30,
+                        second: 0,
+                    };
+                    let (channel, at) = (Some(ChannelId(i)), Some(at));
+                    Ok(Some(Event { channel, kind, active: true, at }))
                 }
                 None => std::future::pending().await,
             }
@@ -1446,6 +1458,17 @@ mod tests {
         find("Cam 4 Motion").unwrap().invoke_accessible_default_action();
         let focused = w.get_focused();
         assert_eq!((focused.name.as_str(), focused.alarm.as_str()), ("Cam 4", "Motion"));
+        // What was recorded then, from a little before.
+        let recordings = w.global::<crate::Recordings>();
+        until("the recording", || recordings.get_replaying()).await;
+        assert_eq!(recordings.get_clock(), "12:29:55");
+        assert_eq!(recordings.get_track().row_count(), 2);
+        assert!(recordings.get_now() < 0.0, "no day chosen in the calendar");
+        // Or the camera as it is now.
+        w.set_showing_alarms(true);
+        until("the live button", || find("See the camera live").is_some()).await;
+        find("See the camera live").unwrap().invoke_accessible_default_action();
+        until("live", || !recordings.get_replaying()).await;
         w.set_showing_alarms(true);
         assert!(w.invoke_back_key() && !w.get_showing_alarms());
         w.invoke_select(-1);
@@ -1483,26 +1506,35 @@ mod tests {
         find("12:00:00 – 18:00:00 Motion · 10 MB").unwrap().invoke_accessible_default_action();
         assert!(recordings.get_replaying());
         assert_eq!(recordings.get_playing(), 1);
-        assert_eq!(
-            (recordings.get_file_from().as_str(), recordings.get_file_to().as_str()),
-            ("12:00:00", "18:00:00")
-        );
+        assert!(recordings.get_same_day());
         recordings.invoke_pause();
         assert!(recordings.get_paused());
         recordings.invoke_faster();
         recordings.invoke_faster();
         assert_eq!(recordings.get_speed(), 4);
         let clock = || format!(" {}", recordings.get_clock());
-        recordings.invoke_seek(0.5);
-        assert!(clock().ends_with(" 15:00:00"), "{}", clock());
-        assert_eq!(recordings.get_position(), 0.5);
+        recordings.invoke_go(0.625);
+        assert!(clock().ends_with(" 14:59:59"), "{}", clock());
+        assert!(recordings.get_paused(), "still");
         // Taps in a row add up, and the device is asked once.
         recordings.invoke_skip(-1800);
         recordings.invoke_skip(-1800);
-        assert!(clock().ends_with(" 14:00:00"), "{}", clock());
-        assert_eq!(recordings.get_position(), 0.5, "not yet");
-        until("the skip", || recordings.get_position() < 0.5).await;
-        assert!(clock().ends_with(" 14:00:00"), "{}", clock());
+        assert!(clock().ends_with(" 13:59:59"), "{}", clock());
+        assert!(recordings.get_track_now() > 0.62, "not yet");
+        until("the skip", || recordings.get_track_now() < 0.62).await;
+        assert!(clock().ends_with(" 13:59:59"), "{}", clock());
+        // The only motion is where this file starts.
+        assert!(find("Next motion").is_some());
+        recordings.invoke_motion(false);
+        assert!(clock().ends_with(" 12:00:00"), "{}", clock());
+        // A clip: 30 seconds at first, then to what is shown.
+        find("Download a clip").unwrap().invoke_accessible_default_action();
+        assert!(recordings.get_cutting());
+        recordings.invoke_go(0.75 - 0.125);
+        recordings.invoke_cut_here(false);
+        let seconds = (recordings.get_cut_to() - recordings.get_cut_from()) * 86_400.0;
+        assert!((seconds - 10_814.0).abs() < 2.0, "{seconds}");
+        assert!(w.invoke_back_key() && !recordings.get_cutting());
         // The day's timeline: in a file, or else in the next one.
         recordings.invoke_jump(0.1);
         assert_eq!(recordings.get_playing(), 0);
@@ -1518,6 +1550,9 @@ mod tests {
         });
         rx.await.unwrap();
         assert_eq!(recordings.get_playing(), 1, "the last file of the day");
+        // The calendar goes elsewhere, what plays does not.
+        find("Previous month").unwrap().invoke_accessible_default_action();
+        assert!(recordings.get_now() < 0.0 && recordings.get_track_now() > 0.0);
         assert!(w.invoke_back_key() && !recordings.get_showing());
         assert!(w.invoke_back_key() && !recordings.get_replaying(), "back to live");
         assert_eq!(recordings.get_playing(), -1);

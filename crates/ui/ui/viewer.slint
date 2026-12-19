@@ -16,6 +16,7 @@ export struct Tile {
 }
 
 export struct AlarmEntry {
+    id: int,
     // Position in the device's own list, or -1 for the device itself.
     channel: int,
     name: string,
@@ -854,7 +855,9 @@ component CameraSettings inherits Rectangle {
 component AlarmList inherits Rectangle {
     in property <[AlarmEntry]> alarms;
     in property <string> problem;
+    // The camera, live, or what was recorded then.
     callback open(/* channel */ int);
+    callback play(/* id */ int);
     background: #181b1e;
 
     VerticalLayout {
@@ -878,7 +881,9 @@ component AlarmList inherits Rectangle {
                 accessible-action-default => { touch.clicked(); }
                 touch := TouchArea {
                     enabled: alarm.channel >= 0;
-                    clicked => { root.open(alarm.channel); }
+                    clicked => {
+                        if (Recordings.can) { root.play(alarm.id); } else { root.open(alarm.channel); }
+                    }
                 }
                 Rectangle {
                     x: 0;
@@ -886,8 +891,16 @@ component AlarmList inherits Rectangle {
                     height: 36px;
                     background: alarm.active ? #f0a030 : #3d444b;
                 }
+                if Recordings.can && alarm.channel >= 0: IconButton {
+                    x: parent.width - self.width;
+                    height: parent.height;
+                    label: @tr("See the camera live");
+                    icon: "M 4 12 A 8 8 0 0 1 20 12 M 8 12 A 4 4 0 0 1 16 12 M 12 12 L 12 20";
+                    clicked => { root.open(alarm.channel); }
+                }
                 VerticalLayout {
                     padding-left: 12px;
+                    padding-right: Recordings.can ? 44px : 0px;
                     alignment: center;
                     Text {
                         text: alarm.name + "  ·  " + alarm.what;
@@ -949,7 +962,8 @@ component CameraButtons inherits HorizontalLayout {
         checked: Recordings.showing;
         clicked => { root.show-recordings(); }
     }
-    if root.can-move: IconButton {
+    // What was recorded cannot be moved.
+    if root.can-move && !Recordings.replaying: IconButton {
         label: @tr("Move the camera");
         icon: "M 12 3 L 12 21 M 3 12 L 21 12 M 9 6 L 12 3 L 15 6 M 9 18 L 12 21 L 15 18 M 6 9 L 3 12 L 6 15 M 18 9 L 21 12 L 18 15";
         checked: root.moving;
@@ -1155,7 +1169,9 @@ export component Viewer inherits Rectangle {
                 pointer-moved => { if (root.immersive) { root.show-hint(); } }
               }
               // Hidden things still take room in a layout.
-              if Recordings.replaying && root.enlarged >= 0 && (!root.immersive || root.hint) && (!root.panel || root.width > 700px): PlaybackBar {}
+              if Recordings.replaying && root.enlarged >= 0 && (!root.immersive || root.hint) && (!root.panel || root.width > 700px): PlaybackBar {
+                  wide: root.width - (root.panel ? root.panel-width : 0px) >= 640px;
+              }
             }
             if Recordings.showing && root.enlarged >= 0: RecordingList {
                 width: root.panel-width;
@@ -1167,6 +1183,10 @@ export component Viewer inherits Rectangle {
                 open(channel) => {
                     if (root.width <= 700px) { root.showing-alarms = false; }
                     root.open-alarm(channel);
+                }
+                play(id) => {
+                    if (root.width <= 700px) { root.showing-alarms = false; }
+                    Recordings.play-event(id);
                 }
             }
             if root.arranging && root.configuring: CameraSettings {
@@ -1208,7 +1228,7 @@ export component Viewer inherits Rectangle {
             }
         }
     }
-    if root.moving && root.can-move && root.enlarged >= 0 && !root.panel: MotorPad {
+    if root.moving && root.can-move && root.enlarged >= 0 && !root.panel && !Recordings.replaying: MotorPad {
         x: root.width - self.width - 12px;
         y: root.height - self.height - 12px;
         zooms: root.has-zoom;

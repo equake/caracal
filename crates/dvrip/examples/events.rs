@@ -24,7 +24,8 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             let channel = alarm.channel.map_or("-".into(), |c| (c + 1).to_string());
             let what = if alarm.active { "start" } else { "stop" };
             let at = start.elapsed().as_secs();
-            println!("{at:>4} s  channel {channel}  {}  {what}", alarm.event);
+            let told = alarm.at.unwrap_or_default();
+            println!("{at:>4} s  channel {channel}  {}  {what}  {told}", alarm.event);
         }
         println!("closed by the device");
         Ok::<_, nvr_dvrip::Error>(())

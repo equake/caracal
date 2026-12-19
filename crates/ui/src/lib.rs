@@ -127,7 +127,10 @@ fn connect_viewer(window: &Main, player: &Rc<RefCell<Player>>, save_picture: Sav
         let (player, window) = (player.clone(), window.as_weak());
         move |channel| {
             if let (Some(window), Ok(channel)) = (window.upgrade(), usize::try_from(channel)) {
-                player.borrow_mut().open_channel(&window, channel);
+                let mut player = player.borrow_mut();
+                // Live, also if a recording of the same camera plays.
+                player.set_replay(&window, None);
+                player.open_channel(&window, channel);
             }
         }
     });

@@ -32,6 +32,8 @@ const MEASURE_MAX: i64 = 12;
 /// A device can hang up during a long pause.
 const RETRIES: u32 = 3;
 const NO_CLOCK: i64 = i64::MIN;
+/// Pictures shown of where a paused recording starts: decoders may keep the first.
+const PREVIEW: u64 = 3;
 /// Seconds, as they pass, before the end of a recording to ask for the next one, which
 /// takes time.
 const AHEAD: i64 = 5;
@@ -338,7 +340,8 @@ impl Session {
             if !started {
                 continue;
             }
-            while pace.paused.load(Ordering::Relaxed) {
+            // A few even so, for a picture of where it is.
+            while shown >= PREVIEW && pace.paused.load(Ordering::Relaxed) {
                 tokio::time::sleep(Duration::from_millis(50)).await;
                 self.due = Instant::now();
             }

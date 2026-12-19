@@ -33,6 +33,8 @@ export global Texts {
     public pure function kind-manual() -> string { @tr("Manual") }
     public pure function kind-other() -> string { @tr("Recording") }
     public pure function cannot-find-recordings(e: string) -> string { @tr("Could not search the recordings. {}", e) }
+    public pure function not-recorded() -> string { @tr("There is no recording of this moment, or not yet. This is live.") }
+    public pure function nothing-between() -> string { @tr("Nothing was recorded between these times.") }
     public pure function copy-saved() -> string { @tr("A copy of the settings was saved.") }
     public pure function cannot-copy(e: string) -> string { @tr("Could not make a copy. {}", e) }
     public pure function cannot-compare(e: string) -> string { @tr("Could not compare it with the device. {}", e) }

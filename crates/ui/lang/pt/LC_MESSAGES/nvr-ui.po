@@ -808,9 +808,6 @@ msgstr "Pausar"
 msgid "Play"
 msgstr "Reproduzir"
 
-msgid "Position"
-msgstr "Posição"
-
 msgid "Speed"
 msgstr "Velocidade"
 
@@ -819,9 +816,6 @@ msgstr "O aparelho não enviou vídeo desta gravação."
 
 msgid "Download"
 msgstr "Baixar"
-
-msgid "Download this file"
-msgstr "Baixar este arquivo"
 
 msgid "Downloading {}"
 msgstr "Baixando {}"
@@ -870,3 +864,42 @@ msgstr "Ele está na etiqueta do aparelho, ou conecte uma vez pela rede local pa
 
 msgid "Address on the local network (optional)"
 msgstr "Endereço na rede local (opcional)"
+
+msgid "Timeline"
+msgstr "Linha do tempo"
+
+msgid "Start of the clip"
+msgstr "Início do trecho"
+
+msgid "End of the clip"
+msgstr "Fim do trecho"
+
+msgid "Download a clip"
+msgstr "Baixar um trecho"
+
+msgid "See more of the day"
+msgstr "Ver mais do dia"
+
+msgid "See less, in detail"
+msgstr "Ver menos, com detalhe"
+
+msgid "Previous motion"
+msgstr "Movimento anterior"
+
+msgid "Next motion"
+msgstr "Próximo movimento"
+
+msgid "Start here"
+msgstr "Início aqui"
+
+msgid "End here"
+msgstr "Fim aqui"
+
+msgid "See the camera live"
+msgstr "Ver a câmera ao vivo"
+
+msgid "There is no recording of this moment, or not yet. This is live."
+msgstr "Não há gravação deste momento, ou ainda não. Esta é a imagem ao vivo."
+
+msgid "Nothing was recorded between these times."
+msgstr "Nada foi gravado entre estes horários."
