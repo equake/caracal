@@ -12,7 +12,7 @@ use slint::{
 };
 
 const SIZES: [(u32, u32); 4] = [(1280, 720), (1024, 768), (400, 850), (850, 400)];
-const SCENES: [&str; 12] = [
+const SCENES: [&str; 14] = [
     "devices",
     "form",
     "grid",
@@ -24,6 +24,8 @@ const SCENES: [&str; 12] = [
     "cameras",
     "recordings",
     "playing",
+    "playing-full",
+    "cutting-full",
     "settings",
 ];
 
@@ -216,7 +218,7 @@ fn scene(w: &Main, name: &str) {
             recordings(w);
             w.set_section(Section::Recordings);
         }
-        "playing" => {
+        "playing" | "playing-full" | "cutting-full" => {
             enlarged(w);
             recordings(w);
             r.set_replaying(true);
@@ -225,6 +227,12 @@ fn scene(w: &Main, name: &str) {
             r.set_track_now(0.5142);
             r.set_first_motion(0.3);
             r.set_last_motion(0.5);
+            w.set_immersive(name != "playing");
+            if name == "cutting-full" {
+                r.set_cut_from(0.505);
+                r.set_cut_to(0.52);
+                r.set_cutting(true);
+            }
         }
         _ => {}
     }

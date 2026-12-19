@@ -1377,6 +1377,8 @@ export component Viewer inherits Rectangle {
     property <bool> stacked: !root.wide && !root.bare && root.enlarged >= 0
         && root.height > root.width * 1.2;
     background: root.bare ? black : transparent;
+    // Where the bar with the sections comes over the picture.
+    property <length> foot: root.quiet ? 56px : 0px;
     property <length> panel-width: root.wide ? 360px : root.width;
 
     // Of the camera now enlarged.
@@ -1414,6 +1416,7 @@ export component Viewer inherits Rectangle {
     // Away from an enlarged camera, where there is no bar with it.
     property <bool> back-button: root.hint && root.enlarged >= 0
         && (root.quiet || (root.immersive && root.shown > 1));
+    property <bool> over-bar;
     function show-hint() {
         root.hint = true;
         hide.restart();
@@ -1431,7 +1434,9 @@ export component Viewer inherits Rectangle {
         interval: 3s;
         running: root.hint;
         // Not from under the pointer.
-        triggered => { if (!over.has-hover) { root.hint = false; } }
+        triggered => {
+            if (!over.has-hover && !(root.over-bar && Recordings.replaying)) { root.hint = false; }
+        }
     }
 
     HorizontalLayout {
@@ -1530,7 +1535,7 @@ export component Viewer inherits Rectangle {
                         }
                         if root.moving && root.can-move && root.enlarged >= 0 && !root.covered && !Recordings.replaying: MotorPad {
                             x: parent.width - self.width - 12px;
-                            y: parent.height - self.height - 12px;
+                            y: parent.height - self.height - 12px - root.foot;
                             zooms: root.has-zoom;
                             focuses: root.has-focus;
                             diagonals: root.has-diagonals;
@@ -1539,6 +1544,20 @@ export component Viewer inherits Rectangle {
                             begin(d) => { root.start-move(d); }
                             finish(d) => { root.stop-move(d); }
                             go-to(n) => { root.go-to(n); }
+                        }
+                        // Over the picture, which keeps its size as this comes and goes.
+                        if root.bare && Recordings.replaying && root.enlarged >= 0 && !root.covered: TouchArea {
+                            visible: root.hint;
+                            x: 8px;
+                            y: parent.height - self.height - 8px - root.foot;
+                            width: parent.width - 16px;
+                            height: floating.preferred-height;
+                            init => { root.over-bar = false; }
+                            changed has-hover => {
+                                root.over-bar = self.has-hover;
+                                root.show-hint();
+                            }
+                            floating := PlaybackBar { wide: parent.width >= 640px; }
                         }
                         if root.shown == 0: Status { text: @tr("No cameras to show."); }
                         if root.back-button: Rectangle {
@@ -1625,7 +1644,7 @@ export component Viewer inherits Rectangle {
                         take-picture => { root.take-picture(); }
                     }
                     // Hidden things still take room in a layout.
-                    if Recordings.replaying && root.enlarged >= 0 && !root.stacked && !root.covered && (!root.bare || root.hint): PlaybackBar {
+                    if Recordings.replaying && root.enlarged >= 0 && !root.stacked && !root.covered && !root.bare: PlaybackBar {
                         wide: root.width - (root.wide && !root.immersive ? 88px : 0px) - (root.panel ? root.panel-width : 0px) >= 640px;
                     }
                 }
@@ -1689,7 +1708,7 @@ export component Viewer inherits Rectangle {
                     set-per-page(n) => { root.set-per-page(n); }
                 }
             }
-            if !root.wide && !root.immersive && (!root.quiet || root.hint): BottomBar {
+            if !root.wide && !root.bare: BottomBar {
                 current: root.current;
                 has-events: root.has-alarms;
                 new-events: root.unseen-alarms;
@@ -1698,5 +1717,15 @@ export component Viewer inherits Rectangle {
                 go(to) => { root.go(to); }
             }
         }
+    }
+    // Over the picture, which keeps its size as this comes and goes.
+    if root.quiet && root.hint: BottomBar {
+        y: parent.height - self.height;
+        current: root.current;
+        has-events: root.has-alarms;
+        new-events: root.unseen-alarms;
+        has-cameras: root.channels.length > 0;
+        camera-dot: root.weak-password && root.has-details;
+        go(to) => { root.go(to); }
     }
 }

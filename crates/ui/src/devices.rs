@@ -1795,6 +1795,29 @@ mod tests {
         assert!(find("Next motion").is_some());
         recordings.invoke_motion(false);
         assert!(clock().ends_with(" 12:00:00"), "{}", clock());
+        // With nothing else on screen, the bar stays for as long as the pointer is over it.
+        w.set_immersive(true);
+        until("the bar", || find("Full screen").is_none() && find("Play").is_some()).await;
+        let play = find("Play").unwrap();
+        let (at, size) = (play.absolute_position(), play.size());
+        let position =
+            slint::LogicalPosition::new(at.x + size.width / 2.0, at.y + size.height / 2.0);
+        let button = slint::platform::PointerEventButton::Left;
+        let send = |event| w.window().dispatch_event(event);
+        send(slint::platform::WindowEvent::PointerMoved { position });
+        let (tx, rx) = tokio::sync::oneshot::channel();
+        slint::Timer::single_shot(Duration::from_millis(3300), move || {
+            let _ = tx.send(());
+        });
+        rx.await.unwrap();
+        for _ in 0..2 {
+            let before = recordings.get_paused();
+            send(slint::platform::WindowEvent::PointerPressed { position, button });
+            send(slint::platform::WindowEvent::PointerReleased { position, button });
+            assert_ne!(recordings.get_paused(), before);
+        }
+        w.set_immersive(false);
+        until("the sections", || find("Recordings").is_some()).await;
         // A clip: 30 seconds at first, then to what is shown.
         find("Download a clip").unwrap().invoke_accessible_default_action();
         assert!(recordings.get_cutting());

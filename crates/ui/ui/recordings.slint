@@ -1,6 +1,6 @@
 // What the device recorded from the enlarged camera: a calendar, the day and its files.
 
-import { Icons, Theme } from "theme.slint";
+import { Icons, OverVideo, Shape, Theme } from "theme.slint";
 import { Button, ListView } from "std-widgets.slint";
 import { IconButton, Message } from "common.slint";
 
@@ -352,6 +352,16 @@ export component RecordingList inherits Rectangle {
 }
 
 // Keeps its place while something inside it is dragged.
+// The colours of what is in the playback bar, which may be over the picture.
+global Bar {
+    out property <color> text: Shape.bare ? OverVideo.text : Theme.text;
+    out property <color> text-soft: Shape.bare ? OverVideo.text-soft : Theme.text-soft;
+    out property <color> raised: Shape.bare ? OverVideo.hover : Theme.raised;
+    out property <color> pressed: Shape.bare ? OverVideo.pressed : Theme.pressed;
+    out property <color> left-out: (Shape.bare ? OverVideo.background : Theme.surface).with-alpha(0.7);
+    out property <color> now: Shape.bare ? OverVideo.text : Theme.error;
+}
+
 component Handle inherits Rectangle {
     in property <string> label;
     in property <length> line;
@@ -362,14 +372,14 @@ component Handle inherits Rectangle {
     accessible-label: root.label;
     Rectangle {
         width: 3px;
-        background: Theme.text;
+        background: Bar.text;
     }
     Rectangle {
         y: 0;
         width: 14px;
         height: 18px;
         border-radius: 4px;
-        background: Theme.text;
+        background: Bar.text;
     }
     touch := TouchArea {
         mouse-cursor: ew-resize;
@@ -442,7 +452,7 @@ component Timeline inherits Rectangle {
         y: 0;
         height: root.strip;
         border-radius: 3px;
-        background: Theme.raised;
+        background: Bar.raised;
         clip: true;
         for span in Recordings.track: Rectangle {
             x: root.place(span.from);
@@ -453,12 +463,12 @@ component Timeline inherits Rectangle {
         if Recordings.cutting: Rectangle {
             x: 0;
             width: max(0px, root.place(Recordings.cut-from));
-            background: Theme.surface.with-alpha(0.7);
+            background: Bar.left-out;
         }
         if Recordings.cutting: Rectangle {
             x: root.place(Recordings.cut-to);
             width: max(0px, root.width - self.x);
-            background: Theme.surface.with-alpha(0.7);
+            background: Bar.left-out;
         }
     }
     for i in floor(root.span * 1440 / root.step) + 1: Rectangle {
@@ -468,13 +478,13 @@ component Timeline inherits Rectangle {
         y: root.strip;
         width: 1px;
         height: 4px;
-        background: Theme.text-faint;
+        background: Bar.text-soft;
         Text {
             // Whole at both ends of the day.
             x: clamp(-self.width / 2, -parent.x, root.width - parent.x - self.width);
             y: 3px;
             text: Recordings.two(floor(parent.minute / 60)) + ":" + Recordings.two(mod(parent.minute, 60));
-            color: Theme.text-soft;
+            color: Bar.text-soft;
             font-size: 11px;
         }
     }
@@ -483,7 +493,7 @@ component Timeline inherits Rectangle {
         y: 0;
         width: 2px;
         height: root.strip;
-        background: Theme.error;
+        background: Bar.now;
     }
     pinch := ScaleRotateGestureHandler {
         property <float> start;
@@ -549,30 +559,34 @@ component ViewButtons inherits HorizontalLayout {
     callback zoom(float);
     spacing: 4px;
     IconButton {
+        over-video: Shape.bare;
         label: @tr("Back to live");
         icon: Icons.live;
         clicked => { Recordings.live(); }
     }
     Text {
         text: Recordings.clock;
-        color: Theme.text;
+        color: Bar.text;
         vertical-alignment: center;
         horizontal-stretch: 1;
         horizontal-alignment: center;
         overflow: elide;
     }
     IconButton {
+        over-video: Shape.bare;
         label: @tr("Download a clip");
         icon: "M 4 5 L 18 17 M 4 19 L 18 7 M 20 18 A 2 2 0 1 1 19.9 17 M 20 6 A 2 2 0 1 1 19.9 5";
         checked: Recordings.cutting;
         clicked => { Recordings.start-cut(); }
     }
     IconButton {
+        over-video: Shape.bare;
         label: @tr("See more of the day");
         icon: "M 10 4 A 6 6 0 1 1 9.9 4 M 14.5 14.5 L 20 20 M 7 10 L 13 10";
         clicked => { root.zoom(2); }
     }
     IconButton {
+        over-video: Shape.bare;
         label: @tr("See less, in detail");
         icon: "M 10 4 A 6 6 0 1 1 9.9 4 M 14.5 14.5 L 20 20 M 7 10 L 13 10 M 10 7 L 10 13";
         clicked => { root.zoom(0.5); }
@@ -583,6 +597,7 @@ component PaceButtons inherits HorizontalLayout {
     spacing: 4px;
     alignment: center;
     IconButton {
+        over-video: Shape.bare;
         label: @tr("Previous motion");
         icon: "M 6 5 L 6 19 M 19 5 L 10 12 L 19 19 Z";
         // As taps soon after the start of one go to the one before.
@@ -590,21 +605,25 @@ component PaceButtons inherits HorizontalLayout {
         clicked => { Recordings.motion(false); }
     }
     IconButton {
+        over-video: Shape.bare;
         label: @tr("Back 10 seconds");
         icon: "M 11 6 L 5 12 L 11 18 M 19 6 L 13 12 L 19 18";
         clicked => { Recordings.skip(-10); }
     }
     IconButton {
+        over-video: Shape.bare;
         label: Recordings.paused ? @tr("Play") : @tr("Pause");
         icon: Recordings.paused ? "M 8 5 L 19 12 L 8 19 Z" : "M 8 5 L 8 19 M 16 5 L 16 19";
         clicked => { Recordings.pause(); }
     }
     IconButton {
+        over-video: Shape.bare;
         label: @tr("Forward 10 seconds");
         icon: "M 5 6 L 11 12 L 5 18 M 13 6 L 19 12 L 13 18";
         clicked => { Recordings.skip(10); }
     }
     IconButton {
+        over-video: Shape.bare;
         label: @tr("Next motion");
         icon: "M 18 5 L 18 19 M 5 5 L 14 12 L 5 19 Z";
         enabled: Recordings.last-motion > Recordings.track-now;
@@ -613,7 +632,7 @@ component PaceButtons inherits HorizontalLayout {
     Rectangle {
         width: 48px;
         border-radius: 4px;
-        background: speed-touch.pressed ? Theme.pressed : speed-touch.has-hover ? Theme.raised : transparent;
+        background: speed-touch.pressed ? Bar.pressed : speed-touch.has-hover ? Bar.raised : transparent;
         accessible-role: button;
         accessible-label: @tr("Speed");
         accessible-value: Recordings.speed + "×";
@@ -623,7 +642,7 @@ component PaceButtons inherits HorizontalLayout {
         }
         Text {
             text: Recordings.speed + "×";
-            color: Theme.text;
+            color: Bar.text;
             horizontal-alignment: center;
             vertical-alignment: center;
         }
@@ -648,6 +667,7 @@ component CutButtons inherits HorizontalLayout {
         clicked => { Recordings.download-cut(); }
     }
     IconButton {
+        over-video: Shape.bare;
         label: @tr("Cancel");
         icon: Icons.close;
         clicked => { Recordings.cutting = false; }
@@ -658,18 +678,20 @@ component CutText inherits Text {
     height: 24px;
     text: Recordings.time(Recordings.cut-from) + " – " + Recordings.time(Recordings.cut-to)
         + "  ·  " + Recordings.length-of(Recordings.cut-to - Recordings.cut-from);
-    color: Theme.text;
+    color: Bar.text;
     vertical-alignment: center;
     horizontal-alignment: center;
     overflow: elide;
 }
 
-// Under the picture of a recording being played.
+// Under the picture of a recording being played or, when there is nothing else on screen,
+// over it.
 export component PlaybackBar inherits Rectangle {
     // Room for all the buttons in a row.
     in property <bool> wide;
     vertical-stretch: 0;
-    background: Theme.surface;
+    border-radius: Shape.bare ? Theme.radius : 0px;
+    background: Shape.bare ? OverVideo.shade : Theme.surface;
     VerticalLayout {
         padding: 8px;
         padding-bottom: 4px;
