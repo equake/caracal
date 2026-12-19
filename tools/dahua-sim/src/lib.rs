@@ -49,28 +49,14 @@ pub struct SimClip {
 }
 
 impl SimClip {
-    /// A synthetic Annex-B stream with parameter sets and an IDR key frame.
+    /// A small real Annex-B clip generated with ffmpeg (320x180, 15 fps, 2 s), with
+    /// parameter sets and key frames repeated, so decoders can play it.
     pub fn synthetic(codec: SimCodec) -> Self {
-        let frames = match codec {
-            SimCodec::H264 => vec![
-                vec![
-                    0, 0, 0, 1, 0x67, 0x42, 0x00, 0x1f, // SPS
-                    0, 0, 0, 1, 0x68, 0xce, 0x3c, 0x80, // PPS
-                    0, 0, 0, 1, 0x65, 0x88, 0x84, 0x21, // IDR
-                ],
-                vec![0, 0, 0, 1, 0x41, 0x9a, 0x22],
-            ],
-            SimCodec::H265 => vec![
-                vec![
-                    0, 0, 0, 1, 0x40, 0x01, 0x0c, // VPS
-                    0, 0, 0, 1, 0x42, 0x01, 0x01, // SPS
-                    0, 0, 0, 1, 0x44, 0x01, 0xc0, // PPS
-                    0, 0, 0, 1, 0x26, 0x01, 0xaf, 0x08, // IDR
-                ],
-                vec![0, 0, 0, 1, 0x02, 0x01, 0x50],
-            ],
+        let data: &[u8] = match codec {
+            SimCodec::H264 => include_bytes!("../clips/h264.h264"),
+            SimCodec::H265 => include_bytes!("../clips/h265.hevc"),
         };
-        Self { codec, frames, fps: 15 }
+        Self::parse(data, 15).expect("embedded simulator clip")
     }
 
     /// Splits an Annex-B clip into access units at its access unit delimiters.
