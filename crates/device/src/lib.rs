@@ -278,7 +278,7 @@ pub trait Device: Send + Sync {
     }
 }
 
-#[derive(Clone, Default)]
+#[derive(Clone, Default, PartialEq, Eq)]
 pub struct Credentials {
     pub username: String,
     pub password: String,
@@ -325,6 +325,22 @@ pub struct Found {
     pub port: Option<u16>,
 }
 
+/// A device named by a QR code, before it is saved or connected to.
+#[derive(Clone, PartialEq, Eq)]
+pub struct QrDevice {
+    /// What names it in the maker's cloud, such as its serial number.
+    pub serial: String,
+    /// The login the QR carries, when it also has one.
+    pub credentials: Option<Credentials>,
+}
+
+// Keeps serial numbers and passwords out of logs.
+impl std::fmt::Debug for QrDevice {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("QrDevice").finish_non_exhaustive()
+    }
+}
+
 #[async_trait]
 pub trait Driver: Send + Sync {
     /// Stable identifier, stored with saved devices.
@@ -335,6 +351,13 @@ pub trait Driver: Send + Sync {
     /// soon as it answers. Must not log in to anything.
     async fn discover(&self, _found: &(dyn Fn(Found) + Send + Sync)) -> Result<()> {
         Ok(())
+    }
+
+    /// Reads the text of a QR code shown by a device or on its label. `None` when it
+    /// is not one this driver knows. Other codes may look like a bare serial number, so
+    /// the user has to confirm what was read.
+    fn parse_qr(&self, _text: &str) -> Option<QrDevice> {
+        None
     }
 }
 

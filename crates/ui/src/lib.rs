@@ -50,6 +50,26 @@ pub struct Videos {
 
 pub type KeepVideo = Arc<dyn Fn(&str, &Path) -> Result<PathBuf, String> + Send + Sync>;
 
+/// The camera of a phone, to read QR codes.
+pub trait Camera: Send + Sync {
+    /// Whether the user lets the app use it.
+    fn allowed(&self) -> bool;
+    /// Asks the user, and returns at once. The system may choose not to ask again.
+    fn ask(&self);
+    /// Reports from any thread, until what it returns is dropped. Runs on a worker thread.
+    fn open(&self, seen: Box<dyn Fn(Seen) + Send + Sync>) -> Result<Box<dyn Any + Send>, String>;
+}
+
+/// What a camera reports.
+pub enum Seen {
+    /// A square for the user to aim with: brightness, row by row.
+    Picture { side: u32, data: Vec<u8> },
+    /// What a QR code says, which may be a secret.
+    Text(String),
+    /// There will be no more, and why.
+    Lost(String),
+}
+
 /// What the interface needs from the platform.
 pub struct Platform {
     pub runtime: Handle,
@@ -62,6 +82,8 @@ pub struct Platform {
     pub search_permit: Option<Box<dyn Fn() -> Box<dyn Any>>>,
     pub save_picture: SavePicture,
     pub videos: Videos,
+    /// Without one, the codes of devices cannot be read.
+    pub camera: Option<Arc<dyn Camera>>,
     /// Called on entering and leaving full screen, if that takes more than the window.
     pub full_screen: Option<Box<dyn Fn(bool)>>,
 }
@@ -191,6 +213,7 @@ pub fn run(mut platform: Platform, start: Option<Start>) -> Result<(), slint::Pl
     }
 
     let (weak, renderer) = (window.as_weak(), player.clone());
+    let scanning = devices.clone();
     window
         .window()
         .set_rendering_notifier(move |state, api| {
@@ -202,7 +225,10 @@ pub fn run(mut platform: Platform, start: Option<Start>) -> Result<(), slint::Pl
                 }
                 (RenderingState::BeforeRendering, _) => player.draw(&window),
                 // The window is closing or, on mobile, went to the background.
-                (RenderingState::RenderingTeardown, _) => player.suspend(&window),
+                (RenderingState::RenderingTeardown, _) => {
+                    player.suspend(&window);
+                    scanning.leave_scan(&window);
+                }
                 _ => {}
             }
         })

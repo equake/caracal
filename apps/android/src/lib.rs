@@ -1,6 +1,7 @@
 //! Android app. Build with scripts/build-android.sh.
 #![cfg(target_os = "android")]
 
+mod camera;
 mod full_screen;
 mod gallery;
 mod multicast;
@@ -54,6 +55,7 @@ fn run(app: AndroidApp) -> Result<(), Box<dyn std::error::Error>> {
                 move |name, file| gallery::keep_video(&app, name, file)
             }),
         },
+        camera: Some(Arc::new(camera::PhoneCamera(app.clone()))),
         full_screen: Some(Box::new(move |on| full_screen::set(&app, on))),
     };
     nvr_ui::run(platform, None)?;

@@ -903,3 +903,21 @@ msgstr "Não há gravação deste momento, ou ainda não. Esta é a imagem ao vi
 
 msgid "Nothing was recorded between these times."
 msgstr "Nada foi gravado entre estes horários."
+
+msgid "Read the QR code of the device"
+msgstr "Ler o QR code do dispositivo"
+
+msgid "Point the camera at the QR code on the device's label."
+msgstr "Aponte a câmera para o QR code da etiqueta do dispositivo."
+
+msgid "The camera is needed to read the code. If the system does not ask, allow it for Caracal in the phone's settings."
+msgstr "A câmera é necessária para ler o código. Se o sistema não perguntar, permita o uso pelo Caracal nas configurações do celular."
+
+msgid "This is not the code of a device that Caracal knows."
+msgstr "Este não é o código de um dispositivo que o Caracal conhece."
+
+msgid "The camera could not be used: {}"
+msgstr "Não foi possível usar a câmera: {}"
+
+msgid "The code was read, and has no password. Enter the device's, if it has one."
+msgstr "O código foi lido e não tem senha. Digite a do dispositivo, se ele tiver."

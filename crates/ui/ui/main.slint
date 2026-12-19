@@ -10,7 +10,7 @@ import { AlarmEntry, ChannelEntry, Direction, Setup, Tile, Viewer } from "viewer
 
 export { Changes, Copies, Raw, Recordings, Schedule, Texts }
 
-export enum Page { devices, form, viewer, settings }
+export enum Page { devices, form, scan, viewer, settings }
 
 export struct DeviceEntry {
     id: string,
@@ -191,6 +191,8 @@ component DeviceForm inherits ScrollView {
     in property <bool> searching;
     in property <string> search-error;
     callback search;
+    in property <bool> can-scan;
+    callback scan;
     in property <string> message;
     in property <bool> busy;
     callback save(/* then connect */ bool);
@@ -207,6 +209,11 @@ component DeviceForm inherits ScrollView {
             text: root.form.id == "" ? @tr("New device") : @tr("Edit device");
             color: white;
             font-size: 20px;
+        }
+        if root.form.id == "" && root.can-scan: Button {
+            text: @tr("Read the QR code of the device");
+            enabled: !root.busy;
+            clicked => { root.scan(); }
         }
         if root.form.id == "": VerticalLayout {
             spacing: 6px;
@@ -332,6 +339,57 @@ component DeviceForm inherits ScrollView {
     }
 }
 
+// What the camera sees, to aim at the code of a device.
+component ScanView inherits Rectangle {
+    in property <image> picture;
+    in property <string> hint;
+    callback cancel;
+    private property <length> side: max(0px, min(root.width - 24px, root.height - hint-text.preferred-height - cancel-button.preferred-height - 48px));
+
+    VerticalLayout {
+        padding: 12px;
+        spacing: 12px;
+        alignment: center;
+        hint-text := Text {
+            width: root.width - 24px;
+            text: root.hint;
+            color: white;
+            font-size: 16px;
+            horizontal-alignment: center;
+            wrap: word-wrap;
+        }
+        HorizontalLayout {
+            alignment: center;
+            Rectangle {
+                width: root.side;
+                height: root.side;
+                background: black;
+                border-radius: 8px;
+                clip: true;
+                Image {
+                    width: 100%;
+                    height: 100%;
+                    source: root.picture;
+                }
+                Rectangle {
+                    width: 70%;
+                    height: 70%;
+                    border-width: 2px;
+                    border-radius: 12px;
+                    border-color: #ffffffb0;
+                }
+            }
+        }
+        HorizontalLayout {
+            alignment: center;
+            cancel-button := Button {
+                text: @tr("Cancel");
+                clicked => { root.cancel(); }
+            }
+        }
+    }
+}
+
 export component Main inherits Window {
     in property <Page> page;
     callback back;
@@ -355,6 +413,11 @@ export component Main inherits Window {
     in property <bool> searching;
     in property <string> search-error;
     callback search;
+    // Whether there is a camera to read the code of a device with.
+    in property <bool> can-scan;
+    callback scan;
+    in property <image> scan-picture;
+    in property <string> scan-hint;
     callback edit-device(string);
     callback open-device(string);
     callback save-device(/* then connect */ bool);
@@ -618,8 +681,17 @@ export component Main inherits Window {
                 searching: root.searching;
                 search-error: root.search-error;
                 search => { root.search(); }
+                can-scan: root.can-scan;
+                scan => { root.scan(); }
                 save(connect) => { root.save-device(connect); }
                 remove => { root.remove-device(); }
+                cancel => { root.back(); }
+            }
+            if root.page == Page.scan: ScanView {
+                width: parent.width;
+                height: parent.height;
+                picture: root.scan-picture;
+                hint: root.scan-hint;
                 cancel => { root.back(); }
             }
             if root.notice != "": Notice { text: root.notice; }
