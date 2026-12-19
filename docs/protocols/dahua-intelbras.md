@@ -2,8 +2,9 @@
 
 Status: research notes and implementation brief. Implemented in `crates/dahua`,
 `crates/driver-dahua` and `tools/dahua-sim` (HTTP CGI + Digest/Basic, RTSP
-H.264/H.265 + G.711, multipart events including chunked responses, DHIP
-discovery, PTZ and partial RPC2 fallback). The driver currently exposes
+H.264/H.265 + G.711, HTTP -> HTTPS redirects with self-signed certificates,
+multipart events including chunked responses, DHIP discovery, PTZ and partial
+RPC2 fallback). The driver currently exposes
 discovery, channels, live video/audio, PTZ/presets and events; recordings and
 details/settings remain unimplemented. Hardware validation on real devices is
 still pending; the legacy binary protocol on TCP 37777 is not implemented, and

@@ -167,8 +167,10 @@ GPU: with NVIDIA, text is drawn with missing pieces.
 DVRIP is not encrypted. Use it on a trusted network or a VPN, and never expose
 port 34567 to the internet.
 
-Dahua/Intelbras recorders use HTTP Digest/Basic for CGI, RTSP for live video, UDP 37810 for
-discovery and optionally TCP 5000/37777 for the RPC2 fallback. This driver supports LAN
+Dahua/Intelbras recorders use HTTP/HTTPS Digest/Basic for CGI, RTSP for live video, UDP
+37810 for discovery and optionally TCP 5000/37777 for the RPC2 fallback. Redirects from
+HTTP to HTTPS are followed, and self-signed recorder certificates are accepted (encrypted
+transport without certificate verification on the local network). This driver supports LAN
 discovery, channels, live video with audio, PTZ/presets and events. Playing or downloading
 recordings, the device/camera details screen and changing settings are not implemented for
 Dahua/Intelbras yet (they remain XMEye/Sofia only). These protocols also do not encrypt video

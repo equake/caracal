@@ -1,12 +1,23 @@
-//! Minimal HTTP/1.1 client for the CGI API, with Digest and Basic authentication.
+//! Minimal HTTP/HTTPS client for the CGI API, with Digest and Basic authentication,
+//! redirects (e.g. HTTP -> HTTPS on newer Intelbras firmware) and chunked responses.
 
 use std::io;
 use std::sync::Mutex;
 use std::time::Duration;
 
-use tokio::io::{AsyncReadExt, AsyncWriteExt};
+#[cfg(not(target_os = "ios"))]
+use rustls::client::danger::{HandshakeSignatureValid, ServerCertVerified, ServerCertVerifier};
+#[cfg(not(target_os = "ios"))]
+use rustls::pki_types::{CertificateDer, ServerName, UnixTime};
+#[cfg(not(target_os = "ios"))]
+use rustls::{DigitallySignedStruct, SignatureScheme};
+#[cfg(not(target_os = "ios"))]
+use std::sync::{Arc, OnceLock};
+use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
 use tokio::net::TcpStream;
 use tokio::time::timeout;
+#[cfg(not(target_os = "ios"))]
+use tokio_rustls::TlsConnector;
 
 use crate::auth::{AuthState, Credentials, Tries};
 use crate::{Error, Result};
@@ -131,16 +142,73 @@ impl HttpStream {
     }
 }
 
-pub struct HttpClient {
+#[derive(Debug, Clone)]
+struct Target {
     host: String,
     port: u16,
+    tls: bool,
+}
+
+#[derive(Debug, Clone)]
+struct Cookie {
+    name: String,
+    value: String,
+    secure: bool,
+}
+
+pub struct HttpClient {
+    target: Mutex<Target>,
     credentials: Credentials,
     auth: Mutex<AuthState>,
+    cookies: Mutex<Vec<Cookie>>,
 }
 
 impl HttpClient {
     pub fn new(host: impl Into<String>, port: u16, credentials: Credentials) -> Self {
-        Self { host: host.into(), port, credentials, auth: Mutex::new(AuthState::default()) }
+        Self {
+            target: Mutex::new(Target { host: host.into(), port, tls: port == 443 }),
+            credentials,
+            auth: Mutex::new(AuthState::default()),
+            cookies: Mutex::new(Vec::new()),
+        }
+    }
+
+    /// Keeps the `Set-Cookie` values some newer firmwares expect on later requests
+    /// (`WebClientSessionID`, for example).
+    fn store_cookies(&self, headers: &[(String, String)], tls: bool) {
+        let mut jar = lock(&self.cookies);
+        for (key, value) in headers {
+            if !key.eq_ignore_ascii_case("set-cookie") {
+                continue;
+            }
+            let mut parts = value.split(';');
+            let Some((name, value)) = parts.next().and_then(|first| first.split_once('=')) else {
+                continue;
+            };
+            let name = name.trim();
+            if name.is_empty() {
+                continue;
+            }
+            let secure = parts.any(|part| part.trim().eq_ignore_ascii_case("secure"));
+            let value = value.trim().to_owned();
+            if let Some(cookie) = jar.iter_mut().find(|cookie| cookie.name == name) {
+                cookie.value = value;
+                cookie.secure = secure;
+            } else {
+                jar.push(Cookie { name: name.to_owned(), value, secure });
+            }
+        }
+        let _ = tls;
+    }
+
+    fn cookie_header(&self, tls: bool) -> Option<String> {
+        let jar = lock(&self.cookies);
+        let values: Vec<String> = jar
+            .iter()
+            .filter(|cookie| !cookie.secure || tls)
+            .map(|cookie| format!("{}={}", cookie.name, cookie.value))
+            .collect();
+        (!values.is_empty()).then(|| values.join("; "))
     }
 
     pub async fn get(&self, path: &str) -> Result<Response> {
@@ -159,9 +227,13 @@ impl HttpClient {
         body: Option<&[u8]>,
     ) -> Result<Response> {
         let mut tries = Tries::default();
+        let mut method = method.to_owned();
+        let mut path = path.to_owned();
+        let mut body = body;
+        let mut redirects = 0;
         loop {
-            let (mut conn, sent) = self.open(method, path, headers, body).await?;
-            let (head, body) = in_time(async {
+            let (mut conn, sent) = self.open(&method, &path, headers, body).await?;
+            let (head, response_body) = in_time(async {
                 let head = read_head(&mut conn).await?;
                 let body = match head.status {
                     401 => Vec::new(),
@@ -170,13 +242,43 @@ impl HttpClient {
                 Ok((head, body))
             })
             .await?;
+            let current = self.current_target();
+            self.store_cookies(&head.headers, current.tls);
             if head.status == 401 {
                 self.retry(&mut tries, sent, &head)?;
                 continue;
             }
+            if let Some(location) = redirect_location(&head)
+                && is_redirect(head.status)
+            {
+                if redirects >= 4 {
+                    return Err(Error::Protocol("too many HTTP redirects".into()));
+                }
+                let current = self.current_target();
+                let Some((target, next_path)) = resolve_redirect(&current, location) else {
+                    return Err(Error::Protocol(format!("bad redirect location: {location:?}")));
+                };
+                log::debug!(
+                    "HTTP redirect {} -> {}://{}:{}{}",
+                    head.status,
+                    if target.tls { "https" } else { "http" },
+                    target.host,
+                    target.port,
+                    next_path
+                );
+                self.set_target(target);
+                path = next_path;
+                if (301..=303).contains(&head.status) && method != "GET" {
+                    method = "GET".into();
+                    body = None;
+                }
+                tries = Tries::default();
+                redirects += 1;
+                continue;
+            }
             // 403 is a permission refusal, not a wrong password (401 is).
             let Head { status, reason, headers } = head;
-            return Ok(Response { status, reason, headers, body });
+            return Ok(Response { status, reason, headers, body: response_body });
         }
     }
 
@@ -199,11 +301,30 @@ impl HttpClient {
     /// Authenticates a streaming GET and returns the open response body.
     pub async fn stream(&self, path: &str) -> Result<HttpStream> {
         let mut tries = Tries::default();
+        let mut path = path.to_owned();
+        let mut redirects = 0;
         loop {
-            let (mut conn, sent) = self.open("GET", path, &[], None).await?;
+            let (mut conn, sent) = self.open("GET", &path, &[], None).await?;
             let head = in_time(read_head(&mut conn)).await?;
+            let current = self.current_target();
+            self.store_cookies(&head.headers, current.tls);
             if head.status == 401 {
                 self.retry(&mut tries, sent, &head)?;
+                continue;
+            }
+            if let Some(location) = redirect_location(&head)
+                && is_redirect(head.status)
+            {
+                if redirects >= 4 {
+                    return Err(Error::Protocol("too many HTTP redirects".into()));
+                }
+                let Some((target, next_path)) = resolve_redirect(&current, location) else {
+                    return Err(Error::Protocol(format!("bad redirect location: {location:?}")));
+                };
+                self.set_target(target);
+                path = next_path;
+                tries = Tries::default();
+                redirects += 1;
                 continue;
             }
             if head.status == 403 {
@@ -232,6 +353,14 @@ impl HttpClient {
         }
     }
 
+    fn current_target(&self) -> Target {
+        lock(&self.target).clone()
+    }
+
+    fn set_target(&self, target: Target) {
+        *lock(&self.target) = target;
+    }
+
     /// Sends a request. Also tells whether it had a login.
     async fn open(
         &self,
@@ -240,24 +369,31 @@ impl HttpClient {
         extra: &[(&str, &str)],
         body: Option<&[u8]>,
     ) -> Result<(Conn, bool)> {
-        let address = (self.host.as_str(), self.port);
-        let tcp = timeout(CONNECT_TIMEOUT, TcpStream::connect(address))
+        let target = self.current_target();
+        let tcp = timeout(CONNECT_TIMEOUT, TcpStream::connect((target.host.as_str(), target.port)))
             .await
             .map_err(|_| Error::Timeout("connecting to device"))??;
         tcp.set_nodelay(true)?;
+        let stream: Box<dyn IoStream> =
+            if target.tls { tls_connect(tcp, &target.host).await? } else { Box::new(tcp) };
         let auth = {
             let mut state = lock(&self.auth);
             state.header(&self.credentials, method, path)?
         };
         let sent = auth.is_some();
-        let host_header = if self.host.contains(':') && !self.host.starts_with('[') {
-            format!("[{}]:{}", self.host, self.port)
+        let host_header = if target.host.contains(':') && !target.host.starts_with('[') {
+            format!("[{}]:{}", target.host, target.port)
         } else {
-            format!("{}:{}", self.host, self.port)
+            format!("{}:{}", target.host, target.port)
         };
         let mut request = format!("{method} {path} HTTP/1.1\r\nHost: {host_header}\r\n");
         request.push_str("Connection: close\r\n");
         request.push_str("Accept: */*\r\n");
+        if let Some(cookie) = self.cookie_header(target.tls) {
+            request.push_str("Cookie: ");
+            request.push_str(&cookie);
+            request.push_str("\r\n");
+        }
         if let Some(auth) = auth {
             request.push_str("Authorization: ");
             request.push_str(&auth);
@@ -273,20 +409,114 @@ impl HttpClient {
             request.push_str(&format!("Content-Length: {}\r\n", body.len()));
         }
         request.push_str("\r\n");
-        timeout(REPLY_TIMEOUT, tcp.writable())
-            .await
-            .map_err(|_| Error::Timeout("sending request"))??;
-        let mut conn = Conn { tcp, buf: Vec::new() };
+        let mut conn = Conn { stream, buf: Vec::new() };
         timeout(REPLY_TIMEOUT, async {
-            conn.tcp.write_all(request.as_bytes()).await?;
+            conn.stream.write_all(request.as_bytes()).await?;
             if let Some(body) = body {
-                conn.tcp.write_all(body).await?;
+                conn.stream.write_all(body).await?;
             }
             Ok::<_, io::Error>(())
         })
         .await
         .map_err(|_| Error::Timeout("sending request"))??;
         Ok((conn, sent))
+    }
+}
+
+trait IoStream: AsyncRead + AsyncWrite + Unpin + Send {}
+
+impl<T: AsyncRead + AsyncWrite + Unpin + Send> IoStream for T {}
+
+#[cfg(not(target_os = "ios"))]
+async fn tls_connect(tcp: TcpStream, host: &str) -> Result<Box<dyn IoStream>> {
+    let config = tls_config()?;
+    let connector = TlsConnector::from(config);
+    let server_name = ServerName::try_from(host.to_owned())
+        .or_else(|_| ServerName::try_from("localhost".to_owned()))
+        .map_err(|e| Error::Protocol(format!("TLS server name: {e}")))?;
+    let stream = timeout(CONNECT_TIMEOUT, connector.connect(server_name, tcp))
+        .await
+        .map_err(|_| Error::Timeout("TLS handshake"))??;
+    Ok(Box::new(stream))
+}
+
+#[cfg(target_os = "ios")]
+async fn tls_connect(_tcp: TcpStream, _host: &str) -> Result<Box<dyn IoStream>> {
+    Err(Error::Unsupported)
+}
+
+/// Cameras and recorders use self-signed certificates that change with every firmware
+/// update. We still encrypt the connection, but do not verify the certificate: the
+/// device is on the local network, and this is not a public-internet client.
+#[cfg(not(target_os = "ios"))]
+#[derive(Debug)]
+struct AcceptAnyCert(Arc<rustls::crypto::CryptoProvider>);
+
+#[cfg(not(target_os = "ios"))]
+impl ServerCertVerifier for AcceptAnyCert {
+    fn verify_server_cert(
+        &self,
+        _end_entity: &CertificateDer<'_>,
+        _intermediates: &[CertificateDer<'_>],
+        _server_name: &ServerName<'_>,
+        _ocsp_response: &[u8],
+        _now: UnixTime,
+    ) -> std::result::Result<ServerCertVerified, rustls::Error> {
+        Ok(ServerCertVerified::assertion())
+    }
+
+    fn verify_tls12_signature(
+        &self,
+        message: &[u8],
+        cert: &CertificateDer<'_>,
+        dss: &DigitallySignedStruct,
+    ) -> std::result::Result<HandshakeSignatureValid, rustls::Error> {
+        rustls::crypto::verify_tls12_signature(
+            message,
+            cert,
+            dss,
+            &self.0.signature_verification_algorithms,
+        )
+    }
+
+    fn verify_tls13_signature(
+        &self,
+        message: &[u8],
+        cert: &CertificateDer<'_>,
+        dss: &DigitallySignedStruct,
+    ) -> std::result::Result<HandshakeSignatureValid, rustls::Error> {
+        rustls::crypto::verify_tls13_signature(
+            message,
+            cert,
+            dss,
+            &self.0.signature_verification_algorithms,
+        )
+    }
+
+    fn supported_verify_schemes(&self) -> Vec<SignatureScheme> {
+        self.0.signature_verification_algorithms.supported_schemes()
+    }
+}
+
+#[cfg(not(target_os = "ios"))]
+static TLS_CONFIG: OnceLock<std::result::Result<Arc<rustls::ClientConfig>, String>> =
+    OnceLock::new();
+
+#[cfg(not(target_os = "ios"))]
+fn tls_config() -> Result<Arc<rustls::ClientConfig>> {
+    let result = TLS_CONFIG.get_or_init(|| {
+        let provider = Arc::new(rustls::crypto::ring::default_provider());
+        let verifier = Arc::new(AcceptAnyCert(provider.clone()));
+        let versions = rustls::ClientConfig::builder_with_provider(provider)
+            .with_safe_default_protocol_versions()
+            .map_err(|e| e.to_string())?;
+        let config =
+            versions.dangerous().with_custom_certificate_verifier(verifier).with_no_client_auth();
+        Ok(Arc::new(config))
+    });
+    match result {
+        Ok(config) => Ok(config.clone()),
+        Err(e) => Err(Error::Protocol(format!("TLS setup failed: {e}"))),
     }
 }
 
@@ -300,7 +530,7 @@ fn lock<T>(m: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
 }
 
 struct Conn {
-    tcp: TcpStream,
+    stream: Box<dyn IoStream>,
     buf: Vec<u8>,
 }
 
@@ -312,7 +542,7 @@ impl Conn {
             self.buf.drain(..n);
             return Ok(n);
         }
-        let n = self.tcp.read(out).await?;
+        let n = self.stream.read(out).await?;
         Ok(n)
     }
 
@@ -333,7 +563,7 @@ impl Conn {
 
     async fn read_more(&mut self) -> Result<()> {
         let mut chunk = [0u8; 8192];
-        let n = self.tcp.read(&mut chunk).await?;
+        let n = self.stream.read(&mut chunk).await?;
         if n == 0 {
             return Err(Error::Io(io::Error::new(
                 io::ErrorKind::UnexpectedEof,
@@ -373,6 +603,58 @@ struct Head {
     status: u16,
     reason: String,
     headers: Vec<(String, String)>,
+}
+
+impl Head {
+    fn header(&self, name: &str) -> Option<&str> {
+        self.headers.iter().find(|(k, _)| k.eq_ignore_ascii_case(name)).map(|(_, v)| v.as_str())
+    }
+}
+
+fn is_redirect(status: u16) -> bool {
+    matches!(status, 301 | 302 | 303 | 307 | 308)
+}
+
+fn redirect_location(head: &Head) -> Option<&str> {
+    is_redirect(head.status).then(|| head.header("location")).flatten()
+}
+
+fn resolve_redirect(current: &Target, location: &str) -> Option<(Target, String)> {
+    let location = location.trim();
+    let (tls, rest) = if let Some(rest) = location.strip_prefix("https://") {
+        (true, rest)
+    } else if let Some(rest) = location.strip_prefix("http://") {
+        (false, rest)
+    } else if location.starts_with('/') {
+        return Some((current.clone(), location.to_owned()));
+    } else {
+        return Some((current.clone(), format!("/{location}")));
+    };
+    let (authority, path) = match rest.find('/') {
+        Some(index) => (&rest[..index], &rest[index..]),
+        None => (rest, "/"),
+    };
+    let (host, port) = split_authority(authority)?;
+    let port = port.unwrap_or(if tls { 443 } else { 80 });
+    Some((Target { host, port, tls }, path.to_owned()))
+}
+
+fn split_authority(authority: &str) -> Option<(String, Option<u16>)> {
+    if let Some(rest) = authority.strip_prefix('[') {
+        let (host, tail) = rest.split_once(']')?;
+        let port = match tail.strip_prefix(':') {
+            Some(port) => Some(port.parse().ok()?),
+            None if tail.is_empty() => None,
+            None => return None,
+        };
+        return Some((host.to_owned(), port));
+    }
+    if let Some((host, port)) = authority.rsplit_once(':')
+        && !host.contains(':')
+    {
+        return Some((host.to_owned(), Some(port.parse().ok()?)));
+    }
+    Some((authority.to_owned(), None))
 }
 
 async fn read_head(conn: &mut Conn) -> Result<Head> {
@@ -498,5 +780,26 @@ mod tests {
     fn encodes_query_values() {
         assert_eq!(encode_query_value("a b&c"), "a%20b%26c");
         assert_eq!(encode_query_value("simple-1_2.3~"), "simple-1_2.3~");
+    }
+
+    #[test]
+    fn follows_http_to_https_redirect() {
+        let current = Target { host: "192.168.15.76".into(), port: 80, tls: false };
+        let (target, path) = resolve_redirect(
+            &current,
+            "https://192.168.15.76:443/cgi-bin/magicBox.cgi?action=getDeviceType",
+        )
+        .unwrap();
+        assert_eq!(target.host, "192.168.15.76");
+        assert_eq!(target.port, 443);
+        assert!(target.tls);
+        assert_eq!(path, "/cgi-bin/magicBox.cgi?action=getDeviceType");
+
+        let (target, path) = resolve_redirect(&current, "/other").unwrap();
+        assert_eq!((target.host.as_str(), target.port, target.tls), ("192.168.15.76", 80, false));
+        assert_eq!(path, "/other");
+
+        let (target, _) = resolve_redirect(&current, "https://[fe80::1]/cgi").unwrap();
+        assert_eq!((target.host.as_str(), target.port, target.tls), ("fe80::1", 443, true));
     }
 }
