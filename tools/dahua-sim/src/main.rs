@@ -1,4 +1,4 @@
-//! nvr-dahua-sim [options]
+//! nvr-dahua-sim <main clip> <sub clip> [channels] [fps] [options]
 //!
 //! A fake Dahua/Intelbras recorder: HTTP CGI + Digest/Basic, RTSP interleaved RTP,
 //! multipart events, UDP discovery and RPC2. Useful without real hardware.
@@ -23,10 +23,10 @@ async fn main() -> Result<()> {
     let mut bind_ip: Option<IpAddr> = None;
     let mut advertise_ip: Option<IpAddr> = None;
     let mut no_http = false;
-    let mut fps: u32 = 15;
+    let mut fps: Option<u32> = None;
     let mut main_clip: Option<String> = None;
     let mut sub_clip: Option<String> = None;
-    let mut one_clip_for_both = false;
+    let mut positional: Vec<String> = Vec::new();
     let mut args = std::env::args().skip(1);
     while let Some(arg) = args.next() {
         match arg.as_str() {
@@ -63,38 +63,53 @@ async fn main() -> Result<()> {
             "--rpc2" => rpc2_port = args.next().context("--rpc2 needs a port")?.parse()?,
             "--no-http" => no_http = true,
             "--fps" => {
-                fps = args
-                    .next()
-                    .context("--fps needs a number")?
-                    .parse::<u32>()
-                    .context("fps")?
-                    .max(1);
+                fps = Some(
+                    args.next()
+                        .context("--fps needs a number")?
+                        .parse::<u32>()
+                        .context("fps")?
+                        .max(1),
+                );
             }
             "--main-clip" => main_clip = Some(args.next().context("--main-clip needs a path")?),
             "--sub-clip" => sub_clip = Some(args.next().context("--sub-clip needs a path")?),
-            "--clip" => {
-                main_clip = Some(args.next().context("--clip needs a path")?);
-                one_clip_for_both = true;
-            }
             "--help" | "-h" => {
                 println!(
-                    "usage: nvr-dahua-sim [--profile nvr|default|modern|legacy|partial|rpc2]\n\
-                     \x20                    [--channels N] [--offline 8,9] [--fps N]\n\
-                     \x20                    [--bind-ip ADDR] [--advertise-ip ADDR]\n\
-                     \x20                    [--http PORT] [--rtsp PORT] [--rpc2 PORT] [--no-http]\n\
-                     \x20                    [--main-clip main.h264|main.h265]\n\
-                     \x20                    [--sub-clip sub.h264|sub.h265]\n\
-                     \x20                    [--clip clip.h264|clip.h265] (same for main and sub)"
+                    "usage: nvr-dahua-sim <main clip> <sub clip> [channels] [fps] [options]\n\
+                     \x20      nvr-dahua-sim --main-clip PATH --sub-clip PATH [options]\n\n\
+                     options: [--profile nvr|default|modern|legacy|partial|rpc2]\n\
+                     \x20        [--channels N] [--offline 8,9] [--fps N]\n\
+                     \x20        [--bind-ip ADDR] [--advertise-ip ADDR]\n\
+                     \x20        [--http PORT] [--rtsp PORT] [--rpc2 PORT] [--no-http]"
                 );
                 return Ok(());
             }
-            other if !other.starts_with('-') && main_clip.is_none() => {
-                main_clip = Some(other.to_owned());
-                one_clip_for_both = true;
-            }
+            other if !other.starts_with('-') => positional.push(other.to_owned()),
             other => anyhow::bail!("unknown argument: {other} (try --help)"),
         }
     }
+    if main_clip.is_none() && sub_clip.is_none() {
+        if positional.len() < 2 {
+            anyhow::bail!("usage: nvr-dahua-sim <main clip> <sub clip> [channels] [fps] [options]");
+        }
+        main_clip = Some(positional[0].clone());
+        sub_clip = Some(positional[1].clone());
+        if channels.is_none() && positional.len() > 2 {
+            channels = Some(positional[2].parse().context("channels")?);
+        }
+        if fps.is_none() && positional.len() > 3 {
+            fps = Some(positional[3].parse::<u32>().context("fps")?.max(1));
+        }
+        if positional.len() > 4 {
+            anyhow::bail!("too many positional arguments (try --help)");
+        }
+    } else if !positional.is_empty() {
+        anyhow::bail!("give the clips positionally or with --main-clip/--sub-clip, not both");
+    }
+    let (Some(main_path), Some(sub_path)) = (main_clip, sub_clip) else {
+        anyhow::bail!("both a main clip and a sub clip are required (try --help)");
+    };
+    let fps = fps.unwrap_or(15);
 
     let mut sim = match profile.as_str() {
         "nvr" | "default" => Sim::nvr(channels.unwrap_or(9)),
@@ -107,9 +122,7 @@ async fn main() -> Result<()> {
         }
         other => anyhow::bail!("unknown profile: {other}"),
     };
-    if let Some(count) = channels
-        && !matches!(profile.as_str(), "nvr" | "default" | "rpc2")
-    {
+    if let Some(count) = channels {
         let count = count.clamp(1, 256);
         sim.channels = (1..=count).map(|i| format!("Cam {i}")).collect();
         sim.max_remote_channels = Some(count as u16);
@@ -118,21 +131,12 @@ async fn main() -> Result<()> {
     if !offline.is_empty() {
         sim.rtsp_bad_channels = offline;
     }
-    if let Some(path) = main_clip {
-        let data = std::fs::read(&path).with_context(|| format!("reading {path}"))?;
-        let clip = Arc::new(SimClip::parse(&data, fps).with_context(|| format!("parsing {path}"))?);
-        sim.video = clip.clone();
-        if one_clip_for_both || sub_clip.is_none() {
-            sim.sub_video = clip;
-        }
-    }
-    if let Some(path) = sub_clip {
-        let data = std::fs::read(&path).with_context(|| format!("reading {path}"))?;
-        sim.sub_video =
-            Arc::new(SimClip::parse(&data, fps).with_context(|| format!("parsing {path}"))?);
-    }
-    Arc::make_mut(&mut sim.video).fps = fps;
-    Arc::make_mut(&mut sim.sub_video).fps = fps;
+    let read_clip = |path: &str| -> Result<Arc<SimClip>> {
+        let data = std::fs::read(path).with_context(|| format!("reading {path}"))?;
+        Ok(Arc::new(SimClip::parse(&data, fps).with_context(|| format!("parsing {path}"))?))
+    };
+    sim.video = read_clip(&main_path)?;
+    sim.sub_video = read_clip(&sub_path)?;
     sim.rtsp_port = Some(rtsp_port);
     if sim.events.is_empty() {
         sim.events = vec![

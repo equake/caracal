@@ -4,8 +4,8 @@ use std::time::Duration;
 use nvr_dahua::binary::DhipConnection;
 use nvr_dahua::discovery::{self, Found};
 use nvr_dahua_sim::{
-    PtzCommand, Sim, SimAuth, SimEvent, Stats, answer_discovery, discovery_socket, listener,
-    serve_http, serve_rpc2, serve_rtsp,
+    PtzCommand, Sim, SimAuth, SimClip, SimCodec, SimEvent, Stats, answer_discovery,
+    discovery_socket, listener, serve_http, serve_rpc2, serve_rtsp,
 };
 use nvr_device::{
     AudioCodec, ChannelId, Credentials, Driver, Endpoint, Error, EventKind, EventStream, Move,
@@ -24,10 +24,28 @@ fn endpoint(host: &str, port: u16, password: &str) -> Endpoint {
     }
 }
 
+fn test_clip(codec: SimCodec) -> Arc<SimClip> {
+    let data: &[u8] = match codec {
+        SimCodec::H264 => include_bytes!("../../media/tests/data/red.h264"),
+        SimCodec::H265 => include_bytes!("../../media/tests/data/red.h265"),
+    };
+    Arc::new(SimClip::parse(data, 15).expect("test clip"))
+}
+
+fn with_test_clips(mut sim: Sim) -> Sim {
+    if sim.video.frames.is_empty() {
+        sim.video = test_clip(sim.video.codec);
+    }
+    if sim.sub_video.frames.is_empty() {
+        sim.sub_video = test_clip(sim.sub_video.codec);
+    }
+    sim
+}
+
 async fn start_http_rtsp(sim: Sim) -> (u16, u16, Sim) {
     let (http_addr, http_listener) = listener().await.unwrap();
     let (rtsp_addr, rtsp_listener) = listener().await.unwrap();
-    let mut sim = sim;
+    let mut sim = with_test_clips(sim);
     sim.rtsp_port = Some(rtsp_addr.port());
     let same = sim.clone();
     tokio::spawn(serve_http(sim.clone(), http_listener));
@@ -304,7 +322,7 @@ async fn wrong_password_is_auth_and_does_not_fall_back() {
 async fn no_http_falls_back_to_rpc2_and_keeps_rtsp() {
     let (rtsp_addr, rtsp_listener) = listener().await.unwrap();
     let (rpc_addr, rpc_listener) = listener().await.unwrap();
-    let sim = Sim { rtsp_port: Some(rtsp_addr.port()), ..Default::default() };
+    let sim = with_test_clips(Sim { rtsp_port: Some(rtsp_addr.port()), ..Default::default() });
     tokio::spawn(serve_rtsp(sim.clone(), rtsp_listener));
     tokio::spawn(serve_rpc2(sim.clone(), rpc_listener));
 

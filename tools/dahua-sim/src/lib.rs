@@ -49,28 +49,10 @@ pub struct SimClip {
 }
 
 impl SimClip {
-    /// Main-stream clip: a small real Annex-B stream generated with ffmpeg (640x360,
-    /// 15 fps, 2 s) with parameter sets and key frames repeated.
-    pub fn sample_main(codec: SimCodec) -> Self {
-        let data: &[u8] = match codec {
-            SimCodec::H264 => include_bytes!("../clips/main_h264.h264"),
-            SimCodec::H265 => include_bytes!("../clips/main_h265.hevc"),
-        };
-        Self::parse(data, 15).expect("embedded main simulator clip")
-    }
-
-    /// Sub-stream clip: same fixture at 320x180.
-    pub fn sample_sub(codec: SimCodec) -> Self {
-        let data: &[u8] = match codec {
-            SimCodec::H264 => include_bytes!("../clips/h264.h264"),
-            SimCodec::H265 => include_bytes!("../clips/h265.hevc"),
-        };
-        Self::parse(data, 15).expect("embedded sub simulator clip")
-    }
-
-    /// Kept as the old constructor name; returns the main-stream sample.
-    pub fn synthetic(codec: SimCodec) -> Self {
-        Self::sample_main(codec)
+    /// Placeholder until the caller gives a clip (the CLI requires main and sub files,
+    /// like the XMEye simulator).
+    pub fn empty(codec: SimCodec) -> Self {
+        Self { codec, frames: Vec::new(), fps: 15 }
     }
 
     /// Splits an Annex-B clip into access units at its access unit delimiters.
@@ -209,8 +191,8 @@ impl Default for Sim {
             presets: vec![],
             forbid_ptz: false,
             ptz: None,
-            video: Arc::new(SimClip::sample_main(SimCodec::H264)),
-            sub_video: Arc::new(SimClip::sample_sub(SimCodec::H264)),
+            video: Arc::new(SimClip::empty(SimCodec::H264)),
+            sub_video: Arc::new(SimClip::empty(SimCodec::H264)),
             audio: SimAudio::PcmAlaw,
             events: vec![
                 SimEvent { channel: 0, code: "VideoMotion", action: "Start" },
@@ -247,8 +229,8 @@ impl Sim {
             channels: vec!["Driveway".into()],
             max_remote_channels: Some(1),
             local_video_inputs: Some(1),
-            video: Arc::new(SimClip::sample_main(SimCodec::H265)),
-            sub_video: Arc::new(SimClip::sample_sub(SimCodec::H265)),
+            video: Arc::new(SimClip::empty(SimCodec::H265)),
+            sub_video: Arc::new(SimClip::empty(SimCodec::H265)),
             ..Default::default()
         }
     }
@@ -1224,6 +1206,9 @@ async fn stream_rtp(
 ) -> io::Result<()> {
     // Channels are not in phase on real devices.
     tokio::time::sleep(Duration::from_millis(u64::from(rtsp_channel.saturating_sub(1)) * 7)).await;
+    if clip.frames.is_empty() {
+        return Err(io::Error::new(io::ErrorKind::InvalidInput, "simulator has no video clip"));
+    }
     let (read_half, write_half) = tcp.into_split();
     let write_half = Arc::new(tokio::sync::Mutex::new(write_half));
     let stop = Arc::new(AtomicBool::new(false));
