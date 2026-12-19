@@ -234,6 +234,20 @@ impl Sim {
         }
     }
 
+    /// A multi-channel recorder: one live channel per `Cam 1`..`Cam N`.
+    pub fn nvr(channels: usize) -> Self {
+        let channels = channels.clamp(1, 256);
+        Self {
+            device_type: "NVD 1316".into(),
+            machine_name: "Sim NVR".into(),
+            device_class: "NVR".into(),
+            channels: (1..=channels).map(|i| format!("Cam {i}")).collect(),
+            max_remote_channels: Some(channels as u16),
+            local_video_inputs: Some(channels as u16),
+            ..Default::default()
+        }
+    }
+
     /// An Intelbras legacy profile: Basic RTSP and an old HTTP subset.
     pub fn intelbras_legacy() -> Self {
         Self {

@@ -181,15 +181,18 @@ devices; unknown event names are reported as `Other(name)` and may include inter
 events on some firmware. To try the ecosystem without hardware:
 
 ```sh
-cargo run -p nvr-dahua-sim -- --profile modern --http 8080 --rtsp 8554 --rpc2 5000
-cargo run -p nvr-dahua-sim -- --profile legacy --http 8081 --rtsp 8555 --rpc2 5001
-cargo run -p nvr-dahua-sim -- --profile rpc2 --rtsp 8556 --rpc2 5002
+cargo run -p nvr-dahua-sim -- --profile nvr --channels 9 --http 8080 --rtsp 8554 --rpc2 5000
+cargo run -p nvr-dahua-sim -- --profile modern --http 8081 --rtsp 8555 --rpc2 5001
+cargo run -p nvr-dahua-sim -- --profile legacy --http 8082 --rtsp 8556 --rpc2 5002
+cargo run -p nvr-dahua-sim -- --profile rpc2 --rtsp 8557 --rpc2 5003
 ```
 
-The default simulator user is `admin` and password is `secret`. It can also replay a clip
-with `--clip samples/sub.h264` (Annex-B with access unit delimiters). Point the app at
-`127.0.0.1` with the HTTP port, or for the RPC2 profile at the RPC2 port (the driver probes
-HTTP first and then falls back).
+With no arguments the simulator starts the 9-channel `nvr` profile (Cam 1 to Cam 9). Use
+`--channels N` to change how many channels it exposes, and `--offline 8,9` to make specific
+1-based channels answer RTSP 404. The default simulator user is `admin` and password is
+`secret`. It can also replay a clip with `--clip samples/sub.h264` (Annex-B with access unit
+delimiters). Point the app at `127.0.0.1` with the HTTP port, or for the RPC2 profile at the
+RPC2 port (the driver probes HTTP first and then falls back).
 
 ### Through the cloud
 

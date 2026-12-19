@@ -14,7 +14,9 @@ use tokio::net::{TcpListener, UdpSocket};
 
 #[tokio::main]
 async fn main() -> Result<()> {
-    let mut profile = "default".to_owned();
+    let mut profile = "nvr".to_owned();
+    let mut channels: Option<usize> = None;
+    let mut offline: Vec<u16> = Vec::new();
     let mut http_port: u16 = 8080;
     let mut rtsp_port: u16 = 8554;
     let mut rpc2_port: u16 = 5000;
@@ -24,6 +26,17 @@ async fn main() -> Result<()> {
     while let Some(arg) = args.next() {
         match arg.as_str() {
             "--profile" => profile = args.next().context("--profile needs a value")?,
+            "--channels" => {
+                channels = Some(args.next().context("--channels needs a number")?.parse()?)
+            }
+            "--offline" => {
+                let value = args.next().context("--offline needs channel numbers")?;
+                offline = value
+                    .split(',')
+                    .filter(|s| !s.trim().is_empty())
+                    .map(|s| s.trim().parse::<u16>().context("channel number"))
+                    .collect::<Result<Vec<_>>>()?;
+            }
             "--http" => http_port = args.next().context("--http needs a port")?.parse()?,
             "--rtsp" => rtsp_port = args.next().context("--rtsp needs a port")?.parse()?,
             "--rpc2" => rpc2_port = args.next().context("--rpc2 needs a port")?.parse()?,
@@ -31,7 +44,8 @@ async fn main() -> Result<()> {
             "--clip" => clip_path = Some(args.next().context("--clip needs a path")?),
             "--help" | "-h" => {
                 println!(
-                    "usage: nvr-dahua-sim [--profile default|modern|legacy|partial|rpc2]\n\
+                    "usage: nvr-dahua-sim [--profile nvr|default|modern|legacy|partial|rpc2]\n\
+                     \x20                    [--channels N] [--offline 8,9]\n\
                      \x20                    [--http PORT] [--rtsp PORT] [--rpc2 PORT] [--no-http]\n\
                      \x20                    [--clip main.h264|main.h265]"
                 );
@@ -45,16 +59,27 @@ async fn main() -> Result<()> {
     }
 
     let mut sim = match profile.as_str() {
-        "default" => Sim::default(),
+        "nvr" | "default" => Sim::nvr(channels.unwrap_or(9)),
         "modern" => Sim::modern(),
         "legacy" | "intelbras" => Sim::intelbras_legacy(),
         "partial" => Sim::partial_nvr(),
         "rpc2" => {
             no_http = true;
-            Sim::default()
+            Sim::nvr(channels.unwrap_or(9))
         }
         other => anyhow::bail!("unknown profile: {other}"),
     };
+    if let Some(count) = channels
+        && !matches!(profile.as_str(), "nvr" | "default" | "rpc2")
+    {
+        let count = count.clamp(1, 256);
+        sim.channels = (1..=count).map(|i| format!("Cam {i}")).collect();
+        sim.max_remote_channels = Some(count as u16);
+        sim.local_video_inputs = Some(count as u16);
+    }
+    if !offline.is_empty() {
+        sim.rtsp_bad_channels = offline;
+    }
     if let Some(path) = clip_path {
         let data = std::fs::read(&path).with_context(|| format!("reading {path}"))?;
         sim.video = Arc::new(SimClip::parse(&data, 15).with_context(|| format!("parsing {path}"))?);
@@ -87,6 +112,12 @@ async fn main() -> Result<()> {
     sim.discovery_private_port = rpc2_port;
 
     println!("profile: {profile}");
+    println!(
+        "device: {} - {} ({} channels)",
+        sim.device_type,
+        sim.machine_name,
+        sim.channels.len()
+    );
     println!("user: {}  password: {}", sim.username, sim.password);
     if no_http {
         println!("HTTP disabled (connect using address 127.0.0.1:{rpc2_port}; RPC2 fallback)");
