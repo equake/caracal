@@ -111,7 +111,13 @@ impl Devices {
         });
         window.on_toggle_channel({
             let this = this.clone();
-            move |i| this.arrange(|layout, ids| layout.toggle(ids[i as usize]))
+            move |i| {
+                this.arrange(|layout, ids| {
+                    if let Some(id) = at(ids, i) {
+                        layout.toggle(id);
+                    }
+                })
+            }
         });
         window.on_configure({
             let this = this.clone();
@@ -175,7 +181,13 @@ impl Devices {
         });
         window.on_move_channel({
             let this = this.clone();
-            move |i, later| this.arrange(|layout, ids| layout.shift(ids, ids[i as usize], later))
+            move |i, later| {
+                this.arrange(|layout, ids| {
+                    if let Some(id) = at(ids, i) {
+                        layout.shift(ids, id, later);
+                    }
+                })
+            }
         });
         window.on_set_per_page({
             let this = this.clone();
@@ -792,6 +804,11 @@ fn join_port(host: &str, port: Option<u16>) -> String {
         Some(port) => format!("{host}:{port}"),
         None => host.to_owned(),
     }
+}
+
+/// The channel in a place of a list, as the window tells it.
+fn at(ids: &[u16], i: i32) -> Option<u16> {
+    ids.get(usize::try_from(i).ok()?).copied()
 }
 
 #[cfg(test)]

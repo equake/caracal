@@ -440,4 +440,36 @@ mod tests {
         let me = client_uuid();
         assert!(me.starts_with("!xmnatuuid-IEClient-") && me.len() == 32, "{me}");
     }
+
+    #[test]
+    fn damaged_answers_never_panic() {
+        let mut x = 0x1234_5678u32;
+        let mut random = move || {
+            x ^= x << 13;
+            x ^= x >> 17;
+            x ^= x << 5;
+            x as usize
+        };
+        let wan = Wan(Ipv4Addr::new(198, 51, 100, 1), 1234);
+        let peer = peer_request(7, "dev", "x", wan, 0, "10.0.0.5,10.0.0.6");
+        let mut seen = WAN_RSP.to_le_bytes().to_vec();
+        seen.extend(fixed("198.51.100.1", 16));
+        seen.extend([0xD2, 4, 0, 0]);
+        assert!(parse_wan(&seen).is_some() && parse_peer(&peer).is_some());
+        for _ in 0..20_000 {
+            for good in [&seen, &peer] {
+                let mut wire = good.clone();
+                for _ in 0..1 + random() % 8 {
+                    // After what tells the kind of answer.
+                    let i = 4 + random() % (wire.len() - 4);
+                    wire[i] = random() as u8;
+                }
+                if random() % 4 == 0 {
+                    wire.truncate(random() % (wire.len() + 1));
+                }
+                parse_wan(&wire);
+                parse_peer(&wire);
+            }
+        }
+    }
 }

@@ -1,8 +1,10 @@
 //! Copies of the settings of a device from before each change.
 
-use std::fs::File;
+use std::fs::OpenOptions;
 use std::io::{self, Write};
 use std::path::{Path, PathBuf};
+
+use crate::private;
 
 /// Keeps what a device had under `name`. `device` and `name` may be any text, and `at` is a
 /// time that sorts well. Never replaces an older copy.
@@ -10,7 +12,7 @@ pub fn keep(dir: &Path, device: &str, at: &str, name: &str, data: &[u8]) -> io::
     let dir = dir.join(file_name(device));
     std::fs::create_dir_all(&dir)?;
     let path = dir.join(file_name(&format!("{at} {name}.json")));
-    let mut out = File::create_new(&path)?;
+    let mut out = private::open(OpenOptions::new().create_new(true), &path)?;
     out.write_all(data)?;
     out.sync_all()?;
     Ok(path)
@@ -21,7 +23,7 @@ pub fn save_copy(dir: &Path, device: &str, at: &str, data: &[u8]) -> io::Result<
     let dir = dir.join(file_name(device)).join(COPIES);
     std::fs::create_dir_all(&dir)?;
     let path = dir.join(file_name(&format!("{at}.json")));
-    let mut out = File::create_new(&path)?;
+    let mut out = private::open(OpenOptions::new().create_new(true), &path)?;
     out.write_all(data)?;
     out.sync_all()?;
     Ok(path)
@@ -82,5 +84,14 @@ mod tests {
         let at = |s: &str| s.to_owned();
         assert_eq!(found, [(at("2026-12-18 10-00-00"), new), (at("2026-12-17 09-05-00"), old)]);
         assert_eq!(copies(dir.path(), "other"), []);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn only_the_owner_reads_them() {
+        let dir = tempfile::tempdir().unwrap();
+        let kept = keep(dir.path(), "cam", "now", "Record", b"{}").unwrap();
+        let copy = save_copy(dir.path(), "cam", "now", b"{}").unwrap();
+        assert_eq!([kept, copy].map(|p| private::mode(&p)), [0o600; 2]);
     }
 }
