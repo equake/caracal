@@ -189,10 +189,13 @@ cargo run -p nvr-dahua-sim -- --profile rpc2 --rtsp 8557 --rpc2 5003
 
 With no arguments the simulator starts the 9-channel `nvr` profile (Cam 1 to Cam 9). Use
 `--channels N` to change how many channels it exposes, and `--offline 8,9` to make specific
-1-based channels answer RTSP 404. The default simulator user is `admin` and password is
-`secret`. It can also replay a clip with `--clip samples/sub.h264` (Annex-B with access unit
-delimiters). Point the app at `127.0.0.1` with the HTTP port, or for the RPC2 profile at the
-RPC2 port (the driver probes HTTP first and then falls back).
+1-based channels answer RTSP 404. By default it binds and advertises `127.0.0.1`, so it
+appears only once in the app's search on the same computer. For other devices on the LAN,
+use `--bind-ip 0.0.0.0 --advertise-ip <this computer's LAN IP>`. The default simulator user
+is `admin` and password is `secret`. It can also replay a clip with
+`--clip samples/sub.h264` (Annex-B with access unit delimiters). Point the app at
+`127.0.0.1` with the HTTP port, or for the RPC2 profile at the RPC2 port (the driver probes
+HTTP first and then falls back).
 
 ### Through the cloud
 

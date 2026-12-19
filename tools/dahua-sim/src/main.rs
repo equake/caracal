@@ -3,7 +3,7 @@
 //! A fake Dahua/Intelbras recorder: HTTP CGI + Digest/Basic, RTSP interleaved RTP,
 //! multipart events, UDP discovery and RPC2. Useful without real hardware.
 
-use std::net::SocketAddr;
+use std::net::{IpAddr, Ipv4Addr, SocketAddr};
 use std::sync::Arc;
 
 use anyhow::{Context, Result};
@@ -20,12 +20,30 @@ async fn main() -> Result<()> {
     let mut http_port: u16 = 8080;
     let mut rtsp_port: u16 = 8554;
     let mut rpc2_port: u16 = 5000;
+    let mut bind_ip: Option<IpAddr> = None;
+    let mut advertise_ip: Option<IpAddr> = None;
     let mut no_http = false;
     let mut clip_path: Option<String> = None;
     let mut args = std::env::args().skip(1);
     while let Some(arg) = args.next() {
         match arg.as_str() {
             "--profile" => profile = args.next().context("--profile needs a value")?,
+            "--bind-ip" => {
+                bind_ip = Some(
+                    args.next()
+                        .context("--bind-ip needs an address")?
+                        .parse()
+                        .context("bind address")?,
+                )
+            }
+            "--advertise-ip" => {
+                advertise_ip = Some(
+                    args.next()
+                        .context("--advertise-ip needs an address")?
+                        .parse()
+                        .context("advertised address")?,
+                )
+            }
             "--channels" => {
                 channels = Some(args.next().context("--channels needs a number")?.parse()?)
             }
@@ -46,6 +64,7 @@ async fn main() -> Result<()> {
                 println!(
                     "usage: nvr-dahua-sim [--profile nvr|default|modern|legacy|partial|rpc2]\n\
                      \x20                    [--channels N] [--offline 8,9]\n\
+                     \x20                    [--bind-ip ADDR] [--advertise-ip ADDR]\n\
                      \x20                    [--http PORT] [--rtsp PORT] [--rpc2 PORT] [--no-http]\n\
                      \x20                    [--clip main.h264|main.h265]"
                 );
@@ -99,17 +118,26 @@ async fn main() -> Result<()> {
         }
     });
 
-    let http_listener = TcpListener::bind(("0.0.0.0", http_port))
+    let bind_ip = bind_ip.unwrap_or(IpAddr::V4(Ipv4Addr::LOCALHOST));
+    let advertise_ip = advertise_ip.unwrap_or_else(|| {
+        if bind_ip.is_unspecified() {
+            primary_local_ip().unwrap_or(IpAddr::V4(Ipv4Addr::LOCALHOST))
+        } else {
+            bind_ip
+        }
+    });
+    let http_listener = TcpListener::bind((bind_ip, http_port))
         .await
-        .with_context(|| format!("binding HTTP port {http_port}"))?;
-    let rtsp_listener = TcpListener::bind(("0.0.0.0", rtsp_port))
+        .with_context(|| format!("binding HTTP port {http_port} on {bind_ip}"))?;
+    let rtsp_listener = TcpListener::bind((bind_ip, rtsp_port))
         .await
-        .with_context(|| format!("binding RTSP port {rtsp_port}"))?;
-    let rpc2_listener = TcpListener::bind(("0.0.0.0", rpc2_port))
+        .with_context(|| format!("binding RTSP port {rtsp_port} on {bind_ip}"))?;
+    let rpc2_listener = TcpListener::bind((bind_ip, rpc2_port))
         .await
-        .with_context(|| format!("binding RPC2 port {rpc2_port}"))?;
+        .with_context(|| format!("binding RPC2 port {rpc2_port} on {bind_ip}"))?;
     sim.discovery_http_port = if no_http { rpc2_port } else { http_port };
     sim.discovery_private_port = rpc2_port;
+    sim.discovery_reported_ip = Some(advertise_ip.to_string());
 
     println!("profile: {profile}");
     println!(
@@ -119,14 +147,15 @@ async fn main() -> Result<()> {
         sim.channels.len()
     );
     println!("user: {}  password: {}", sim.username, sim.password);
+    println!("bind: {bind_ip}  advertise: {advertise_ip}");
     if no_http {
-        println!("HTTP disabled (connect using address 127.0.0.1:{rpc2_port}; RPC2 fallback)");
+        println!("HTTP disabled (connect using address {advertise_ip}:{rpc2_port}; RPC2 fallback)");
     } else {
-        println!("HTTP CGI: http://127.0.0.1:{http_port}/");
+        println!("HTTP CGI: http://{advertise_ip}:{http_port}/");
     }
-    println!("RTSP: rtsp://127.0.0.1:{rtsp_port}/cam/realmonitor?channel=1&subtype=0");
-    println!("RPC2: tcp://127.0.0.1:{rpc2_port}");
-    println!("Discovery: UDP {DISCOVERY_PORT}");
+    println!("RTSP: rtsp://{advertise_ip}:{rtsp_port}/cam/realmonitor?channel=1&subtype=0");
+    println!("RPC2: tcp://{advertise_ip}:{rpc2_port}");
+    println!("Discovery: UDP {DISCOVERY_PORT} (advertises {advertise_ip})");
 
     if !no_http {
         tokio::spawn(serve_http(sim.clone(), http_listener));
@@ -141,6 +170,14 @@ async fn main() -> Result<()> {
     }
     std::future::pending::<()>().await;
     Ok(())
+}
+
+/// Address of the interface used for the default route, without sending anything.
+fn primary_local_ip() -> Option<IpAddr> {
+    let socket = std::net::UdpSocket::bind(("0.0.0.0", 0)).ok()?;
+    socket.connect(("8.8.8.8", 80)).ok()?;
+    let ip = socket.local_addr().ok()?.ip();
+    (!ip.is_unspecified() && !ip.is_loopback()).then_some(ip)
 }
 
 fn discovery_socket() -> std::io::Result<UdpSocket> {
