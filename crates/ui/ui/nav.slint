@@ -1,0 +1,160 @@
+// The sections of an open device: always in the same place, whatever is on screen.
+
+import { Icons, Shape, Theme } from "theme.slint";
+import { Recordings } from "recordings.slint";
+
+export enum Section { live, events, recordings, cameras }
+
+// Calls attention.
+export component Dot inherits Rectangle {
+    width: 9px;
+    height: 9px;
+    border-radius: 4.5px;
+    background: Theme.warning;
+}
+
+component Entry inherits Rectangle {
+    in property <string> text;
+    // What is read aloud, if it is not the text.
+    in property <string> label: root.text;
+    in property <string> icon;
+    in property <bool> current;
+    in property <bool> dot;
+    callback clicked <=> touch.clicked;
+    height: Shape.wide ? 60px : 56px;
+    horizontal-stretch: 1;
+    accessible-role: button;
+    accessible-label: root.label;
+    accessible-checked: root.current;
+    accessible-action-default => { touch.clicked(); }
+    touch := TouchArea {}
+    Rectangle {
+        width: min(parent.width - 8px, 96px);
+        height: parent.height - 6px;
+        border-radius: Theme.radius;
+        background: root.current ? Theme.selection : touch.pressed ? Theme.pressed
+            : touch.has-hover ? Theme.raised : transparent;
+        Path {
+            y: 7px;
+            width: 24px;
+            height: 24px;
+            viewbox-width: 24;
+            viewbox-height: 24;
+            stroke: root.current ? Theme.accent : Theme.text-soft;
+            stroke-width: 2px;
+            commands: root.icon;
+        }
+        if root.dot: Dot { x: parent.width / 2 + 8px; y: 4px; }
+        Text {
+            y: 34px;
+            width: 100%;
+            text: root.text;
+            color: root.current ? Theme.accent : Theme.text-soft;
+            font-size: 11px;
+            horizontal-alignment: center;
+            overflow: elide;
+        }
+    }
+}
+
+component Sections inherits Rectangle {
+    in property <Section> current;
+    in property <bool> has-events;
+    in property <bool> new-events;
+    in property <bool> has-cameras;
+    in property <bool> camera-dot;
+    callback go(Section);
+}
+
+// At the left, with room to spare.
+export component Rail inherits Sections {
+    callback devices;
+    callback settings;
+    width: 88px;
+    background: Theme.surface;
+    VerticalLayout {
+        padding-top: 4px;
+        padding-bottom: 4px;
+        Entry {
+            text: @tr("Devices");
+            icon: Icons.recorder;
+            clicked => { root.devices(); }
+        }
+        Rectangle {
+            height: 9px;
+            Rectangle { width: 48px; height: 1px; background: Theme.border; }
+        }
+        Entry {
+            text: @tr("Live");
+            icon: Icons.grid;
+            current: root.current == Section.live;
+            clicked => { root.go(Section.live); }
+        }
+        if root.has-events: Entry {
+            text: @tr("Events");
+            label: root.new-events ? @tr("New events") : @tr("Events");
+            icon: Icons.bell;
+            dot: root.new-events;
+            current: root.current == Section.events;
+            clicked => { root.go(Section.events); }
+        }
+        if Recordings.can: Entry {
+            text: @tr("Recordings");
+            icon: Icons.clock;
+            current: root.current == Section.recordings;
+            clicked => { root.go(Section.recordings); }
+        }
+        if root.has-cameras: Entry {
+            text: @tr("Cameras");
+            icon: Icons.camera;
+            dot: root.camera-dot;
+            current: root.current == Section.cameras;
+            clicked => { root.go(Section.cameras); }
+        }
+        Rectangle { vertical-stretch: 1; }
+        Entry {
+            text: @tr("Settings");
+            icon: Icons.sliders;
+            clicked => { root.settings(); }
+        }
+    }
+    Rectangle { x: parent.width - 1px; width: 1px; background: Theme.border; }
+}
+
+// At the bottom, within reach of a thumb.
+export component BottomBar inherits Sections {
+    height: 56px;
+    background: Theme.surface;
+    HorizontalLayout {
+        padding-left: 4px;
+        padding-right: 4px;
+        Entry {
+            text: @tr("Live");
+            icon: Icons.grid;
+            current: root.current == Section.live;
+            clicked => { root.go(Section.live); }
+        }
+        if root.has-events: Entry {
+            text: @tr("Events");
+            label: root.new-events ? @tr("New events") : @tr("Events");
+            icon: Icons.bell;
+            dot: root.new-events;
+            current: root.current == Section.events;
+            clicked => { root.go(Section.events); }
+        }
+        if Recordings.can: Entry {
+            text: @tr("Recordings");
+            icon: Icons.clock;
+            current: root.current == Section.recordings;
+            clicked => { root.go(Section.recordings); }
+        }
+        if root.has-cameras: Entry {
+            text: @tr("Cameras");
+            icon: Icons.camera;
+            dot: root.camera-dot;
+            current: root.current == Section.cameras;
+            clicked => { root.go(Section.cameras); }
+        }
+    }
+    Rectangle { y: 0; height: 1px; background: Theme.border; }
+}

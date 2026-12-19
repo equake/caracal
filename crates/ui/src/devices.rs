@@ -21,7 +21,9 @@ mod downloads;
 mod raw;
 mod recordings;
 mod scan;
-use crate::{Changes, DeviceEntry, Form, FoundEntry, Main, Page, Platform, Texts, language};
+use crate::{
+    Changes, DeviceEntry, Form, FoundEntry, Main, Page, Platform, Section, Texts, language,
+};
 
 const DEFAULT_USER: &str = "admin";
 
@@ -98,6 +100,7 @@ impl Devices {
             }
         };
         window.on_back(on(Self::back));
+        window.on_leave(on(Self::leave));
         window.on_back_key({
             let this = this.clone();
             move || this.back_key()
@@ -279,13 +282,14 @@ impl Devices {
         match window.get_page() {
             Page::Viewer if window.get_configuring() => window.set_configuring(false),
             Page::Viewer if window.get_showing_details() => window.set_showing_details(false),
-            Page::Viewer if window.get_arranging() => window.set_arranging(false),
-            Page::Viewer if window.get_showing_alarms() => window.set_showing_alarms(false),
+            Page::Viewer if matches!(window.get_section(), Section::Cameras | Section::Events) => {
+                window.set_section(Section::Live);
+            }
             Page::Viewer if window.global::<crate::Recordings>().get_cutting() => {
                 window.global::<crate::Recordings>().set_cutting(false);
             }
-            Page::Viewer if window.global::<crate::Recordings>().get_showing() => {
-                window.global::<crate::Recordings>().set_showing(false);
+            Page::Viewer if window.get_section() != Section::Live => {
+                window.set_section(Section::Live);
             }
             Page::Viewer if self.player.borrow().replay().is_some() => {
                 self.player.borrow_mut().set_replay(window, None);
@@ -296,11 +300,7 @@ impl Devices {
             Page::Viewer if window.get_enlarged() >= 0 && !self.player.borrow().single() => {
                 self.player.borrow_mut().select(window, None);
             }
-            Page::Viewer => {
-                self.player.borrow_mut().close(window);
-                *self.current.borrow_mut() = None;
-                self.show_list(window);
-            }
+            Page::Viewer => self.leave(window),
             // The first step back only gives up connecting.
             Page::Form if was_busy => {}
             Page::Form => {
@@ -310,10 +310,24 @@ impl Devices {
             Page::Scan => self.leave_scan(window),
             Page::Settings => {
                 window.set_message("".into());
-                self.show_list(window);
+                // Back to the pictures, if it was opened from there.
+                if self.player.borrow().device().is_some() {
+                    window.set_page(Page::Viewer);
+                } else {
+                    self.show_list(window);
+                }
             }
             Page::Devices => {}
         }
+    }
+
+    /// Closes the device that is open, whatever is on screen.
+    fn leave(self: &Rc<Self>, window: &Main) {
+        crate::set_immersive(window, &self.player, false);
+        self.player.borrow_mut().close(window);
+        *self.current.borrow_mut() = None;
+        window.set_message("".into());
+        self.show_list(window);
     }
 
     fn set_language(&self, position: i32) {
@@ -1215,6 +1229,7 @@ mod tests {
 
     fn start(rt: &tokio::runtime::Runtime, file: &Path, vault: &Arc<FakeVault>) -> Main {
         let window = Main::new().unwrap();
+        window.window().set_size(slint::LogicalSize::new(1280.0, 720.0));
         let dirty = Arc::new(AtomicBool::new(false));
         let player = Player::new(rt.handle().clone(), dirty, &window);
         let platform = Platform {
@@ -1286,6 +1301,52 @@ mod tests {
         assert_eq!(level(&view), 3.0);
     }
 
+    /// The same sections with a lot of room and with little, from the size of the window.
+    async fn sections(w: &Main) {
+        use i_slint_backend_testing::ElementHandle;
+        let count = |label: &str| ElementHandle::find_by_accessible_label(w, label).count();
+        let press = |label: &str| {
+            let found = ElementHandle::find_by_accessible_label(w, label).next();
+            found.unwrap().invoke_accessible_default_action();
+        };
+        let size = |width: f32, height: f32| {
+            w.window().set_size(slint::LogicalSize::new(width, height));
+        };
+        for (width, height, wide) in
+            [(1280., 720., true), (1024., 768., true), (400., 850., false), (850., 400., false)]
+        {
+            size(width, height);
+            // Only the rail goes to the devices.
+            until("the layout", || (count("Devices") == 1) == wide).await;
+            for label in ["Live", "Recordings", "Cameras", "Settings", "Full screen"] {
+                assert_eq!(count(label), 1, "{label} at {width}x{height}");
+            }
+            press("Cameras");
+            assert!(w.get_section() == Section::Cameras);
+            press("Recordings");
+            assert!(w.get_section() == Section::Recordings && w.get_enlarged() < 0);
+            until("the cameras to choose", || count("Recordings of Cam 2") == 1).await;
+            press("Recordings of Cam 2");
+            assert_eq!(w.get_focused().name, "Cam 2");
+            until("its recordings", || count("Previous month") == 1).await;
+            // The settings of the app, and back to where it was.
+            press("Settings");
+            assert!(w.get_page() == Page::Settings);
+            assert!(w.invoke_back_key() && w.get_page() == Page::Viewer);
+            assert!(w.get_section() == Section::Recordings);
+            until("the section", || count("Live") == 1).await;
+            press("Live");
+            assert!(w.get_section() == Section::Live && w.get_enlarged() >= 0);
+            until("what acts on the camera", || count("Take a picture") == 1).await;
+            // Once more, for all the cameras.
+            until("the section again", || count("Live") == 1).await;
+            press("Live");
+            assert!(w.get_enlarged() < 0);
+        }
+        size(1280., 720.);
+        until("the layout", || count("Devices") == 1).await;
+    }
+
     /// The keys work with the panel open, and after closing it.
     async fn keys(w: &Main) {
         use slint::platform::{Key, WindowEvent};
@@ -1297,11 +1358,11 @@ mod tests {
         };
         send(WindowEvent::WindowActiveChanged(true));
         for closing in [Key::F11, Key::Escape] {
-            w.set_arranging(true);
+            w.set_section(Section::Cameras);
             // Moves the focus into the panel.
             press(Key::Tab);
             press(closing);
-            assert!(!w.get_arranging());
+            assert!(w.get_section() == Section::Live);
             // Lets the change handlers run.
             tokio::task::yield_now().await;
             until("keys", || {
@@ -1315,9 +1376,9 @@ mod tests {
             }
             assert!(!w.get_immersive());
         }
-        w.set_arranging(true);
+        w.set_section(Section::Cameras);
         press(Key::F11);
-        assert!(w.get_immersive() && !w.get_arranging());
+        assert!(w.get_immersive() && w.get_section() == Section::Live);
         // The arrow goes back to all the cameras, still in full screen.
         let arrow = || {
             i_slint_backend_testing::ElementHandle::find_by_accessible_label(
@@ -1413,11 +1474,13 @@ mod tests {
     async fn details(w: &Main) {
         let value = || w.get_details().row_data(0)?.rows.row_data(0).map(|r| r.value);
         assert!(!w.get_weak_password());
-        w.set_arranging(true);
+        w.set_section(Section::Cameras);
         w.invoke_open_details();
         until("device", || !w.get_reading_details()).await;
         assert_eq!(value().unwrap(), "1 d 1 h");
-        assert!(w.invoke_back_key() && !w.get_showing_details() && w.get_arranging());
+        assert!(
+            w.invoke_back_key() && !w.get_showing_details() && w.get_section() == Section::Cameras
+        );
         // An answer that comes late must not show up in the place of another.
         w.invoke_configure(0);
         assert!(w.get_reading_details() && value().is_none());
@@ -1428,7 +1491,7 @@ mod tests {
         until("problem", || !w.get_reading_details()).await;
         assert!(value().is_none());
         assert_eq!(w.get_details_problem(), "The device takes too long to answer");
-        w.set_arranging(false);
+        w.set_section(Section::Live);
     }
 
     /// Changes the name of a camera in the device.
@@ -1439,7 +1502,7 @@ mod tests {
         let changes = w.global::<Changes>();
         let finished = || !changes.get_saving() && !w.get_reading_details();
         *NAME.lock().unwrap() = "Cam 4".into();
-        w.set_arranging(true);
+        w.set_section(Section::Cameras);
         w.invoke_configure(4);
         until("the pencil", || find("Change Name").is_some()).await;
         press("Change Name");
@@ -1539,7 +1602,7 @@ mod tests {
         press("Back to the list");
         assert!(!raw.get_showing());
         w.set_showing_details(false);
-        w.set_arranging(false);
+        w.set_section(Section::Live);
         w.set_notice("".into());
     }
 
@@ -1556,7 +1619,7 @@ mod tests {
         until("the bell", || find("New events").is_some()).await;
         find("New events").unwrap().invoke_accessible_default_action();
         until("list", || find("Cam 4 Motion").is_some()).await;
-        until("seen", || w.get_showing_alarms() && !w.get_unseen_alarms()).await;
+        until("seen", || w.get_section() == Section::Events && !w.get_unseen_alarms()).await;
         assert_eq!(w.get_alarms().row_count(), 1, "the other camera is hidden");
         assert_eq!(w.get_alarm_problem(), "");
         find("Cam 4 Motion").unwrap().invoke_accessible_default_action();
@@ -1569,12 +1632,12 @@ mod tests {
         assert_eq!(recordings.get_track().row_count(), 2);
         assert!(recordings.get_now() < 0.0, "no day chosen in the calendar");
         // Or the camera as it is now.
-        w.set_showing_alarms(true);
+        w.set_section(Section::Events);
         until("the live button", || find("See the camera live").is_some()).await;
         find("See the camera live").unwrap().invoke_accessible_default_action();
         until("live", || !recordings.get_replaying()).await;
-        w.set_showing_alarms(true);
-        assert!(w.invoke_back_key() && !w.get_showing_alarms());
+        w.set_section(Section::Events);
+        assert!(w.invoke_back_key() && w.get_section() == Section::Live);
         w.invoke_select(-1);
         assert_eq!(w.get_tiles().row_data(0).unwrap().alarm, "Motion");
         w.invoke_step(false);
@@ -1587,11 +1650,11 @@ mod tests {
         let find = |label: &str| ElementHandle::find_by_accessible_label(w, label).next();
         let recordings = w.global::<crate::Recordings>();
         // By its place in the device.
-        w.invoke_open_alarm(4);
+        w.invoke_open_camera(4);
         assert!(w.get_enlarged() >= 0);
         until("the button", || find("Recordings").is_some()).await;
         find("Recordings").unwrap().invoke_accessible_default_action();
-        assert!(recordings.get_showing());
+        assert!(w.get_section() == Section::Recordings);
         until("the marks", || recordings.get_recorded().row_count() > 0).await;
         assert!(recordings.get_recorded().row_data(1).unwrap(), "the 2nd");
         assert!(!recordings.get_recorded().row_data(0).unwrap());
@@ -1657,7 +1720,7 @@ mod tests {
         // The calendar goes elsewhere, what plays does not.
         find("Previous month").unwrap().invoke_accessible_default_action();
         assert!(recordings.get_now() < 0.0 && recordings.get_track_now() > 0.0);
-        assert!(w.invoke_back_key() && !recordings.get_showing());
+        assert!(w.invoke_back_key() && w.get_section() == Section::Live);
         assert!(w.invoke_back_key() && !recordings.get_replaying(), "back to live");
         assert_eq!(recordings.get_playing(), -1);
         w.invoke_select(-1);
@@ -1780,12 +1843,15 @@ mod tests {
         let names = |w: &Main| w.get_tiles().iter().map(|t| t.name.to_string()).collect::<Vec<_>>();
         w.invoke_open_device(id.clone());
         until("viewer", || w.get_page() == Page::Viewer).await;
-        w.set_arranging(true);
+        w.set_section(Section::Cameras);
         w.invoke_toggle_channel(1);
         w.invoke_move_channel(5, false);
         w.invoke_set_per_page(4);
         assert_eq!(names(&w), ["Cam 0", "Cam 2", "Cam 3", "Cam 5"]);
-        assert!(w.invoke_back_key() && !w.get_arranging() && w.get_page() == Page::Viewer);
+        assert!(
+            w.invoke_back_key() && w.get_section() == Section::Live && w.get_page() == Page::Viewer
+        );
+        sections(&w).await;
         keys(&w).await;
         assert_eq!((names(&w).len(), w.get_page_number()), (4, 0));
         w.invoke_step(true);
@@ -1829,8 +1895,10 @@ mod tests {
         assert_eq!((w.get_shown(), w.get_enlarged()), (1, 0));
         w.invoke_select(-1);
         assert_eq!(w.get_enlarged(), 0);
-        w.invoke_back();
-        assert!(w.get_page() == Page::Devices);
+        // To the list at once, whatever is open.
+        w.set_section(Section::Cameras);
+        w.invoke_leave();
+        assert!(w.get_page() == Page::Devices && w.get_section() == Section::Live);
 
         // Without a vault the password is asked for, and lasts for the session.
         let broken = Arc::new(FakeVault { broken: true, ..Default::default() });

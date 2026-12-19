@@ -1,10 +1,11 @@
 // The pictures of a connected device.
 
-import { Icons, OverVideo, Theme } from "theme.slint";
+import { Icons, OverVideo, Shape, Theme } from "theme.slint";
 import { Button, CheckBox, ComboBox, LineEdit, ListView, ScrollView } from "std-widgets.slint";
 import { Changes, DetailGroup, DetailList, Restart } from "details.slint";
 import { CopyPanel, Copies } from "copies.slint";
 import { OpenRaw, Raw, RawEditor } from "raw.slint";
+import { BottomBar, Dot, Rail, Section } from "nav.slint";
 import { PlaybackBar, RecordingList, Recordings } from "recordings.slint";
 import { Choice, ChoiceBox, IconButton, Message } from "common.slint";
 
@@ -485,32 +486,35 @@ component Pictures inherits Rectangle {
     in property <int> enlarged;
     in property <int> channel;
     in property <int> per-page;
-    in property <bool> immersive;
+    // Only the enlarged camera, without the others.
+    in property <bool> bare;
     in property <bool> button-room;
+    // Kept free below the enlarged camera, when the others are there.
+    in property <length> under;
     callback select(int);
     callback pointer-moved;
 
     property <bool> split: root.enlarged >= 0;
-    property <bool> strip: root.split && !root.immersive && root.tiles.length > 1;
+    property <bool> strip: root.split && !root.bare && root.tiles.length > 1;
     // The last page keeps the size of the others.
     property <int> count: root.split || root.per-page == 0 ? root.tiles.length : root.per-page;
-    property <bool> portrait: root.height > root.width;
+    property <bool> portrait: root.under > 0px || root.height > root.width;
     // Landscape: small pictures in a column on the left. Portrait: below the large one.
     property <int> columns: max(1, root.split ? (root.portrait ? 3 : 1)
         : root.portrait ? round(sqrt(root.count) * 0.6) : ceil(sqrt(root.count)));
     property <int> rows: max(1, ceil(root.count / root.columns));
     property <length> side: root.strip && !root.portrait
         ? min(root.width * 0.2, root.height / root.rows * 16 / 9) : 0px;
-    property <length> top: root.strip && root.portrait
+    out property <length> top: (root.strip || root.under > 0px) && root.portrait
         ? min(root.width * 9 / 16, root.height * 0.6) : 0px;
     property <length> cell-width: (root.side > 0px ? root.side : root.width) / root.columns;
     property <length> cell-height: root.portrait
-        ? min((root.height - root.top) / root.rows, root.cell-width * 9 / 16)
+        ? min((root.height - root.top - root.under) / root.rows, root.cell-width * 9 / 16)
         : root.height / root.rows;
 
     for tile[i] in !root.split || root.strip ? root.tiles : []: TileView {
         x: mod(i, root.columns) * root.cell-width;
-        y: root.top + floor(i / root.columns) * root.cell-height;
+        y: root.top + root.under + floor(i / root.columns) * root.cell-height;
         width: root.cell-width;
         height: root.cell-height;
         tile: tile;
@@ -528,14 +532,6 @@ component Pictures inherits Rectangle {
         button-room: root.button-room;
         pointer-moved => { root.pointer-moved(); }
     }
-}
-
-// Calls attention.
-component Dot inherits Rectangle {
-    width: 9px;
-    height: 9px;
-    border-radius: 4.5px;
-    background: Theme.warning;
 }
 
 // About the device itself.
@@ -648,8 +644,8 @@ component Arrange inherits Rectangle {
                 for channel[i] in root.channels: VerticalLayout {
                     HorizontalLayout {
                         height: 44px;
-                        padding-top: 6px;
-                        padding-bottom: 6px;
+                        padding-top: Shape.wide ? 6px : 0px;
+                        padding-bottom: self.padding-top;
                         spacing: 4px;
                         CheckBox {
                             text: channel.name;
@@ -924,22 +920,28 @@ component StepButtons inherits HorizontalLayout {
     in property <bool> enlarged;
     in property <int> position;
     in property <int> count;
+    in property <bool> over-video;
     callback step(/* forward */ bool);
+    spacing: 4px;
     width: self.preferred-width;
     IconButton {
         label: root.enlarged ? @tr("Previous camera") : @tr("Previous page");
-        icon: "M 15 5 L 8 12 L 15 19";
+        key: "←";
+        icon: Icons.left;
+        over-video: root.over-video;
         enabled: root.position > 0;
         clicked => { root.step(false); }
     }
     Text {
         text: (root.position + 1) + "/" + root.count;
-        color: Theme.text;
+        color: root.over-video ? OverVideo.text : Theme.text;
         vertical-alignment: center;
     }
     IconButton {
         label: root.enlarged ? @tr("Next camera") : @tr("Next page");
-        icon: "M 9 5 L 16 12 L 9 19";
+        key: "→";
+        icon: Icons.right;
+        over-video: root.over-video;
         enabled: root.position < root.count - 1;
         clicked => { root.step(true); }
     }
@@ -951,37 +953,111 @@ component CameraButtons inherits HorizontalLayout {
     in property <bool> has-sound;
     in property <bool> can-move;
     in property <bool> moving;
+    in property <bool> over-video;
     callback set-moving(bool);
     callback set-sound(bool);
     callback take-picture;
-    callback show-recordings;
     spacing: 4px;
     width: self.preferred-width;
-    if Recordings.can: IconButton {
-        label: @tr("Recordings");
-        icon: Icons.clock;
-        checked: Recordings.showing;
-        clicked => { root.show-recordings(); }
-    }
     // What was recorded cannot be moved.
     if root.can-move && !Recordings.replaying: IconButton {
         label: @tr("Move the camera");
         icon: Icons.move;
+        over-video: root.over-video;
         checked: root.moving;
         clicked => { root.set-moving(!root.moving); }
     }
     IconButton {
         label: !root.has-sound ? @tr("This camera sends no sound") : root.sound ? @tr("Mute") : @tr("Listen");
-        icon: "M 3 9 L 7 9 L 12 5 L 12 19 L 7 15 L 3 15 Z " + (root.sound && root.has-sound
+        key: root.has-sound ? "M" : "";
+        icon: Icons.speaker + (root.sound && root.has-sound
             ? "M 15 9 A 4 4 0 0 1 15 15 M 17.5 6.5 A 7.5 7.5 0 0 1 17.5 17.5"
             : "M 16 9.5 L 21 14.5 M 21 9.5 L 16 14.5");
+        over-video: root.over-video;
         enabled: root.has-sound;
         clicked => { root.set-sound(!root.sound); }
     }
     IconButton {
         label: @tr("Take a picture");
+        key: "S";
         icon: Icons.photo;
+        over-video: root.over-video;
         clicked => { root.take-picture(); }
+    }
+}
+
+// Both, in a row of their own on a phone.
+component CameraRow inherits Rectangle {
+    in property <int> position;
+    in property <int> count;
+    in property <bool> sound;
+    in property <bool> has-sound;
+    in property <bool> can-move;
+    in property <bool> moving;
+    callback step(/* forward */ bool);
+    callback set-moving(bool);
+    callback set-sound(bool);
+    callback take-picture;
+    background: Theme.background;
+    height: row.preferred-height;
+    row := HorizontalLayout {
+        padding: 2px;
+        alignment: space-between;
+        StepButtons {
+            enlarged: true;
+            position: root.position;
+            count: root.count;
+            step(forward) => { root.step(forward); }
+        }
+        CameraButtons {
+            sound: root.sound;
+            has-sound: root.has-sound;
+            can-move: root.can-move;
+            moving: root.moving;
+            set-moving(on) => { root.set-moving(on); }
+            set-sound(on) => { root.set-sound(on); }
+            take-picture => { root.take-picture(); }
+        }
+    }
+}
+
+// The cameras whose recordings can be seen.
+component CameraPicker inherits Rectangle {
+    in property <[ChannelEntry]> channels;
+    callback pick(int);
+    background: Theme.surface;
+    VerticalLayout {
+        padding: 10px;
+        spacing: 8px;
+        Text { text: @tr("Recordings"); color: Theme.text; font-size: 16px; }
+        Text {
+            text: @tr("Choose a camera.");
+            color: Theme.text-soft;
+            wrap: word-wrap;
+        }
+        ScrollView {
+            vertical-stretch: 1;
+            VerticalLayout {
+                alignment: start;
+                for channel in root.channels: Rectangle {
+                    height: channel.shown ? 44px : 0px;
+                    visible: channel.shown;
+                    border-radius: Theme.small-radius;
+                    background: touch.has-hover ? Theme.raised : transparent;
+                    accessible-role: button;
+                    accessible-label: @tr("Recordings of {}", channel.name);
+                    accessible-action-default => { touch.clicked(); }
+                    touch := TouchArea { clicked => { root.pick(channel.index); } }
+                    Text {
+                        x: 10px;
+                        width: parent.width - 20px;
+                        text: channel.name;
+                        color: Theme.text;
+                        overflow: elide;
+                    }
+                }
+            }
+        }
     }
 }
 
@@ -999,7 +1075,7 @@ export component Viewer inherits Rectangle {
     in property <int> per-page;
     in property <bool> immersive;
     in property <[ChannelEntry]> channels;
-    in-out property <bool> arranging;
+    in-out property <Section> section;
     in property <string> message;
     in property <bool> sound;
     in property <bool> has-sound;
@@ -1036,6 +1112,9 @@ export component Viewer inherits Rectangle {
     callback set-sound(bool);
     callback take-picture;
     callback back;
+    // To the list of devices, from anywhere.
+    callback leave;
+    callback open-settings;
     callback select(int);
     callback step(/* forward */ bool);
     callback set-immersive(bool);
@@ -1044,252 +1123,331 @@ export component Viewer inherits Rectangle {
     in property <[AlarmEntry]> alarms;
     in property <string> alarm-problem;
     in property <bool> unseen-alarms;
-    in-out property <bool> showing-alarms;
-    callback open-alarm(/* channel */ int);
-    // Something takes the place of the pictures, or part of it.
-    property <bool> panel: root.arranging || root.showing-alarms || (Recordings.showing && root.enlarged >= 0);
-    function show-recordings() {
-        root.arranging = false;
-        root.showing-alarms = false;
-        Recordings.showing = !Recordings.showing;
-        if (Recordings.showing) { Recordings.open(); }
-    }
-    // Of the camera now enlarged.
-    changed position => { if (Recordings.showing) { Recordings.open(); } }
-    changed enlarged => { if (root.enlarged < 0) { Recordings.showing = false; } }
-    // On a phone, the picture takes the place of the list once a file plays.
-    property <int> playing-file: Recordings.playing;
-    changed playing-file => {
-        if (root.width <= 700px && Recordings.playing >= 0) { Recordings.showing = false; }
-    }
-    property <length> panel-width: root.width > 700px ? 360px : root.width;
-    // Little room on a phone, where some buttons can wait for the list.
-    property <bool> roomy: root.enlarged < 0 || root.shown == 1 || root.width > 500px;
+    callback open-camera(/* channel */ int);
     callback toggle-channel(int);
     callback move-channel(int, /* later */ bool);
     callback set-per-page(int);
 
+    property <bool> wide: Shape.wide;
+    property <bool> panel: root.section != Section.live;
+    // On a phone, a section takes the place of the pictures.
+    property <bool> covered: root.panel && !root.wide;
+    // A phone lying down has no height to spare for the bars.
+    property <bool> quiet: !root.wide && !root.immersive && root.height < 480px
+        && root.enlarged >= 0 && !root.panel;
+    // Nothing but the picture. The rest shows up for a moment when it is touched.
+    property <bool> bare: root.immersive || root.quiet;
+    // On a phone standing, what acts on the camera is between it and the others.
+    property <bool> stacked: !root.wide && !root.bare && root.enlarged >= 0
+        && root.height > root.width * 1.2;
+    property <length> panel-width: root.wide ? 360px : root.width;
+
+    // Of the camera now enlarged.
+    property <int> recorded: root.section == Section.recordings && root.enlarged >= 0 ? root.position : -1;
+    changed recorded => { if (root.recorded >= 0) { Recordings.open(); } }
+    // On a phone, the picture takes the place of the list once a file plays.
+    property <int> playing-file: Recordings.playing;
+    changed playing-file => {
+        if (!root.wide && Recordings.playing >= 0 && root.section == Section.recordings) {
+            root.section = Section.live;
+        }
+    }
+    // What plays was recorded, though its list is closed.
+    property <Section> current: root.section == Section.live && Recordings.replaying
+        ? Section.recordings : root.section;
+    function go(to: Section) {
+        if (to == Section.live) {
+            if (Recordings.replaying) {
+                Recordings.live();
+            } else if (root.section == Section.live) {
+                root.select(-1);
+            }
+            root.section = Section.live;
+        } else if (root.section == to && root.wide) {
+            root.section = Section.live;
+        } else {
+            root.section = to;
+        }
+    }
+
     property <int> step-count: root.enlarged >= 0 ? root.shown : root.pages;
     property <int> step-position: root.enlarged >= 0 ? root.position : root.page-number;
-    // In immersive mode, the buttons show up for a moment when the pointer is used.
+    // The buttons over the picture show up for a moment when the pointer is used.
     property <bool> hint;
-    // Back to all the cameras, without leaving full screen.
-    property <bool> back-button: root.immersive && root.hint && root.enlarged >= 0 && root.shown > 1;
+    // Away from an enlarged camera, where there is no bar with it.
+    property <bool> back-button: root.hint && root.enlarged >= 0
+        && (root.quiet || (root.immersive && root.shown > 1));
     function show-hint() {
         root.hint = true;
         hide.restart();
     }
     changed immersive => { if (root.immersive) { root.show-hint(); } }
+    changed position => { root.show-hint(); }
+    changed enlarged => { root.show-hint(); }
+    changed quiet => { root.show-hint(); }
+    init => { root.show-hint(); }
     hide := Timer {
         interval: 3s;
-        running: root.immersive && root.hint;
-        triggered => { root.hint = false; }
+        running: root.hint;
+        // Not from under the pointer.
+        triggered => { if (!over.has-hover) { root.hint = false; } }
     }
 
-    VerticalLayout {
-        if !root.immersive: HorizontalLayout {
-            height: 40px;
-            padding: 4px;
-            spacing: 4px;
-            IconButton {
-                label: @tr("Back");
-                icon: Icons.back;
-                clicked => { root.back(); }
-            }
-            Text {
-                text: root.device-name;
-                color: Theme.text;
-                vertical-alignment: center;
-                overflow: elide;
-                horizontal-stretch: 1;
-            }
-            if root.step-count > 1 && !root.panel: StepButtons {
-                enlarged: root.enlarged >= 0;
-                position: root.step-position;
-                count: root.step-count;
-                step(forward) => { root.step(forward); }
-            }
-            if root.enlarged >= 0 && !root.panel: CameraButtons {
-                sound: root.sound;
-                has-sound: root.has-sound;
-                can-move: root.can-move;
-                moving: root.moving;
-                set-moving(on) => { root.set-moving(on); }
-                set-sound(on) => { root.set-sound(on); }
-                take-picture => { root.take-picture(); }
-                show-recordings => { root.show-recordings(); }
-            }
-            if root.has-alarms && root.roomy: IconButton {
-                label: root.unseen-alarms ? @tr("New events") : @tr("Events");
-                icon: Icons.bell;
-                checked: root.showing-alarms;
-                clicked => {
-                    root.arranging = false;
-                    Recordings.showing = false;
-                    root.showing-alarms = !root.showing-alarms;
-                }
-                if root.unseen-alarms: Dot { x: 25px; y: 4px; }
-            }
-            if root.channels.length > 0 && root.roomy: IconButton {
-                label: @tr("Choose cameras");
-                icon: Icons.list;
-                checked: root.arranging;
-                clicked => {
-                    root.showing-alarms = false;
-                    Recordings.showing = false;
-                    root.arranging = !root.arranging;
-                }
-                if root.weak-password && root.has-details: Dot { x: 28px; y: 2px; }
-            }
-            IconButton {
-                label: @tr("Full screen");
-                icon: Icons.full;
-                clicked => {
-                    root.arranging = false;
-                    root.showing-alarms = false;
-                    Recordings.showing = false;
-                    root.set-immersive(true);
-                }
-            }
+    HorizontalLayout {
+        if root.wide && !root.immersive: Rail {
+            current: root.current;
+            has-events: root.has-alarms;
+            new-events: root.unseen-alarms;
+            has-cameras: root.channels.length > 0;
+            camera-dot: root.weak-password && root.has-details;
+            go(to) => { root.go(to); }
+            devices => { root.leave(); }
+            settings => { root.open-settings(); }
         }
-        HorizontalLayout {
-            vertical-stretch: 1;
-            VerticalLayout {
-              horizontal-stretch: 1;
-              visible: !root.panel || root.width > 700px;
-              pictures := Pictures {
+        VerticalLayout {
+            horizontal-stretch: 1;
+            if !root.bare: HorizontalLayout {
+                padding: 4px;
+                padding-left: root.wide ? 12px : 4px;
+                spacing: 4px;
+                if !root.wide || (root.enlarged >= 0 && root.shown > 1): IconButton {
+                    label: root.wide ? @tr("Back to all cameras") : @tr("Back");
+                    key: root.wide ? "Esc" : "";
+                    icon: Icons.back;
+                    clicked => { if (root.wide) { root.select(-1); } else { root.back(); } }
+                }
+                Text {
+                    text: root.device-name;
+                    color: Theme.text;
+                    font-size: 15px;
+                    vertical-alignment: center;
+                    overflow: elide;
+                    horizontal-stretch: 1;
+                }
+                if root.step-count > 1 && root.enlarged < 0 && !root.covered: StepButtons {
+                    position: root.step-position;
+                    count: root.step-count;
+                    step(forward) => { root.step(forward); }
+                }
+                if !root.wide: IconButton {
+                    label: @tr("Settings");
+                    icon: Icons.sliders;
+                    clicked => { root.open-settings(); }
+                }
+                IconButton {
+                    label: @tr("Full screen");
+                    key: "F11";
+                    icon: Icons.full;
+                    clicked => {
+                        root.section = Section.live;
+                        root.set-immersive(true);
+                    }
+                }
+            }
+            HorizontalLayout {
                 vertical-stretch: 1;
-                tiles: root.tiles;
-                focused: root.focused;
-                enlarged: root.enlarged;
-                channel: root.position;
-                per-page: root.per-page;
-                immersive: root.immersive;
-                button-room: root.back-button;
-                select(i) => { root.select(i); }
-                pointer-moved => { if (root.immersive) { root.show-hint(); } }
-              }
-              // Hidden things still take room in a layout.
-              if Recordings.replaying && root.enlarged >= 0 && (!root.immersive || root.hint) && (!root.panel || root.width > 700px): PlaybackBar {
-                  wide: root.width - (root.panel ? root.panel-width : 0px) >= 640px;
-              }
-            }
-            if Recordings.showing && root.enlarged >= 0: RecordingList {
-                width: root.panel-width;
-            }
-            if root.showing-alarms: AlarmList {
-                width: root.panel-width;
-                alarms: root.alarms;
-                problem: root.alarm-problem;
-                open(channel) => {
-                    if (root.width <= 700px) { root.showing-alarms = false; }
-                    root.open-alarm(channel);
+                VerticalLayout {
+                    horizontal-stretch: 1;
+                    visible: !root.covered;
+                    Rectangle {
+                        vertical-stretch: 1;
+                        min-width: 0px;
+                        pictures := Pictures {
+                            tiles: root.tiles;
+                            focused: root.focused;
+                            enlarged: root.enlarged;
+                            channel: root.position;
+                            per-page: root.per-page;
+                            bare: root.bare;
+                            button-room: root.back-button;
+                            under: root.stacked ? between.preferred-height : 0px;
+                            select(i) => { root.select(i); }
+                            pointer-moved => { root.show-hint(); }
+                        }
+                        between := VerticalLayout {
+                            y: pictures.top;
+                            height: self.preferred-height;
+                            if root.stacked: CameraRow {
+                                position: root.step-position;
+                                count: root.step-count;
+                                sound: root.sound;
+                                has-sound: root.has-sound;
+                                can-move: root.can-move;
+                                moving: root.moving;
+                                step(forward) => { root.step(forward); }
+                                set-moving(on) => { root.set-moving(on); }
+                                set-sound(on) => { root.set-sound(on); }
+                                take-picture => { root.take-picture(); }
+                            }
+                            if root.stacked && Recordings.replaying: PlaybackBar {}
+                        }
+                        if root.moving && root.can-move && root.enlarged >= 0 && !root.covered && !Recordings.replaying: MotorPad {
+                            x: parent.width - self.width - 12px;
+                            y: parent.height - self.height - 12px;
+                            zooms: root.has-zoom;
+                            focuses: root.has-focus;
+                            diagonals: root.has-diagonals;
+                            presets: root.presets;
+                            speed <=> root.speed;
+                            begin(d) => { root.start-move(d); }
+                            finish(d) => { root.stop-move(d); }
+                            go-to(n) => { root.go-to(n); }
+                        }
+                        if root.shown == 0: Status { text: @tr("No cameras to show."); }
+                        if root.back-button: Rectangle {
+                            x: 8px;
+                            y: 8px;
+                            width: away.width + 8px;
+                            height: away.height + 8px;
+                            border-radius: Theme.radius;
+                            background: OverVideo.shade;
+                            away := IconButton {
+                                label: root.shown > 1 ? @tr("Back to all cameras") : @tr("Back");
+                                icon: Icons.back;
+                                over-video: true;
+                                clicked => {
+                                    root.show-hint();
+                                    if (root.shown > 1) { root.select(-1); } else { root.back(); }
+                                }
+                            }
+                        }
+                        Rectangle {
+                            visible: root.hint && (root.bare || (root.wide && root.enlarged >= 0));
+                            x: parent.width - self.width - 8px;
+                            y: 8px;
+                            width: buttons.preferred-width;
+                            height: buttons.preferred-height;
+                            border-radius: Theme.radius;
+                            background: OverVideo.shade;
+                            over := TouchArea {
+                                buttons := HorizontalLayout {
+                                    padding: 4px;
+                                    spacing: 4px;
+                                    if root.step-count > 1 && (root.bare || (root.wide && root.enlarged >= 0)): StepButtons {
+                                        over-video: true;
+                                        enlarged: root.enlarged >= 0;
+                                        position: root.step-position;
+                                        count: root.step-count;
+                                        step(forward) => {
+                                            root.show-hint();
+                                            root.step(forward);
+                                        }
+                                    }
+                                    // The bar with the sections is not there.
+                                    if root.immersive && root.enlarged >= 0 && Recordings.can: IconButton {
+                                        label: @tr("Recordings");
+                                        icon: Icons.clock;
+                                        over-video: true;
+                                        checked: root.section == Section.recordings;
+                                        clicked => {
+                                            root.section = root.section == Section.recordings
+                                                ? Section.live : Section.recordings;
+                                        }
+                                    }
+                                    if root.enlarged >= 0 && (root.bare || root.wide): CameraButtons {
+                                        over-video: true;
+                                        sound: root.sound;
+                                        has-sound: root.has-sound;
+                                        can-move: root.can-move;
+                                        moving: root.moving;
+                                        set-moving(on) => { root.set-moving(on); }
+                                        set-sound(on) => { root.show-hint(); root.set-sound(on); }
+                                        take-picture => { root.show-hint(); root.take-picture(); }
+                                    }
+                                    if root.bare: IconButton {
+                                        label: root.immersive ? @tr("Leave full screen") : @tr("Full screen");
+                                        key: "F11";
+                                        icon: root.immersive ? Icons.leave-full : Icons.full;
+                                        over-video: true;
+                                        clicked => { root.set-immersive(!root.immersive); }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    if !root.wide && !root.bare && !root.stacked && root.enlarged >= 0 && !root.covered: CameraRow {
+                        position: root.step-position;
+                        count: root.step-count;
+                        sound: root.sound;
+                        has-sound: root.has-sound;
+                        can-move: root.can-move;
+                        moving: root.moving;
+                        step(forward) => { root.step(forward); }
+                        set-moving(on) => { root.set-moving(on); }
+                        set-sound(on) => { root.set-sound(on); }
+                        take-picture => { root.take-picture(); }
+                    }
+                    // Hidden things still take room in a layout.
+                    if Recordings.replaying && root.enlarged >= 0 && !root.stacked && !root.covered && (!root.bare || root.hint): PlaybackBar {
+                        wide: root.width - (root.wide && !root.immersive ? 88px : 0px) - (root.panel ? root.panel-width : 0px) >= 640px;
+                    }
                 }
-                play(id) => {
-                    if (root.width <= 700px) { root.showing-alarms = false; }
-                    Recordings.play-event(id);
+                if root.section == Section.recordings && root.enlarged >= 0: RecordingList {
+                    width: root.panel-width;
+                }
+                if root.section == Section.recordings && root.enlarged < 0: CameraPicker {
+                    width: root.panel-width;
+                    channels: root.channels;
+                    pick(channel) => { root.open-camera(channel); }
+                }
+                if root.section == Section.events: AlarmList {
+                    width: root.panel-width;
+                    alarms: root.alarms;
+                    problem: root.alarm-problem;
+                    open(channel) => {
+                        if (!root.wide) { root.section = Section.live; }
+                        root.open-camera(channel);
+                    }
+                    play(id) => {
+                        if (!root.wide) { root.section = Section.live; }
+                        Recordings.play-event(id);
+                    }
+                }
+                if root.section == Section.cameras && root.configuring: CameraSettings {
+                    width: root.panel-width;
+                    setup: root.setup;
+                    models: root.models;
+                    message: root.message;
+                    has-motors: root.has-motors;
+                    has-details: root.has-details;
+                    details: root.details;
+                    reading-details: root.reading-details;
+                    details-problem: root.details-problem;
+                    change(setup) => { root.change-setup(setup); }
+                    set-model(name) => { root.set-model(name); }
+                    set-own(own) => { root.set-own(own); }
+                    close => { root.configuring = false; }
+                }
+                if root.section == Section.cameras && root.showing-details: DeviceDetails {
+                    width: root.panel-width;
+                    device-name: root.device-name;
+                    details: root.details;
+                    reading-details: root.reading-details;
+                    details-problem: root.details-problem;
+                    weak-password: root.weak-password;
+                    close => { root.showing-details = false; }
+                }
+                if root.section == Section.cameras && !root.configuring && !root.showing-details: Arrange {
+                    width: root.panel-width;
+                    channels: root.channels;
+                    per-page: root.per-page;
+                    message: root.message;
+                    has-details: root.has-details;
+                    weak-password: root.weak-password;
+                    open-details => { root.open-details(); }
+                    configure(i) => { root.configure(i); }
+                    toggle(i) => { root.toggle-channel(i); }
+                    move(i, later) => { root.move-channel(i, later); }
+                    set-per-page(n) => { root.set-per-page(n); }
                 }
             }
-            if root.arranging && root.configuring: CameraSettings {
-                width: root.panel-width;
-                setup: root.setup;
-                models: root.models;
-                message: root.message;
-                has-motors: root.has-motors;
-                has-details: root.has-details;
-                details: root.details;
-                reading-details: root.reading-details;
-                details-problem: root.details-problem;
-                change(setup) => { root.change-setup(setup); }
-                set-model(name) => { root.set-model(name); }
-                set-own(own) => { root.set-own(own); }
-                close => { root.configuring = false; }
-            }
-            if root.arranging && root.showing-details: DeviceDetails {
-                width: root.panel-width;
-                device-name: root.device-name;
-                details: root.details;
-                reading-details: root.reading-details;
-                details-problem: root.details-problem;
-                weak-password: root.weak-password;
-                close => { root.showing-details = false; }
-            }
-            if root.arranging && !root.configuring && !root.showing-details: Arrange {
-                width: root.panel-width;
-                channels: root.channels;
-                per-page: root.per-page;
-                message: root.message;
-                has-details: root.has-details;
-                weak-password: root.weak-password;
-                open-details => { root.open-details(); }
-                configure(i) => { root.configure(i); }
-                toggle(i) => { root.toggle-channel(i); }
-                move(i, later) => { root.move-channel(i, later); }
-                set-per-page(n) => { root.set-per-page(n); }
-            }
-        }
-    }
-    if root.moving && root.can-move && root.enlarged >= 0 && !root.panel && !Recordings.replaying: MotorPad {
-        x: root.width - self.width - 12px;
-        y: root.height - self.height - 12px;
-        zooms: root.has-zoom;
-        focuses: root.has-focus;
-        diagonals: root.has-diagonals;
-        presets: root.presets;
-        speed <=> root.speed;
-        begin(d) => { root.start-move(d); }
-        finish(d) => { root.stop-move(d); }
-        go-to(n) => { root.go-to(n); }
-    }
-    if root.shown == 0: Status { text: @tr("No cameras to show."); }
-    if root.back-button: Rectangle {
-        x: 8px;
-        y: 8px;
-        width: 48px;
-        height: 40px;
-        border-radius: 6px;
-        background: OverVideo.shade;
-        IconButton {
-            label: @tr("Back to all cameras");
-            icon: Icons.back;
-            clicked => {
-                root.show-hint();
-                root.select(-1);
-            }
-        }
-    }
-    if root.immersive && root.hint: Rectangle {
-        x: parent.width - self.width - 8px;
-        y: 8px;
-        width: buttons.preferred-width + 8px;
-        height: 40px;
-        border-radius: 6px;
-        background: OverVideo.shade;
-        buttons := HorizontalLayout {
-            padding: 4px;
-            if root.step-count > 1: StepButtons {
-                enlarged: root.enlarged >= 0;
-                position: root.step-position;
-                count: root.step-count;
-                step(forward) => {
-                    root.show-hint();
-                    root.step(forward);
-                }
-            }
-            if root.enlarged >= 0: CameraButtons {
-                sound: root.sound;
-                has-sound: root.has-sound;
-                can-move: root.can-move;
-                moving: root.moving;
-                set-moving(on) => { root.set-moving(on); }
-                set-sound(on) => { root.show-hint(); root.set-sound(on); }
-                take-picture => { root.show-hint(); root.take-picture(); }
-                show-recordings => { root.show-recordings(); }
-            }
-            IconButton {
-                label: @tr("Leave full screen");
-                icon: Icons.leave-full;
-                clicked => { root.set-immersive(false); }
+            if !root.wide && !root.immersive && (!root.quiet || root.hint): BottomBar {
+                current: root.current;
+                has-events: root.has-alarms;
+                new-events: root.unseen-alarms;
+                has-cameras: root.channels.length > 0;
+                camera-dot: root.weak-password && root.has-details;
+                go(to) => { root.go(to); }
             }
         }
     }

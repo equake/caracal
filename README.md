@@ -48,7 +48,11 @@ To skip the device list, set `CARACAL_HOST`, `CARACAL_USER` and `CARACAL_PASSWOR
 argument (`caracal 1`) then starts with that channel enlarged. Click a camera to
 enlarge it; then the wheel or a pinch zooms, dragging moves the picture and a double
 click toggles the zoom. The arrow keys change page or camera, F11 is full screen and Esc
-goes back. The list button chooses, orders and pages the cameras of each device.
+goes back. The sections of a device are always in the same place: live, events, recordings
+and cameras, where the cameras are chosen, ordered and paged. With room to spare they are at
+the left and open beside the pictures, as on a computer or a tablet lying down; with less, as
+on a phone, they are at the bottom and take the whole screen. What acts on the enlarged
+camera shows over its picture when the pointer moves, or just below it on a phone.
 
 The enlarged camera can also be heard (speaker button or M) and photographed in full
 resolution (camera button or S). Pictures go to `Caracal` in the pictures folder or, on
@@ -80,7 +84,7 @@ it. Only values can change there, each to one of the same kind; the app shows wh
 before writing, and copies and reads again as with any change.
 `cargo run -p nvr-driver-xmeye --example details [camera]` prints the same.
 
-With a camera enlarged, the clock button shows what the device recorded from it: a
+"Recordings" shows what the device recorded from the enlarged camera, or lets you choose one: a
 calendar with the days that have recordings, and for the chosen day a timeline (blue
 continuous, orange motion, red sensor) and the list of files. A file plays in the place of
 the live picture, with pause, 10 seconds back or forward and 1× to 8×, and the next file
@@ -105,7 +109,7 @@ and the events go on; cameras that lost the device do not all try again at the s
 moment; past months and days are asked once while the device is open.
 
 While a device is open, a camera with something going on gets an orange outline that says
-what it is, and the bell lists the latest events; click one to see its recording from 5
+what it is, and "Events" lists the latest ones; click one to see its recording from 5
 seconds before, or the button beside it to see the camera live. What the device is still
 recording cannot be played yet, so the live picture stays. The device
 does the detecting, so it has to be set up there. Hidden cameras do not count, and nothing
@@ -114,7 +118,7 @@ is received while the app is closed or, on Android, in the background.
 them.
 
 The interface is in English and Portuguese, after the system or as chosen in the settings
-(the sliders above the list of devices). To add a language, copy
+("Settings", also where to choose between light and dark). To add a language, copy
 `crates/ui/lang/pt/LC_MESSAGES/nvr-ui.po`, translate it and add its name to
 `crates/ui/ui/settings.slint` and `crates/ui/src/language.rs`; a test finds missing texts.
 

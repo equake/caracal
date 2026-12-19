@@ -22,8 +22,8 @@ use tokio::runtime::Handle;
 
 use crate::video::{Converter, Surface};
 use crate::{
-    AlarmEntry, Changes, ChannelEntry, Direction, Main, SavePicture, Setup, Texts, Tile, details,
-    language, week,
+    AlarmEntry, Changes, ChannelEntry, Direction, Main, SavePicture, Section, Setup, Texts, Tile,
+    details, language, week,
 };
 
 /// Asked of the system each time: `Window::is_minimized` is not told, on some, when the
@@ -199,7 +199,7 @@ impl Player {
         self.device = None;
         self.alarms = None;
         self.forget_details(window);
-        window.set_showing_alarms(false);
+        window.set_section(Section::Live);
         self.immersive = false;
         self.set_layout(window, Layout::default());
     }
@@ -551,7 +551,7 @@ impl Player {
         }
 
         let newest = all.first().map_or(0, |a| a.id);
-        if window.get_showing_alarms() {
+        if window.get_section() == Section::Events {
             self.seen_alarm = self.seen_alarm.max(newest);
         }
         window.set_unseen_alarms(newest > self.seen_alarm);

@@ -55,9 +55,6 @@ msgstr "Não foi possível ler os dispositivos salvos: {}"
 msgid "Cannot save the picture: {}"
 msgstr "Não foi possível salvar a foto: {}"
 
-msgid "Choose cameras"
-msgstr "Escolher câmeras"
-
 msgid "Connecting…"
 msgstr "Conectando…"
 
@@ -930,3 +927,12 @@ msgstr "Clara"
 
 msgid "Dark"
 msgstr "Escura"
+
+msgid "Live"
+msgstr "Ao vivo"
+
+msgid "Cameras"
+msgstr "Câmeras"
+
+msgid "Choose a camera."
+msgstr "Escolha uma câmera."

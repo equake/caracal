@@ -375,7 +375,6 @@ impl Devices {
         let device = self.player.borrow().device();
         let recordings = window.global::<Recordings>();
         recordings.set_can(device.is_some_and(|d| d.recordings().is_some()));
-        recordings.set_showing(false);
         *self.recordings.borrow_mut() = RecordingState::default();
     }
 

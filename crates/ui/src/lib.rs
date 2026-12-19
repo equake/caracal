@@ -145,7 +145,7 @@ fn connect_viewer(window: &Main, player: &Rc<RefCell<Player>>, save_picture: Sav
             }
         }
     });
-    window.on_open_alarm({
+    window.on_open_camera({
         let (player, window) = (player.clone(), window.as_weak());
         move |channel| {
             if let (Some(window), Ok(channel)) = (window.upgrade(), usize::try_from(channel)) {

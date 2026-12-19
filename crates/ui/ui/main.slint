@@ -1,3 +1,4 @@
+import { Section } from "nav.slint";
 import { Icons, OverVideo, Shape, Theme } from "theme.slint";
 import { Button, CheckBox, LineEdit, Palette, ScrollView, VerticalBox } from "std-widgets.slint";
 import { IconButton, Message, Notice } from "common.slint";
@@ -9,7 +10,7 @@ import { Settings } from "settings.slint";
 import { Texts } from "texts.slint";
 import { AlarmEntry, ChannelEntry, Direction, Setup, Tile, Viewer } from "viewer.slint";
 
-export { Changes, Copies, Raw, Recordings, Schedule, Texts }
+export { Changes, Copies, Raw, Recordings, Schedule, Section, Texts }
 
 export enum Page { devices, form, scan, viewer, settings }
 
@@ -516,17 +517,16 @@ export component Main inherits Window {
     // Why none are coming, if so.
     in property <string> alarm-problem;
     in property <bool> unseen-alarms;
-    in-out property <bool> showing-alarms;
-    callback open-alarm(/* channel */ int);
+    callback open-camera(/* channel */ int);
     // Also when the list is opened.
     callback alarms-changed;
-    changed showing-alarms => {
-        root.alarms-changed();
-        if (root.showing-alarms) { root.stop-all-moves(); }
-    }
+
+    // What is open beside the pictures or, with little room, in their place.
+    in-out property <Section> section;
+    // To the list of devices, from anywhere.
+    callback leave;
 
     // Choosing and ordering cameras.
-    in-out property <bool> arranging;
     in property <[ChannelEntry]> channels;
     in property <int> per-page;
     callback toggle-channel(int);
@@ -551,14 +551,14 @@ export component Main inherits Window {
     changed wide => { root.show-shape(); }
     changed page => { keys.focus(); }
     // The editor had the focus, and is gone.
-    property <bool> editing: Changes.editing && root.arranging
+    property <bool> editing: Changes.editing && root.section == Section.cameras
         && (root.configuring || root.showing-details);
     changed editing => { if (!root.editing) { keys.focus(); } }
     // What had the focus may be gone with the panel.
-    changed arranging => {
-        if (root.arranging) {
-            root.stop-all-moves();
-        } else {
+    changed section => {
+        root.alarms-changed();
+        if (root.section != Section.live) { root.stop-all-moves(); }
+        if (root.section != Section.cameras) {
             root.configuring = false;
             root.showing-details = false;
             keys.focus();
@@ -571,13 +571,12 @@ export component Main inherits Window {
                 return accept;
             }
             if (root.page == Page.viewer && event.text == Key.F11) {
-                root.arranging = false;
-                root.showing-alarms = false;
+                root.section = Section.live;
                 root.set-immersive(!root.immersive);
                 return accept;
             }
             // The panel uses the arrows itself.
-            if (root.page == Page.viewer && !root.arranging) {
+            if (root.page == Page.viewer && root.section != Section.cameras) {
                 if (event.text == Key.LeftArrow || event.text == Key.PageUp) {
                     root.step(false);
                     return accept;
@@ -617,13 +616,12 @@ export component Main inherits Window {
                 per-page: root.per-page;
                 immersive: root.immersive;
                 channels: root.channels;
-                arranging <=> root.arranging;
+                section <=> root.section;
                 has-alarms: root.has-alarms;
                 alarms: root.alarms;
                 alarm-problem: root.alarm-problem;
                 unseen-alarms: root.unseen-alarms;
-                showing-alarms <=> root.showing-alarms;
-                open-alarm(channel) => { root.open-alarm(channel); }
+                open-camera(channel) => { root.open-camera(channel); }
                 message: root.message;
                 sound: root.sound;
                 has-sound: root.has-sound;
@@ -656,6 +654,8 @@ export component Main inherits Window {
                 set-sound(on) => { root.set-sound(on); }
                 take-picture => { root.take-picture(); }
                 back => { root.back(); }
+                leave => { root.leave(); }
+                open-settings => { root.open-settings(); }
                 select(i) => { root.select(i); }
                 step(forward) => { root.step(forward); }
                 set-immersive(on) => { root.set-immersive(on); }

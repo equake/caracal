@@ -12,12 +12,13 @@ use slint::{
 };
 
 const SIZES: [(u32, u32); 4] = [(1280, 720), (1024, 768), (400, 850), (850, 400)];
-const SCENES: [&str; 9] = [
+const SCENES: [&str; 10] = [
     "devices",
     "form",
     "grid",
     "enlarged",
     "events",
+    "picker",
     "cameras",
     "recordings",
     "playing",
@@ -193,12 +194,13 @@ fn scene(w: &Main, name: &str) {
     let r = w.global::<Recordings>();
     match name {
         "enlarged" => enlarged(w),
-        "events" => w.set_showing_alarms(true),
-        "cameras" => w.set_arranging(true),
+        "events" => w.set_section(Section::Events),
+        "picker" => w.set_section(Section::Recordings),
+        "cameras" => w.set_section(Section::Cameras),
         "recordings" => {
             enlarged(w);
             recordings(w);
-            r.set_showing(true);
+            w.set_section(Section::Recordings);
         }
         "playing" => {
             enlarged(w);
