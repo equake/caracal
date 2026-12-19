@@ -11,7 +11,7 @@ use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpStream;
 use tokio::time::{Instant, timeout};
 
-use crate::auth::{AuthState, Credentials};
+use crate::auth::{AuthState, Credentials, Tries};
 use crate::{Error, Result};
 
 pub const DEFAULT_PORT: u16 = 554;
@@ -218,9 +218,11 @@ impl RtspSession {
         headers: &[(&str, &str)],
         body: Option<&[u8]>,
     ) -> Result<RtspMessage> {
-        'retry: for attempt in 0..4 {
+        let mut tries = Tries::default();
+        'retry: loop {
             let cseq = self.next_cseq();
             let authorization = self.auth.header(&self.credentials, method, uri)?;
+            let sent = authorization.is_some();
             let mut request =
                 format!("{method} {uri} RTSP/1.0\r\nCSeq: {cseq}\r\nUser-Agent: Caracal\r\n");
             if let Some(session) = &self.session_id {
@@ -268,17 +270,17 @@ impl RtspSession {
                             continue;
                         }
                         match message.status {
-                            Some(401) if attempt < 3 => {
+                            Some(401) => {
                                 let challenges: Vec<&str> = message
                                     .headers
                                     .iter()
                                     .filter(|(k, _)| k.eq_ignore_ascii_case("www-authenticate"))
                                     .map(|(_, v)| v.as_str())
                                     .collect();
-                                self.auth.accept_challenges(challenges)?;
+                                self.auth.retry(&mut tries, sent, challenges)?;
                                 continue 'retry;
                             }
-                            Some(401 | 403) => return Err(Error::Auth),
+                            Some(403) => return Err(Error::Auth),
                             Some(code) if !(200..300).contains(&code) => {
                                 let body: String = message
                                     .body
@@ -298,7 +300,6 @@ impl RtspSession {
                 }
             }
         }
-        Err(Error::Auth)
     }
 
     fn take_session_header(&mut self, reply: &RtspMessage) -> Result<()> {

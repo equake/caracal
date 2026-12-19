@@ -156,8 +156,10 @@ fn parse_params(input: &str) -> Vec<(String, String)> {
             while i < bytes.len() {
                 match bytes[i] {
                     b'\\' if i + 1 < bytes.len() => {
-                        value.push(bytes[i + 1] as char);
-                        i += 2;
+                        // Any character may follow, also one of several bytes.
+                        let ch = input[i + 1..].chars().next().unwrap_or_default();
+                        value.push(ch);
+                        i += 1 + ch.len_utf8();
                     }
                     b'"' => {
                         i += 1;
@@ -307,7 +309,43 @@ pub struct AuthState {
     nonce_count: u32,
 }
 
+/// What one request has been through, so that a wrong password is sent only once: devices
+/// lock the account after a few.
+#[derive(Debug, Default)]
+pub struct Tries {
+    /// The challenge in use came in answer to this request.
+    fresh: bool,
+    /// That challenge was already replaced, for being too old.
+    stale: bool,
+}
+
 impl AuthState {
+    /// Takes the challenges of a 401, or fails if trying again would only repeat a login
+    /// that was refused. `sent` tells whether the request had a login.
+    pub fn retry<'a>(
+        &mut self,
+        tries: &mut Tries,
+        sent: bool,
+        headers: impl IntoIterator<Item = &'a str>,
+    ) -> Result<()> {
+        let sent_basic = sent && self.basic;
+        self.accept_challenges(headers)?;
+        let again = if tries.fresh {
+            // The device says the password was not the problem. Believed once.
+            !tries.stale && self.digest.as_ref().is_some_and(|d| d.stale)
+        } else {
+            // The challenge was of an earlier request, and may have expired. Basic does not.
+            !(sent_basic && self.basic)
+        };
+        if !again {
+            self.clear();
+            return Err(Error::Auth);
+        }
+        tries.stale = tries.fresh;
+        tries.fresh = true;
+        Ok(())
+    }
+
     /// Reads the challenges of a 401 response. Digest is preferred, Basic is the fallback.
     pub fn accept_challenges<'a>(
         &mut self,
@@ -452,6 +490,43 @@ mod tests {
         let b = state.header(&creds(), "GET", "/").unwrap().unwrap();
         assert!(b.contains("nc=00000001"));
         assert!(b.contains("nonce=\"new\""));
+    }
+
+    #[test]
+    fn a_refused_login_is_not_repeated() {
+        let challenge =
+            |nonce: &str, more: &str| format!(r#"Digest realm="r", nonce="{nonce}"{more}"#);
+        let (one, two) = (challenge("1", ""), challenge("2", ""));
+        let stale = challenge("3", ", stale=true");
+        let mut state = AuthState::default();
+        let mut tries = Tries::default();
+        assert!(state.retry(&mut tries, false, [one.as_str()]).is_ok());
+        assert!(matches!(state.retry(&mut tries, true, [two.as_str()]), Err(Error::Auth)));
+        // The next request does not send it again either, without being asked.
+        assert_eq!(state.header(&creds(), "GET", "/").unwrap(), None);
+
+        // Too old: again, but not for ever.
+        let mut tries = Tries::default();
+        assert!(state.retry(&mut tries, false, [one.as_str()]).is_ok());
+        assert!(state.retry(&mut tries, true, [stale.as_str()]).is_ok());
+        assert!(state.retry(&mut tries, true, [stale.as_str()]).is_err());
+
+        // One kept from an earlier request may be too old without the device saying so.
+        assert!(state.retry(&mut Tries::default(), false, [one.as_str()]).is_ok());
+        assert!(state.retry(&mut Tries::default(), true, [two.as_str()]).is_ok());
+
+        let basic = r#"Basic realm="r""#;
+        assert!(state.retry(&mut Tries::default(), false, [basic]).is_ok());
+        assert!(state.retry(&mut Tries::default(), true, [basic]).is_err());
+    }
+
+    #[test]
+    fn any_character_may_be_escaped() {
+        let Some(Challenge::Digest(d)) = parse_challenge(r#"Digest realm="a\é\"b", nonce="n""#)
+        else {
+            panic!()
+        };
+        assert_eq!((d.realm.as_str(), d.nonce.as_str()), ("aé\"b", "n"));
     }
 
     #[test]

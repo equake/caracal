@@ -235,6 +235,30 @@ async fn events_map_start_stop_and_pulse() {
 }
 
 #[tokio::test]
+async fn events_of_devices_without_the_older_endpoint() {
+    let sim = Sim {
+        channels: vec!["Cam".into()],
+        legacy_events: false,
+        events: vec![
+            SimEvent { channel: 2, code: "VideoMotion", action: "Start" },
+            SimEvent { channel: 2, code: "VideoMotion", action: "Stop" },
+        ],
+        ..Default::default()
+    };
+    let (http_port, _, _) = start_http_rtsp(sim).await;
+    let driver = DahuaDriver::default();
+    let device = driver.connect(&endpoint("127.0.0.1", http_port, "secret")).await.unwrap();
+    let mut events = device.events().unwrap().open().await.unwrap();
+    for active in [true, false] {
+        let event = next_event(&mut events).await;
+        assert_eq!(
+            (event.channel, event.kind, event.active),
+            (Some(ChannelId(2)), EventKind::Motion, active)
+        );
+    }
+}
+
+#[tokio::test]
 async fn retries_stale_nonces_once_without_breaking_connection() {
     let mut sim = Sim::modern();
     sim.http_stale_nonce_once = true;

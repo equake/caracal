@@ -706,7 +706,7 @@ async fn handle_http_connection(sim: Sim, auth: AuthServer, tcp: &mut TcpStream)
             if sim.legacy_events
                 && query_value(target, "action").as_deref() == Some("attachFileProc")
             {
-                return stream_events(&sim, tcp).await;
+                return stream_events(&sim, tcp, false).await;
             }
             if !sim.events.is_empty()
                 && !sim.legacy_events
@@ -720,8 +720,9 @@ async fn handle_http_connection(sim: Sim, auth: AuthServer, tcp: &mut TcpStream)
             if !sim.legacy_events
                 && !sim.events.is_empty()
                 && query_value(target, "action").as_deref() == Some("attach")
+                && query_value(target, "codes").as_deref() == Some("[All]")
             {
-                return stream_events(&sim, tcp).await;
+                return stream_events(&sim, tcp, true).await;
             }
             return write_response(tcp, 404, "Not Found", &[], b"not found").await;
         }
@@ -813,7 +814,8 @@ async fn handle_ptz(sim: &Sim, target: &str, tcp: &mut TcpStream) -> io::Result<
     }
 }
 
-async fn stream_events(sim: &Sim, tcp: &mut TcpStream) -> io::Result<()> {
+/// In the format of `eventManager.cgi`, or of the older `snapManager.cgi`.
+async fn stream_events(sim: &Sim, tcp: &mut TcpStream, manager: bool) -> io::Result<()> {
     if sim.events.is_empty() {
         return write_response(tcp, 404, "Not Found", &[], b"not found").await;
     }
@@ -823,10 +825,14 @@ async fn stream_events(sim: &Sim, tcp: &mut TcpStream) -> io::Result<()> {
     loop {
         let event = &sim.events[index % sim.events.len()];
         index += 1;
-        let body = format!(
-            "Events[0].EventBaseInfo.Code={}\r\nEvents[0].EventBaseInfo.Action={}\r\nEvents[0].Channel={}\r\n",
-            event.code, event.action, event.channel
-        );
+        let (code, action, channel) = (&event.code, &event.action, event.channel);
+        let body = if manager {
+            format!("Code={code};action={action};index={channel}\r\n")
+        } else {
+            format!(
+                "Events[0].EventBaseInfo.Code={code}\r\nEvents[0].EventBaseInfo.Action={action}\r\nEvents[0].Channel={channel}\r\n"
+            )
+        };
         let part = format!(
             "--simBoundary\r\nContent-Type: text/plain\r\nContent-Length: {}\r\n\r\n{}\r\n",
             body.len(),

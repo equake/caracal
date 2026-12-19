@@ -50,7 +50,7 @@ pub async fn open(cgi: &Cgi) -> Result<EventStream> {
         Ok(stream) => EventStream::from_stream(stream),
         Err(Error::Unsupported | Error::Status { code: 404 | 405 | 500, .. }) => {
             let newer = format!(
-                "/cgi-bin/eventManager.cgi?action=attach&channel=-1&heartbeat={HEARTBEAT}&Flags[0]=Event&Events=All"
+                "/cgi-bin/eventManager.cgi?action=attach&codes=[All]&heartbeat={HEARTBEAT}"
             );
             let stream = cgi.open_stream(&newer).await?;
             EventStream::from_stream(stream)
@@ -131,6 +131,33 @@ impl EventStream {
         Ok(true)
     }
 
+    /// Leaves out so many bytes, however many, without keeping them.
+    async fn skip(&mut self, mut len: usize) -> Result<()> {
+        loop {
+            let now = len.min(self.buf.len());
+            self.buf.drain(..now);
+            len -= now;
+            if len == 0 || !self.read_more().await? {
+                return Ok(());
+            }
+        }
+    }
+
+    /// Leaves out all until the next boundary.
+    async fn skip_to_boundary(&mut self) -> Result<()> {
+        while find(&self.buf, &self.delimiter).is_none() {
+            // The end may be the start of a boundary.
+            let gone = self.buf.len().saturating_sub(self.delimiter.len());
+            self.buf.drain(..gone);
+            if !self.read_more().await? {
+                self.buf.clear();
+                break;
+            }
+        }
+        Ok(())
+    }
+
+    /// Pictures come without their body: they may be large, and nobody uses them.
     async fn next_part(&mut self) -> Result<Option<Part>> {
         // Find the boundary that starts the next part.
         let start = loop {
@@ -180,6 +207,17 @@ impl EventStream {
             .iter()
             .find(|(k, _)| k.eq_ignore_ascii_case("content-length"))
             .and_then(|(_, v)| v.trim().parse::<usize>().ok());
+
+        let picture = headers.iter().any(|(k, v)| {
+            k.eq_ignore_ascii_case("content-type") && v.to_ascii_lowercase().contains("image/")
+        });
+        if picture {
+            match content_length {
+                Some(len) => self.skip(len).await?,
+                None => self.skip_to_boundary().await?,
+            }
+            return Ok(Some(Part { headers, body: Vec::new() }));
+        }
 
         let body = if let Some(len) = content_length {
             if len > MAX_PART {
@@ -282,7 +320,37 @@ fn is_heartbeat(text: &str) -> bool {
     })
 }
 
-/// Parses one `Events[i].EventBaseInfo.*` block, in index order.
+/// Parses a line of `eventManager.cgi`: `Code=VideoMotion;action=Start;index=0`, at times
+/// with `;data={` and JSON after it, over several lines.
+fn parse_line(line: &str) -> Option<EventData> {
+    let mut fields = line.trim().split(';').map_while(|f| f.split_once('='));
+    let (key, code) = fields.next()?;
+    let code: String = code.trim().chars().filter(|c| !c.is_control()).take(128).collect();
+    if !key.eq_ignore_ascii_case("Code") || code.is_empty() {
+        return None;
+    }
+    let (mut action, mut channel) = (EventAction::Start, None);
+    for (key, value) in fields.take_while(|(key, _)| !key.trim().eq_ignore_ascii_case("data")) {
+        let (key, value) = (key.trim(), value.trim());
+        if key.eq_ignore_ascii_case("action") {
+            action = parse_action(Some(value));
+        } else if key.eq_ignore_ascii_case("index") {
+            channel = value.parse().ok();
+        }
+    }
+    Some(EventData { channel, code, action, at: None })
+}
+
+fn parse_action(text: Option<&str>) -> EventAction {
+    match text.map(str::trim) {
+        Some(a) if a.eq_ignore_ascii_case("stop") => EventAction::Stop,
+        Some(a) if a.eq_ignore_ascii_case("pulse") => EventAction::Pulse,
+        _ => EventAction::Start,
+    }
+}
+
+/// Parses the events of a part: `Events[i].EventBaseInfo.*` blocks, in index order, or the
+/// lines of `eventManager.cgi`.
 pub fn parse_events(text: &str) -> Vec<EventData> {
     #[derive(Default)]
     struct Raw {
@@ -316,18 +384,14 @@ pub fn parse_events(text: &str) -> Vec<EventData> {
             raw.time = Some(value);
         }
     }
-    let mut out = Vec::new();
+    let mut out: Vec<EventData> = text.lines().filter_map(parse_line).collect();
     for raw in groups.into_values() {
         let Some(code) = raw.code else { continue };
         let code: String = code.trim().chars().filter(|c| !c.is_control()).take(128).collect();
         if code.is_empty() {
             continue;
         }
-        let action = match raw.action.as_deref().map(str::trim) {
-            Some(a) if a.eq_ignore_ascii_case("stop") => EventAction::Stop,
-            Some(a) if a.eq_ignore_ascii_case("pulse") => EventAction::Pulse,
-            _ => EventAction::Start,
-        };
+        let action = parse_action(raw.action.as_deref());
         let channel = raw
             .channel
             .as_deref()
@@ -429,6 +493,28 @@ mod tests {
         let pulse = parse_events("Events[0].EventBaseInfo.Code=AlarmLocal\nEvents[0].Action=Pulse");
         assert_eq!(pulse[0].action, EventAction::Pulse);
         assert!(parse_events("Heartbeat").is_empty());
+    }
+
+    #[test]
+    fn parses_lines_of_the_event_manager() {
+        let text = "Code=VideoMotion;action=Start;index=0\r\n\
+                    Code=CrossLineDetection;action=Stop;index=3;data={\n   \"Name\" : \"a=b;index=9\"\n}\n\
+                    Code=NewFile;action=Pulse;index=1;data={\"File\":\"x;action=Stop;index=7\"}\n";
+        let event = |code: &str, channel, action| EventData {
+            channel: Some(channel),
+            code: code.into(),
+            action,
+            at: None,
+        };
+        assert_eq!(
+            parse_events(text),
+            [
+                event("VideoMotion", 0, EventAction::Start),
+                event("CrossLineDetection", 3, EventAction::Stop),
+                event("NewFile", 1, EventAction::Pulse),
+            ]
+        );
+        assert!(parse_events("Code=;action=Start\nHeartbeat\n").is_empty());
     }
 
     #[test]

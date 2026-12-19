@@ -8,7 +8,7 @@ use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpStream;
 use tokio::time::timeout;
 
-use crate::auth::{AuthState, Credentials};
+use crate::auth::{AuthState, Credentials, Tries};
 use crate::{Error, Result};
 
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
@@ -93,63 +93,50 @@ impl HttpClient {
         headers: &[(&str, &str)],
         body: Option<&[u8]>,
     ) -> Result<Response> {
-        for attempt in 0..4 {
-            let mut conn = self.open(method, path, headers, body).await?;
-            let head = read_head(&mut conn).await?;
-            let status = head.status;
-            if status == 401 && attempt < 3 {
-                let challenges: Vec<&str> = head
-                    .headers
-                    .iter()
-                    .filter(|(k, _)| k.eq_ignore_ascii_case("www-authenticate"))
-                    .map(|(_, v)| v.as_str())
-                    .collect();
-                let accepted = {
-                    let mut auth = lock(&self.auth);
-                    auth.accept_challenges(challenges).is_ok()
+        let mut tries = Tries::default();
+        loop {
+            let (mut conn, sent) = self.open(method, path, headers, body).await?;
+            let (head, body) = in_time(async {
+                let head = read_head(&mut conn).await?;
+                let body = match head.status {
+                    401 => Vec::new(),
+                    status => read_body(&mut conn, status, &head.headers).await?,
                 };
-                drop(conn);
-                if accepted {
-                    continue;
-                }
-                return Err(Error::Auth);
+                Ok((head, body))
+            })
+            .await?;
+            if head.status == 401 {
+                self.retry(&mut tries, sent, &head)?;
+                continue;
             }
-            let body = read_body(&mut conn, status, &head.headers).await?;
-            if status == 401 || status == 403 {
-                // 403 is normally a rejected digest on Dahua devices. Let the CGI layer
-                // turn 403 into Auth, and keep 401 here only if the device ignored auth.
-                if status == 401 {
-                    return Err(Error::Auth);
-                }
-            }
-            return Ok(Response { status, reason: head.reason, headers: head.headers, body });
+            // 403 is normally a rejected digest on Dahua devices: the CGI layer tells.
+            let Head { status, reason, headers } = head;
+            return Ok(Response { status, reason, headers, body });
         }
-        Err(Error::Auth)
+    }
+
+    /// Gets ready to send a request again after a 401, if that can help.
+    fn retry(&self, tries: &mut Tries, sent: bool, head: &Head) -> Result<()> {
+        let challenges = head
+            .headers
+            .iter()
+            .filter(|(k, _)| k.eq_ignore_ascii_case("www-authenticate"))
+            .map(|(_, v)| v.as_str());
+        lock(&self.auth).retry(tries, sent, challenges).map_err(|_| Error::Auth)
     }
 
     /// Authenticates a streaming GET and returns the open response body.
     pub async fn stream(&self, path: &str) -> Result<HttpStream> {
-        for attempt in 0..4 {
-            let mut conn = self.open("GET", path, &[], None).await?;
-            let head = read_head(&mut conn).await?;
-            if head.status == 401 && attempt < 3 {
-                let challenges: Vec<&str> = head
-                    .headers
-                    .iter()
-                    .filter(|(k, _)| k.eq_ignore_ascii_case("www-authenticate"))
-                    .map(|(_, v)| v.as_str())
-                    .collect();
-                let accepted = {
-                    let mut auth = lock(&self.auth);
-                    auth.accept_challenges(challenges).is_ok()
-                };
-                if accepted {
-                    continue;
-                }
-                return Err(Error::Auth);
+        let mut tries = Tries::default();
+        loop {
+            let (mut conn, sent) = self.open("GET", path, &[], None).await?;
+            let head = in_time(read_head(&mut conn)).await?;
+            if head.status == 401 {
+                self.retry(&mut tries, sent, &head)?;
+                continue;
             }
             if !(200..300).contains(&head.status) {
-                if head.status == 403 || head.status == 401 {
+                if head.status == 403 {
                     return Err(Error::Auth);
                 }
                 if head.status == 400 || head.status == 404 || head.status == 415 {
@@ -159,16 +146,16 @@ impl HttpClient {
             }
             return Ok(HttpStream { conn, status: head.status, headers: head.headers });
         }
-        Err(Error::Auth)
     }
 
+    /// Sends a request. Also tells whether it had a login.
     async fn open(
         &self,
         method: &str,
         path: &str,
         extra: &[(&str, &str)],
         body: Option<&[u8]>,
-    ) -> Result<Conn> {
+    ) -> Result<(Conn, bool)> {
         let address = (self.host.as_str(), self.port);
         let tcp = timeout(CONNECT_TIMEOUT, TcpStream::connect(address))
             .await
@@ -178,6 +165,7 @@ impl HttpClient {
             let mut state = lock(&self.auth);
             state.header(&self.credentials, method, path)?
         };
+        let sent = auth.is_some();
         let host_header = if self.host.contains(':') && !self.host.starts_with('[') {
             format!("[{}]:{}", self.host, self.port)
         } else {
@@ -214,8 +202,13 @@ impl HttpClient {
         })
         .await
         .map_err(|_| Error::Timeout("sending request"))??;
-        Ok(conn)
+        Ok((conn, sent))
     }
+}
+
+/// Some devices accept a connection and never answer.
+async fn in_time<T>(reply: impl Future<Output = Result<T>>) -> Result<T> {
+    timeout(REPLY_TIMEOUT, reply).await.map_err(|_| Error::Timeout("no reply from device"))?
 }
 
 fn lock<T>(m: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
@@ -384,7 +377,7 @@ async fn read_chunked(conn: &mut Conn, _trailer: bool) -> Result<Vec<u8>> {
             }
             return Ok(out);
         }
-        if out.len() + size > MAX_BODY {
+        if size > MAX_BODY - out.len() {
             return Err(Error::Protocol("HTTP body too large".into()));
         }
         conn.fill_at_least(size + 2).await?;
