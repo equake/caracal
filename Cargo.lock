@@ -795,6 +795,7 @@ dependencies = [
  "dirs",
  "env_logger",
  "nvr-device",
+ "nvr-driver-dahua",
  "nvr-driver-xmeye",
  "nvr-secrets",
  "nvr-ui",
@@ -813,6 +814,7 @@ dependencies = [
  "log",
  "ndk 0.9.0",
  "ndk-sys 0.6.0+11769913",
+ "nvr-driver-dahua",
  "nvr-driver-xmeye",
  "nvr-scan",
  "nvr-secrets",
@@ -3494,12 +3496,53 @@ dependencies = [
 ]
 
 [[package]]
+name = "nvr-dahua"
+version = "0.1.0"
+dependencies = [
+ "base64 0.22.1",
+ "bytes",
+ "if-addrs",
+ "log",
+ "md-5",
+ "serde_json",
+ "sha2",
+ "socket2",
+ "thiserror 2.0.21",
+ "tokio",
+]
+
+[[package]]
+name = "nvr-dahua-sim"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "base64 0.22.1",
+ "md-5",
+ "serde_json",
+ "socket2",
+ "tokio",
+]
+
+[[package]]
 name = "nvr-device"
 version = "0.1.0"
 dependencies = [
  "async-trait",
  "bytes",
  "thiserror 2.0.21",
+]
+
+[[package]]
+name = "nvr-driver-dahua"
+version = "0.1.0"
+dependencies = [
+ "async-trait",
+ "log",
+ "nvr-dahua",
+ "nvr-dahua-sim",
+ "nvr-device",
+ "serde_json",
+ "tokio",
 ]
 
 [[package]]

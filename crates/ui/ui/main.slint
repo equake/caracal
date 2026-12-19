@@ -1,5 +1,5 @@
 import { Button, CheckBox, LineEdit, Palette, ScrollView, VerticalBox } from "std-widgets.slint";
-import { IconButton, Message, Notice } from "common.slint";
+import { ChoiceBox, IconButton, Message, Notice } from "common.slint";
 import { Changes, DetailGroup, Schedule } from "details.slint";
 import { Copies } from "copies.slint";
 import { Raw } from "raw.slint";
@@ -187,6 +187,10 @@ component FoundRow inherits Rectangle {
 
 component DeviceForm inherits ScrollView {
     in-out property <Form> form;
+    in property <[string]> driver-ids;
+    in property <[string]> driver-labels;
+    in-out property <int> driver-choice;
+    callback choose-driver(string);
     in property <[FoundEntry]> found;
     in property <bool> searching;
     in property <string> search-error;
@@ -240,11 +244,21 @@ component DeviceForm inherits ScrollView {
                 enabled: !root.busy;
                 selected: found.address == root.form.host;
                 clicked => {
-                    root.form.driver = found.driver;
+                    root.choose-driver(found.driver);
                     root.form.host = found.address;
                     root.form.name = found.name;
                     password-edit.focus();
                 }
+            }
+        }
+        if root.driver-labels.length > 1: VerticalLayout {
+            spacing: 6px;
+            Text { text: @tr("Protocol"); color: white; }
+            ChoiceBox {
+                model: root.driver-labels;
+                value: root.driver-choice;
+                enabled: !root.busy;
+                selected => { root.choose-driver(root.driver-ids[self.current-index]); }
             }
         }
         host-edit := LineEdit {
@@ -408,6 +422,11 @@ export component Main inherits Window {
     // Position in the list of languages, where the first is the system's.
     in property <int> language;
     callback set-language(int);
+    // Drivers this build offers, for choosing the protocol of a new device.
+    in property <[string]> driver-ids;
+    in property <[string]> driver-labels;
+    in-out property <int> driver-choice;
+    callback choose-driver(string);
     // Devices on the local network, for the form of a new device.
     in property <[FoundEntry]> found;
     in property <bool> searching;
@@ -675,6 +694,10 @@ export component Main inherits Window {
                 width: min(parent.width, 400px);
                 height: parent.height;
                 form <=> root.form;
+                driver-ids: root.driver-ids;
+                driver-labels: root.driver-labels;
+                driver-choice <=> root.driver-choice;
+                choose-driver(id) => { root.choose-driver(id); }
                 message: root.message;
                 busy: root.busy;
                 found: root.found;

@@ -921,3 +921,12 @@ msgstr "Não foi possível usar a câmera: {}"
 
 msgid "The code was read, and has no password. Enter the device's, if it has one."
 msgstr "O código foi lido e não tem senha. Digite a do dispositivo, se ele tiver."
+
+msgid "Protocol"
+msgstr "Protocolo"
+
+msgid "XMEye / Sofia"
+msgstr "XMEye / Sofia"
+
+msgid "Dahua / Intelbras"
+msgstr "Dahua / Intelbras"

@@ -53,6 +53,14 @@ impl Devices {
         language::select(chosen);
         window.set_language(language::position(chosen));
         window.set_version(env!("CARGO_PKG_VERSION").into());
+        let driver_ids: Vec<SharedString> =
+            platform.drivers.iter().map(|d| SharedString::from(d.id())).collect();
+        let driver_labels: Vec<SharedString> = {
+            let texts = window.global::<Texts>();
+            platform.drivers.iter().map(|d| texts.invoke_driver_name(d.id().into())).collect()
+        };
+        window.set_driver_ids(ModelRc::new(VecModel::from(driver_ids)));
+        window.set_driver_labels(ModelRc::new(VecModel::from(driver_labels)));
         let registry = registry.map_err(|e| {
             let e = format!("{}: {e}", platform.registry.display());
             window.global::<Texts>().invoke_cannot_read(e.into()).to_string()
@@ -100,6 +108,20 @@ impl Devices {
             this.show_form(window, form, "");
             this.search(window);
         }));
+        window.on_choose_driver({
+            let this = this.clone();
+            move |id: SharedString| {
+                let Some(window) = this.window.upgrade() else { return };
+                let id = id.to_string();
+                let Some(index) = this.platform.drivers.iter().position(|d| d.id() == id) else {
+                    return;
+                };
+                let mut form = window.get_form();
+                form.driver = id.into();
+                window.set_form(form);
+                window.set_driver_choice(index as i32);
+            }
+        });
         window.on_search(on(Self::search));
         window.on_open_settings(on(|_, window| {
             window.set_message("".into());
@@ -298,6 +320,11 @@ impl Devices {
         let chosen = language::at(position);
         language::select(chosen.as_deref());
         window.set_language(position);
+        let labels: Vec<SharedString> = {
+            let texts = window.global::<Texts>();
+            self.platform.drivers.iter().map(|d| texts.invoke_driver_name(d.id().into())).collect()
+        };
+        window.set_driver_labels(ModelRc::new(VecModel::from(labels)));
         let result = match self.registry.borrow_mut().as_mut() {
             Ok(registry) => registry.save_language(chosen).map_err(|e| {
                 window.global::<Texts>().invoke_cannot_save(e.to_string().into()).to_string()
@@ -732,7 +759,22 @@ impl Devices {
         window.set_page(Page::Viewer);
     }
 
-    fn show_form(&self, window: &Main, form: Form, message: &str) {
+    fn show_form(&self, window: &Main, mut form: Form, message: &str) {
+        if form.driver.is_empty() {
+            let saved = if form.id.is_empty() {
+                None
+            } else {
+                self.find(&form.id).map(|device| device.driver)
+            };
+            let driver = saved
+                .or_else(|| self.platform.drivers.first().map(|d| d.id().to_owned()))
+                .unwrap_or_default();
+            form.driver = driver.into();
+        }
+        let choice =
+            self.platform.drivers.iter().position(|d| d.id() == form.driver.as_str()).unwrap_or(0)
+                as i32;
+        window.set_driver_choice(choice);
         window.set_busy(false);
         window.set_form(form);
         window.set_message(message.into());
@@ -765,6 +807,7 @@ impl Devices {
 fn form(device: &SavedDevice, has_password: bool) -> Form {
     Form {
         id: device.id.as_str().into(),
+        driver: device.driver.as_str().into(),
         name: device.name.as_str().into(),
         host: join_port(&device.host, device.port).into(),
         username: device.username.as_str().into(),
@@ -1143,6 +1186,20 @@ mod tests {
         }
     }
 
+    /// A second protocol, to test choosing one for manually entered devices.
+    struct OtherDriver;
+
+    #[async_trait::async_trait]
+    impl Driver for OtherDriver {
+        fn id(&self) -> &'static str {
+            "other"
+        }
+
+        async fn connect(&self, endpoint: &Endpoint) -> Result<Arc<dyn Device>, Error> {
+            Driver::connect(&FakeDriver, endpoint).await
+        }
+    }
+
     #[derive(Default)]
     struct FakeVault {
         broken: bool,
@@ -1170,12 +1227,21 @@ mod tests {
     }
 
     fn start(rt: &tokio::runtime::Runtime, file: &Path, vault: &Arc<FakeVault>) -> Main {
+        start_with_drivers(rt, file, vault, vec![Arc::new(FakeDriver)])
+    }
+
+    fn start_with_drivers(
+        rt: &tokio::runtime::Runtime,
+        file: &Path,
+        vault: &Arc<FakeVault>,
+        drivers: Vec<Arc<dyn Driver>>,
+    ) -> Main {
         let window = Main::new().unwrap();
         let dirty = Arc::new(AtomicBool::new(false));
         let player = Player::new(rt.handle().clone(), dirty, &window);
         let platform = Platform {
             runtime: rt.handle().clone(),
-            drivers: vec![Arc::new(FakeDriver)],
+            drivers,
             registry: file.into(),
             secrets: vault.clone(),
             search_permit: None,
@@ -1836,11 +1902,43 @@ mod tests {
         slint::spawn_local(async move {
             let rt = tokio::runtime::Runtime::new().unwrap();
             scenario(&rt, dir.path()).await;
+            chooses_protocol(&rt).await;
             rt.shutdown_background();
             slint::quit_event_loop().unwrap();
         })
         .unwrap();
         slint::run_event_loop_until_quit().unwrap();
+    }
+
+    async fn chooses_protocol(rt: &tokio::runtime::Runtime) {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("devices.json");
+        let vault = Arc::new(FakeVault::default());
+        let w = start_with_drivers(
+            rt,
+            &file,
+            &vault,
+            vec![Arc::new(FakeDriver), Arc::new(OtherDriver)],
+        );
+        let ids: Vec<_> = w.get_driver_ids().iter().map(|s| s.to_string()).collect();
+        assert_eq!(ids, ["fake", "other"]);
+        let labels: Vec<_> = w.get_driver_labels().iter().map(|s| s.to_string()).collect();
+        assert_eq!(labels, ["fake", "other"]);
+        w.invoke_add_device();
+        assert_eq!(w.get_page(), Page::Form);
+        assert_eq!(w.get_form().driver, "fake");
+        w.invoke_choose_driver("other".into());
+        assert_eq!((w.get_driver_choice(), w.get_form().driver.as_str()), (1, "other"));
+        w.set_form(Form {
+            host: "10.0.0.9".into(),
+            password: "right".into(),
+            password_edited: true,
+            ..w.get_form()
+        });
+        w.invoke_save_device(true);
+        until("viewer", || w.get_page() == Page::Viewer).await;
+        let saved = std::fs::read_to_string(&file).unwrap();
+        assert!(saved.contains("\"driver\": \"other\""), "{saved}");
     }
 
     #[test]

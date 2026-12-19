@@ -1,7 +1,10 @@
 # Dahua family / Intelbras recorders
 
-Status: research notes and implementation brief. Nothing in this document is
-implemented yet.
+Status: research notes and implementation brief. Implemented in `crates/dahua`,
+`crates/driver-dahua` and `tools/dahua-sim` (HTTP CGI + Digest/Basic, RTSP
+H.264/H.265 + G.711, multipart events, DHIP discovery, PTZ and partial RPC2
+fallback). Hardware validation on real devices is still pending; the legacy
+binary protocol on TCP 37777 is not implemented.
 
 This document covers DVRs and NVRs sold by Intelbras that are built on the
 Dahua platform (MHDX, iMHDX, NVD, iNVD), including their OEM variants. The goal

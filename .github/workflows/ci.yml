@@ -120,5 +120,5 @@ jobs:
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
       - run: |
           for t in aarch64-linux-android aarch64-apple-ios; do
-            cargo check --locked --target $t -p nvr-device -p nvr-dvrip -p nvr-driver-xmeye
+            cargo check --locked --target $t -p nvr-device -p nvr-dvrip -p nvr-xmcloud -p nvr-dahua -p nvr-driver-xmeye -p nvr-driver-dahua -p nvr-scan
           done

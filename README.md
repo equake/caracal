@@ -1,11 +1,11 @@
 # Caracal
 
-Light client for DVRs and NVRs, starting with XMEye/Sofia (Xiongmai,
-DVRIP protocol). **Status: early development.** It finds devices on the local
-network, keeps a list of them, shows live video with sound, moves the cameras that have a
-motor and tells about events such as motion, plays and downloads recordings, and shows and
-changes the main settings. Away from the local network it can reach XMEye devices through
-the maker's cloud (experimental).
+Light client for DVRs and NVRs, with XMEye/Sofia (Xiongmai, DVRIP protocol) and
+Dahua/Intelbras (HTTP CGI + RTSP, with partial RPC2 fallback) drivers. **Status: early
+development.** It finds devices on the local network, keeps a list of them, shows live video
+with sound, moves the cameras that have a motor and tells about events such as motion, plays
+and downloads recordings, and shows and changes the main settings. Away from the local
+network it can reach XMEye devices through the maker's cloud (experimental).
 
 ## Layout
 
@@ -14,6 +14,8 @@ the maker's cloud (experimental).
 | `crates/device` | Vendor-neutral contract every driver implements |
 | `crates/dvrip` | Xiongmai protocol |
 | `crates/driver-xmeye` | `device` on top of `dvrip` |
+| `crates/dahua` | Dahua/Intelbras protocols: HTTP CGI, RTSP, discovery, RPC2 |
+| `crates/driver-dahua` | `device` on top of `dahua` |
 | `crates/xmcloud` | XMEye cloud: a device by its serial number, from anywhere |
 | `crates/media` | FFmpeg decoding, GPU with software fallback |
 | `crates/audio` | Plays the sound of a camera |
@@ -24,9 +26,14 @@ the maker's cloud (experimental).
 | `apps/desktop` | Linux, macOS and Windows executable |
 | `apps/android` | Android app |
 | `tools/dvrip-sim` | Fake recorder for tests and benchmarks |
+| `tools/dahua-sim` | Fake Dahua/Intelbras recorder, with selectable profiles |
 
 `core`, `media` and `ui` must not know any vendor protocol. Only `ui` and `apps`
 may depend on Slint.
+
+New devices can be created for any protocol offered by the build. Manual entry has a
+protocol choice when more than one driver is included; discovered devices and QR codes carry
+the driver that matched them.
 
 ## Build
 
@@ -156,6 +163,25 @@ GPU: with NVIDIA, text is drawn with missing pieces.
 
 DVRIP is not encrypted. Use it on a trusted network or a VPN, and never expose
 port 34567 to the internet.
+
+Dahua/Intelbras recorders use HTTP Digest/Basic for CGI, RTSP for live video, UDP 37810 for
+discovery and optionally TCP 5000/37777 for the RPC2 fallback. These protocols also do not
+encrypt video or credentials, and repeated wrong logins can lock the account: use them on a
+trusted network or a VPN, and never expose ports 80, 554, 5000, 37777 or 37810 to the
+internet. The legacy binary protocol on 37777 is not implemented yet; devices without the
+HTTP CGI service get only partial capabilities through RPC2 (identity, channels and RTSP
+live video). To try the ecosystem without hardware:
+
+```sh
+cargo run -p nvr-dahua-sim -- --profile modern --http 8080 --rtsp 8554 --rpc2 5000
+cargo run -p nvr-dahua-sim -- --profile legacy --http 8081 --rtsp 8555 --rpc2 5001
+cargo run -p nvr-dahua-sim -- --profile rpc2 --rtsp 8556 --rpc2 5002
+```
+
+The default simulator user is `admin` and password is `secret`. It can also replay a clip
+with `--clip samples/sub.h264` (Annex-B with access unit delimiters). Point the app at
+`127.0.0.1` with the HTTP port, or for the RPC2 profile at the RPC2 port (the driver probes
+HTTP first and then falls back).
 
 ### Through the cloud
 
