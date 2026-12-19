@@ -19,6 +19,7 @@ mod copies;
 mod downloads;
 mod raw;
 mod recordings;
+mod scan;
 use crate::{Changes, DeviceEntry, Form, FoundEntry, Main, Page, Platform, Texts, language};
 
 const DEFAULT_USER: &str = "admin";
@@ -37,6 +38,8 @@ pub struct Devices {
     current: RefCell<Option<String>>,
     /// The search of the local network, while the form for a new device is open.
     search: RefCell<Option<JoinHandle<()>>>,
+    /// Reading the code of a device, while that page is open.
+    scan: RefCell<scan::ScanState>,
     copies: RefCell<copies::CopyState>,
     raw: RefCell<raw::RawState>,
     recordings: RefCell<recordings::RecordingState>,
@@ -66,6 +69,7 @@ impl Devices {
             epoch: Cell::new(0),
             current: RefCell::default(),
             search: RefCell::default(),
+            scan: RefCell::default(),
             copies: RefCell::default(),
             raw: RefCell::default(),
             recordings: RefCell::default(),
@@ -75,6 +79,7 @@ impl Devices {
         this.attach_downloads(window);
         this.attach_copies(window);
         this.attach_raw(window);
+        this.attach_scan(window);
         this.show_list(window);
 
         let on = |action: fn(&Rc<Self>, &Main)| {
@@ -279,6 +284,7 @@ impl Devices {
                 window.set_message("".into());
                 self.show_list(window);
             }
+            Page::Scan => self.leave_scan(window),
             Page::Settings => {
                 window.set_message("".into());
                 self.show_list(window);
@@ -819,6 +825,51 @@ mod tests {
 
     struct FakePtz(u16);
 
+    /// Allowed a while after asking. Sees what `SEEN` gets, which is there while open.
+    struct FakeCamera;
+    /// How many more times it says no. Nothing before asking.
+    static ASKED: Mutex<Option<u8>> = Mutex::new(None);
+    type Watcher = Arc<dyn Fn(crate::Seen) + Send + Sync>;
+    static SEEN: Mutex<Option<Watcher>> = Mutex::new(None);
+
+    struct OpenCamera;
+
+    impl Drop for OpenCamera {
+        fn drop(&mut self) {
+            *SEEN.lock().unwrap() = None;
+        }
+    }
+
+    impl crate::Camera for FakeCamera {
+        fn allowed(&self) -> bool {
+            match &mut *ASKED.lock().unwrap() {
+                Some(0) => true,
+                Some(left) => {
+                    *left -= 1;
+                    false
+                }
+                None => false,
+            }
+        }
+
+        fn ask(&self) {
+            *ASKED.lock().unwrap() = Some(1);
+        }
+
+        fn open(
+            &self,
+            seen: Box<dyn Fn(crate::Seen) + Send + Sync>,
+        ) -> Result<Box<dyn std::any::Any + Send>, String> {
+            *SEEN.lock().unwrap() = Some(seen.into());
+            Ok(Box::new(OpenCamera))
+        }
+    }
+
+    fn see(seen: crate::Seen) {
+        let watcher = SEEN.lock().unwrap().clone();
+        watcher.expect("the camera is closed")(seen);
+    }
+
     #[async_trait::async_trait]
     impl PtzSession for FakePtz {
         async fn act(&mut self, action: PtzAction) -> Result<(), Error> {
@@ -1053,6 +1104,14 @@ mod tests {
             "fake"
         }
 
+        fn parse_qr(&self, text: &str) -> Option<nvr_device::QrDevice> {
+            let (serial, password) = text.strip_prefix("fake:")?.split_once(':')?;
+            let credentials =
+                Credentials { username: "operator".into(), password: password.into() };
+            let credentials = (password != "none").then_some(credentials);
+            Some(nvr_device::QrDevice { serial: serial.into(), credentials })
+        }
+
         async fn connect(&self, endpoint: &Endpoint) -> Result<Arc<dyn Device>, Error> {
             match endpoint.credentials.password.as_str() {
                 "slow" => std::future::pending().await,
@@ -1125,6 +1184,7 @@ mod tests {
                 folder: std::env::temp_dir(),
                 keep: Arc::new(|_, _| Err("no videos here".into())),
             },
+            camera: Some(Arc::new(FakeCamera)),
             full_screen: None,
         };
         let player = Rc::new(RefCell::new(player));
@@ -1559,11 +1619,60 @@ mod tests {
         w.invoke_select(-1);
     }
 
+    async fn reads_codes(w: &Main) {
+        assert!(w.get_can_scan());
+        w.invoke_add_device();
+        w.set_form(Form { name: "Gate".into(), ..w.get_form() });
+        w.invoke_scan();
+        assert_eq!(w.get_page(), Page::Scan);
+        until("the camera opens once allowed", || SEEN.lock().unwrap().is_some()).await;
+        see(crate::Seen::Picture { side: 2, data: vec![0, 80, 160, 255] });
+        until("a picture", || w.get_scan_picture().size().width == 2).await;
+        let aim = w.get_scan_hint();
+        see(crate::Seen::Text("WIFI:S:home;;".into()));
+        until("another kind of code", || w.get_scan_hint() != aim).await;
+        assert_eq!(w.get_page(), Page::Scan);
+
+        see(crate::Seen::Text("fake:0123456789abcdef:right".into()));
+        until("the form", || w.get_page() == Page::Form).await;
+        until("the camera closes", || SEEN.lock().unwrap().is_none()).await;
+        let form = w.get_form();
+        assert_eq!((form.cloud.as_str(), form.use_cloud), ("0123456789abcdef", true));
+        assert_eq!((form.username.as_str(), form.password.as_str()), ("operator", "right"));
+        assert_eq!((form.driver.as_str(), form.name.as_str()), ("fake", "Gate"));
+        assert!(form.password_edited && !w.get_busy() && w.get_message().is_empty());
+
+        // An old code has the number alone: the user stays, and the password is asked for.
+        w.invoke_scan();
+        until("the camera again", || SEEN.lock().unwrap().is_some()).await;
+        see(crate::Seen::Text("fake:fedcba9876543210:none".into()));
+        until("the form again", || w.get_page() == Page::Form).await;
+        let form = w.get_form();
+        assert_eq!((form.username.as_str(), form.password.as_str()), ("operator", ""));
+        assert!(!w.get_message().is_empty());
+
+        // Going back closes the camera and keeps the form.
+        w.invoke_scan();
+        until("the camera once more", || SEEN.lock().unwrap().is_some()).await;
+        assert!(w.invoke_back_key());
+        assert_eq!((w.get_page(), w.get_form().cloud.as_str()), (Page::Form, "fedcba9876543210"));
+        until("the camera closes on leaving", || SEEN.lock().unwrap().is_none()).await;
+
+        w.invoke_scan();
+        until("the camera at last", || SEEN.lock().unwrap().is_some()).await;
+        see(crate::Seen::Lost("gone".into()));
+        until("the reason", || w.get_scan_hint().contains("gone")).await;
+        w.invoke_back();
+        w.invoke_back();
+        assert_eq!((w.get_page(), w.get_devices().row_count()), (Page::Devices, 0));
+    }
+
     async fn scenario(rt: &tokio::runtime::Runtime, dir: &Path) {
         let file = dir.join("devices.json");
         let vault = Arc::new(FakeVault::default());
         let w = start(rt, &file, &vault);
         let idle = || !w.get_busy();
+        reads_codes(&w).await;
 
         // A wrong password keeps the form open, editing the device just saved.
         w.invoke_add_device();

@@ -19,6 +19,7 @@ the maker's cloud (experimental).
 | `crates/audio` | Plays the sound of a camera |
 | `crates/core` | Saved devices, sessions and reconnection, shared by every front end |
 | `crates/secrets` | Passwords in the operating system's vault |
+| `crates/scan` | Finds QR codes in camera pictures, for the phone apps |
 | `crates/ui` | Slint interface |
 | `apps/desktop` | Linux, macOS and Windows executable |
 | `apps/android` | Android app |
@@ -166,6 +167,10 @@ hello to each other at once, which opens a way through their routers. Where none
 as on many mobile networks, a server of the maker passes everything on: slower, and
 through it devices send only the smaller stream, which the enlarged camera then shows.
 The way that worked is tried first the next time.
+
+On Android, *Read the QR code of the device* fills in the form from the code on its label.
+Newer codes also hold the user and password, so do not share a picture of yours. Nothing
+the camera sees is kept or sent, and connecting is up to you.
 
 What goes through is DVRIP as on the local network, with the device's own user and
 password, and no more protection: anyone on the way, the maker's servers included, could

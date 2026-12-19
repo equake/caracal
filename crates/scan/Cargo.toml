@@ -1,0 +1,13 @@
+[package]
+name = "nvr-scan"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+rxing = { version = "0.9", default-features = false, features = ["decoders", "encoding_rs", "qrcode"] }
+
+[dev-dependencies]
+qrcode = { version = "0.14", default-features = false }

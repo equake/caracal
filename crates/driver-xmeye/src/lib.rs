@@ -3,6 +3,7 @@
 mod copy;
 mod details;
 mod link;
+mod qr;
 mod raw;
 mod recordings;
 
@@ -100,6 +101,10 @@ impl dev::Driver for XmeyeDriver {
             })
         };
         dvrip::search(SEARCH_TIME, report).await.map_err(convert)
+    }
+
+    fn parse_qr(&self, text: &str) -> Option<dev::QrDevice> {
+        qr::parse(text)
     }
 }
 

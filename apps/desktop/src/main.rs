@@ -41,6 +41,7 @@ fn main() -> Result<()> {
         search_permit: None,
         save_picture: Arc::new(pictures::save),
         videos: Videos { folder: videos::folder(), keep: Arc::new(videos::keep) },
+        camera: None,
         full_screen: None,
     };
     nvr_ui::run(platform, start)?;
