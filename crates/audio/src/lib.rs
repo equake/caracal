@@ -7,7 +7,7 @@ use std::time::{Duration, Instant};
 
 use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
 use cpal::{ErrorKind, FromSample, SampleFormat, SizedSample, StreamConfig};
-use nvr_device::{AudioCodec, AudioPacket};
+use nvr_device::AudioPacket;
 
 /// Collected before playing, so that packets may arrive unevenly.
 const BUFFER_MS: u32 = 150;
@@ -107,11 +107,7 @@ impl Queue {
         if self.rate != packet.sample_rate {
             *self = Self { rate: packet.sample_rate, ..Self::default() };
         }
-        let decode = match packet.codec {
-            AudioCodec::PcmAlaw => alaw,
-            AudioCodec::PcmMulaw => mulaw,
-        };
-        self.samples.extend(packet.data.iter().map(|b| decode(*b)));
+        self.samples.extend(packet.samples());
         if self.samples.len() > self.count(MAX_DELAY_MS) {
             self.samples.drain(..self.samples.len() - self.count(BUFFER_MS));
         }
@@ -141,24 +137,6 @@ impl Queue {
     }
 }
 
-/// ITU-T G.711 A-law to 16 bits.
-fn alaw(byte: u8) -> i16 {
-    let v = byte ^ 0x55;
-    let (exponent, mantissa) = (v >> 4 & 7, i16::from(v & 0x0F) << 4);
-    let magnitude = match exponent {
-        0 => mantissa + 8,
-        e => (mantissa + 0x108) << (e - 1),
-    };
-    if v & 0x80 != 0 { magnitude } else { -magnitude }
-}
-
-/// ITU-T G.711 mu-law to 16 bits.
-fn mulaw(byte: u8) -> i16 {
-    let v = !byte;
-    let magnitude = (((i16::from(v & 0x0F) << 3) + 0x84) << (v >> 4 & 7)) - 0x84;
-    if v & 0x80 != 0 { -magnitude } else { magnitude }
-}
-
 /// The queue is always valid, so a poisoned lock is still usable.
 fn lock(m: &Mutex<Queue>) -> MutexGuard<'_, Queue> {
     m.lock().unwrap_or_else(|e| e.into_inner())
@@ -167,16 +145,10 @@ fn lock(m: &Mutex<Queue>) -> MutexGuard<'_, Queue> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use nvr_device::AudioCodec;
 
     fn packet(byte: u8, len: usize) -> AudioPacket {
         AudioPacket { codec: AudioCodec::PcmAlaw, sample_rate: 8000, data: vec![byte; len].into() }
-    }
-
-    #[test]
-    fn g711() {
-        // Silence, the loudest values and one in between, from the standard's tables.
-        assert_eq!([0xD5, 0x55, 0xAA, 0x2A, 0x80].map(alaw), [8, -8, 32256, -32256, 5504]);
-        assert_eq!([0xFF, 0x7F, 0x80, 0x00, 0xF0].map(mulaw), [0, 0, 32124, -32124, 120]);
     }
 
     #[test]

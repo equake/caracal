@@ -62,6 +62,19 @@ export global Recordings {
     callback live;
     // Another file of the day plays now.
     callback moved;
+    // Kept as a file: one of the day, or the one playing.
+    callback download(int);
+    callback download-playing;
+    callback cancel-download;
+    callback download-changed;
+    // What is being kept, how far, from 0 to 1, and how many wait for it.
+    in property <string> download-what;
+    in property <float> download-done;
+    in property <int> download-waiting;
+    // How the last one went.
+    in property <string> download-said;
+
+    out property <string> download-icon: "M 12 4 L 12 15 M 7 10 L 12 15 L 17 10 M 5 20 L 19 20";
 
     public pure function color(kind: int) -> color {
         kind == 1 ? #f0a030 : kind == 2 ? #e05050 : kind == 3 ? #50b070 : kind == 4 ? #8890a0 : #4a7fd0
@@ -215,6 +228,46 @@ export component RecordingList inherits Rectangle {
             color: #9aa4ad;
             wrap: word-wrap;
         }
+        if Recordings.download-what != "": VerticalLayout {
+            spacing: 4px;
+            vertical-stretch: 0;
+            HorizontalLayout {
+                spacing: 8px;
+                Text {
+                    text: Recordings.download-waiting > 0
+                        ? @tr("Downloading {} ({} more waiting)", Recordings.download-what, Recordings.download-waiting)
+                        : @tr("Downloading {}", Recordings.download-what);
+                    color: white;
+                    vertical-alignment: center;
+                    horizontal-stretch: 1;
+                    wrap: word-wrap;
+                }
+                IconButton {
+                    label: @tr("Stop downloading");
+                    icon: "M 6 6 L 18 18 M 18 6 L 6 18";
+                    clicked => { Recordings.cancel-download(); }
+                }
+            }
+            Rectangle {
+                height: 4px;
+                border-radius: 2px;
+                background: #3d444b;
+                accessible-role: progress-indicator;
+                accessible-label: @tr("Downloaded");
+                accessible-value: round(Recordings.download-done * 100) + "%";
+                Rectangle {
+                    x: 0;
+                    width: parent.width * Recordings.download-done;
+                    border-radius: 2px;
+                    background: #4a7fd0;
+                }
+            }
+        }
+        if Recordings.download-what == "" && Recordings.download-said != "": Text {
+            text: Recordings.download-said;
+            color: #9aa4ad;
+            wrap: word-wrap;
+        }
         list := ListView {
             vertical-stretch: 1;
             for file[i] in Recordings.files: Rectangle {
@@ -236,7 +289,7 @@ export component RecordingList inherits Rectangle {
                 }
                 HorizontalLayout {
                     padding-left: 12px;
-                    padding-right: 8px;
+                    padding-right: 0px;
                     spacing: 8px;
                     Text {
                         text: file.when;
@@ -250,6 +303,13 @@ export component RecordingList inherits Rectangle {
                         horizontal-alignment: right;
                         horizontal-stretch: 1;
                         overflow: elide;
+                    }
+                    // As tall as the row, so that a tap beside it does not play the file.
+                    IconButton {
+                        height: root.row-height;
+                        label: @tr("Download");
+                        icon: Recordings.download-icon;
+                        clicked => { Recordings.download(i); }
                     }
                 }
             }
@@ -337,6 +397,11 @@ export component PlaybackBar inherits Rectangle {
                 horizontal-stretch: 1;
                 horizontal-alignment: center;
                 overflow: elide;
+            }
+            IconButton {
+                label: @tr("Download this file");
+                icon: Recordings.download-icon;
+                clicked => { Recordings.download-playing(); }
             }
             IconButton {
                 label: @tr("Back 10 seconds");

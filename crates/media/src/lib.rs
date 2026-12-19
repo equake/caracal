@@ -3,9 +3,11 @@
 mod decoder;
 mod frame;
 mod jpeg;
+mod mp4;
 
 pub use decoder::{Decoder, FEW_HW_DECODERS, HwDevice};
 pub use frame::{Chroma, Frame, Plane};
+pub use mp4::Mp4;
 
 #[derive(Debug, thiserror::Error)]
 pub enum Error {
@@ -19,6 +21,8 @@ pub enum Error {
     Alloc,
     #[error("unsupported pixel format {0}")]
     PixelFormat(i32),
+    #[error("the name of the file cannot be given to FFmpeg")]
+    Path,
     #[error("picture file: {0}")]
     Jpeg(String),
 }

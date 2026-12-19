@@ -62,6 +62,9 @@ export global Texts {
     public pure function no-picture() -> string { @tr("There is no picture to save yet.") }
     public pure function picture-saved(place: string) -> string { @tr("Picture saved: {}", place) }
     public pure function cannot-save-picture(e: string) -> string { @tr("Cannot save the picture: {}", e) }
+    public pure function downloading(what: string) -> string { @tr("Downloading {}", what) }
+    public pure function video-saved(place: string) -> string { @tr("Video saved: {}", place) }
+    public pure function cannot-download(e: string) -> string { @tr("Cannot download the video: {}", e) }
     public pure function no-model() -> string { @tr("No model") }
     public pure function motion() -> string { @tr("Motion") }
     public pure function person() -> string { @tr("Person") }

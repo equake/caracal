@@ -2,16 +2,16 @@
 #![cfg(target_os = "android")]
 
 mod full_screen;
+mod gallery;
 mod multicast;
-mod pictures;
 
 use std::sync::Arc;
 
 use multicast::MulticastLock;
 use nvr_driver_xmeye::XmeyeDriver;
 use nvr_secrets::Keychain;
-use nvr_ui::Platform;
 use nvr_ui::android::{self, AndroidApp};
+use nvr_ui::{Platform, Videos};
 
 #[unsafe(no_mangle)]
 fn android_main(app: AndroidApp) {
@@ -45,8 +45,15 @@ fn run(app: AndroidApp) -> Result<(), Box<dyn std::error::Error>> {
         })),
         save_picture: Arc::new({
             let app = app.clone();
-            move |name, jpeg| pictures::save(&app, name, jpeg)
+            move |name, jpeg| gallery::save_picture(&app, name, jpeg)
         }),
+        videos: Videos {
+            folder: app.internal_data_path().ok_or("no data folder")?.join("videos"),
+            keep: Arc::new({
+                let app = app.clone();
+                move |name, file| gallery::keep_video(&app, name, file)
+            }),
+        },
         full_screen: Some(Box::new(move |on| full_screen::set(&app, on))),
     };
     nvr_ui::run(platform, None)?;

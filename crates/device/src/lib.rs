@@ -100,6 +100,35 @@ pub struct AudioPacket {
     pub data: Bytes,
 }
 
+impl AudioPacket {
+    /// As 16-bit samples.
+    pub fn samples(&self) -> impl Iterator<Item = i16> + '_ {
+        let decode = match self.codec {
+            AudioCodec::PcmAlaw => alaw,
+            AudioCodec::PcmMulaw => mulaw,
+        };
+        self.data.iter().map(move |b| decode(*b))
+    }
+}
+
+/// ITU-T G.711 A-law to 16 bits.
+fn alaw(byte: u8) -> i16 {
+    let v = byte ^ 0x55;
+    let (exponent, mantissa) = (v >> 4 & 7, i16::from(v & 0x0F) << 4);
+    let magnitude = match exponent {
+        0 => mantissa + 8,
+        e => (mantissa + 0x108) << (e - 1),
+    };
+    if v & 0x80 != 0 { magnitude } else { -magnitude }
+}
+
+/// ITU-T G.711 mu-law to 16 bits.
+fn mulaw(byte: u8) -> i16 {
+    let v = !byte;
+    let magnitude = (((i16::from(v & 0x0F) << 3) + 0x84) << (v >> 4 & 7)) - 0x84;
+    if v & 0x80 != 0 { -magnitude } else { magnitude }
+}
+
 #[derive(Debug, Clone)]
 pub enum MediaPacket {
     Video(VideoPacket),
@@ -283,5 +312,17 @@ pub trait Driver: Send + Sync {
     /// soon as it answers. Must not log in to anything.
     async fn discover(&self, _found: &(dyn Fn(Found) + Send + Sync)) -> Result<()> {
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{alaw, mulaw};
+
+    #[test]
+    fn g711() {
+        // Silence, the loudest values and one in between, from the standard's tables.
+        assert_eq!([0xD5, 0x55, 0xAA, 0x2A, 0x80].map(alaw), [8, -8, 32256, -32256, 5504]);
+        assert_eq!([0xFF, 0x7F, 0x80, 0x00, 0xF0].map(mulaw), [0, 0, 32124, -32124, 120]);
     }
 }

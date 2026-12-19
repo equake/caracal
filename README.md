@@ -3,7 +3,8 @@
 Light client for DVRs and NVRs, starting with XMEye/Sofia (Xiongmai,
 DVRIP protocol). **Status: early development.** It finds devices on the local
 network, keeps a list of them, shows live video with sound, moves the cameras that have a
-motor and tells about events such as motion; administration, playback and cloud access are not implemented.
+motor and tells about events such as motion, plays and downloads recordings, and shows and
+changes the main settings; cloud access is not implemented.
 
 ## Layout
 
@@ -83,6 +84,13 @@ the live picture, with pause, 10 seconds back or forward, 1× to 8× and a bar t
 in it; touching the timeline goes to that time of the day, and the next file follows. The
 device sends as fast as the app reads, so the app reads a little ahead of the pictures,
 up to 8 MB, and asks for the next file a few seconds before the current one ends.
+
+The arrow beside each file, or under the file playing, keeps it as an MP4 in the videos
+folder (`Caracal` in it; on Android, `Movies/Caracal` in the gallery). The video is kept as
+the camera encoded it, so it costs little and loses nothing; the sound becomes AAC, which
+MP4 players expect. Files are downloaded one at a time, and the list shows how far it is.
+If the device hangs up, it goes on from the last key frame; what is not finished is
+removed.
 
 To ask the device less, which counts more when it is far away: one logged-in connection is
 kept for 10 seconds after a request, for the next one (settings only change on a

@@ -3422,8 +3422,11 @@ name = "nvr-core"
 version = "0.1.0"
 dependencies = [
  "async-trait",
+ "chrono",
  "log",
  "nvr-device",
+ "nvr-driver-xmeye",
+ "nvr-dvrip-sim",
  "nvr-media",
  "serde",
  "serde_json",
@@ -3488,6 +3491,7 @@ dependencies = [
  "log",
  "nvr-device",
  "nvr-dvrip-sim",
+ "tempfile",
  "thiserror 2.0.21",
 ]
 

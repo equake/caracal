@@ -70,7 +70,7 @@ cd "$BUILD"
   --enable-decoder="$decoders" \
   --enable-parser=h264,hevc,mjpeg,aac \
   --enable-bsf=h264_mp4toannexb,hevc_mp4toannexb,extract_extradata \
-  --enable-muxer=mp4 --enable-protocol=file \
+  --enable-encoder=aac --enable-muxer=mp4 --enable-protocol=file \
   ${cflags:+--extra-cflags="$cflags"} "${hw[@]}"
 make -j"$(getconf _NPROCESSORS_ONLN)"
 make install

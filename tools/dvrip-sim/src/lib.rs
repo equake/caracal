@@ -95,13 +95,19 @@ pub struct Settings {
     pub real_time_only: bool,
     /// What was asked about playing files, in order.
     pub played: Arc<Mutex<Vec<String>>>,
-    /// Connections that claimed a playback, waiting for it to start.
+    /// Connections that claimed a playback, waiting for it to start, by session.
     /// Kept by the simulator: leave it as by default.
-    pub waiting: Arc<Mutex<Vec<tokio::sync::oneshot::Sender<Value>>>>,
+    pub waiting: Arc<Mutex<HashMap<String, tokio::sync::oneshot::Sender<Value>>>>,
+    /// Playbacks at once, past which claims are refused.
+    pub max_replays: Option<usize>,
+    /// Playbacks now. Kept by the simulator: leave it as by default.
+    pub replays: Arc<std::sync::atomic::AtomicUsize>,
     /// How many times someone logged in.
     pub logins: Arc<std::sync::atomic::AtomicUsize>,
     /// Hangs up on a connection quiet for so long.
     pub hang_up_after: Option<Duration>,
+    /// Each playback takes the first: hangs up after so many frames.
+    pub cut_replays: Arc<Mutex<Vec<usize>>>,
 }
 
 /// Channel, name and whether it starts.
@@ -150,11 +156,14 @@ impl Sim {
             match id {
                 1000 => {
                     let ok = req["PassWord"] == self.password_hash.as_str();
-                    if ok {
-                        self.settings.logins.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-                    }
+                    let logins = if ok {
+                        self.settings.logins.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+                    } else {
+                        0
+                    };
+                    let session = format!("0x{:08X}", 0x2A + logins);
                     let body = if ok {
-                        json!({"Ret": 100, "SessionID": "0x0000002A", "AliveInterval": 20,
+                        json!({"Ret": 100, "SessionID": session, "AliveInterval": 20,
                                "ChannelNum": self.channels, "DeviceType ": "HVR"})
                     } else {
                         json!({"Ret": 203, "SessionID": "0x00000000"})
@@ -270,8 +279,26 @@ impl Sim {
                 }
                 1500 if !self.events.is_empty() => return self.tell(tcp).await,
                 1424 if req["OPPlayBack"]["Action"] == "Claim" => {
+                    use std::sync::atomic::Ordering::Relaxed;
+                    let replays = self.settings.replays.clone();
+                    if replays.fetch_add(1, Relaxed)
+                        >= self.settings.max_replays.unwrap_or(usize::MAX)
+                    {
+                        replays.fetch_sub(1, Relaxed);
+                        write(&mut tcp, 1425, &text(&json!({"Ret": 503, "Name": "OPPlayBack"})))
+                            .await?;
+                        return Ok(());
+                    }
+                    struct Ended(Arc<std::sync::atomic::AtomicUsize>);
+                    impl Drop for Ended {
+                        fn drop(&mut self) {
+                            self.0.fetch_sub(1, std::sync::atomic::Ordering::Relaxed);
+                        }
+                    }
+                    let _ended = Ended(replays);
                     let (tx, rx) = tokio::sync::oneshot::channel();
-                    self.settings.waiting.lock().unwrap().push(tx);
+                    let session = req["SessionID"].as_str().unwrap_or_default().to_owned();
+                    self.settings.waiting.lock().unwrap().insert(session, tx);
                     write(&mut tcp, 1425, &text(&json!({"Ret": 100, "Name": "OPPlayBack"})))
                         .await?;
                     let start = tokio::time::timeout(Duration::from_secs(10), rx).await??;
@@ -285,7 +312,8 @@ impl Sim {
                     let claimed = if refused || !action.ends_with("Start") {
                         None
                     } else {
-                        self.settings.waiting.lock().unwrap().pop()
+                        let session = req["SessionID"].as_str().unwrap_or_default();
+                        self.settings.waiting.lock().unwrap().remove(session)
                     };
                     let ret = match claimed {
                         Some(media) => {
@@ -454,7 +482,17 @@ impl Sim {
         let clip = &self.main;
         let mut tick = tokio::time::interval(Duration::from_secs(1) / clip.fps);
         let count = (to.saturating_sub(from) * clip.fps) as usize;
+        let cut = {
+            let mut cuts = self.settings.cut_replays.lock().unwrap();
+            if cuts.is_empty() { None } else { Some(cuts.remove(0)) }
+        };
+        // A tone at 8000 samples per second, as cameras with a microphone record.
+        let mut samples = 0..;
+        let mut due = 0;
         for (n, (key, data)) in clip.frames.iter().cycle().take(count).enumerate() {
+            if cut == Some(n) {
+                return Ok(());
+            }
             if real_time {
                 tick.tick().await;
             }
@@ -471,6 +509,15 @@ impl Sim {
             }
             wire.extend(len);
             wire.extend(data);
+            due += 8000 / clip.fps;
+            while due >= 320 {
+                due -= 320;
+                wire.extend([0, 0, 1, 0xFA, 14, 2, 64, 1]);
+                wire.extend(samples.by_ref().take(320).map(|i: u32| {
+                    let t = (i % 8000) as f32 / 8000.0;
+                    alaw((t * 440.0 * std::f32::consts::TAU).sin() * 0.25)
+                }));
+            }
             for part in wire.chunks(8192) {
                 write(&mut tcp, 1426, part).await?;
             }
