@@ -32,6 +32,9 @@ export global Theme {
         kind == 1 ? #f0a030 : kind == 2 ? #e05050 : kind == 3 ? #50b070 : kind == 4 ? #8890a0 : #4a7fd0
     }
 
+    // A day with recordings. Not the accent, which the system may have in any colour.
+    out property <color> recorded: root.recording(0).with-alpha(root.dark ? 0.45 : 0.3);
+
     out property <length> radius: 8px;
     out property <length> small-radius: 5px;
 }

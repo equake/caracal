@@ -94,7 +94,7 @@ before writing, and copies and reads again as with any change.
 `cargo run -p nvr-driver-xmeye --example details [camera]` prints the same.
 
 "Recordings" shows what the device recorded from the enlarged camera, or lets you choose one: a
-calendar with the days that have recordings, and for the chosen day a timeline (blue
+calendar with the days that have recordings, open on today, and for the chosen day a timeline (blue
 continuous, orange motion, red sensor) and the list of files. A file plays in the place of
 the live picture, with pause, 10 seconds back or forward and 1× to 8×, and the next file
 follows. Under it, the timeline of the day: touch it to go to a time, drag it to go along,

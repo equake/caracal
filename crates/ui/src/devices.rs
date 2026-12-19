@@ -1772,6 +1772,10 @@ mod tests {
         until("the button", || find("Recordings").is_some()).await;
         find("Recordings").unwrap().invoke_accessible_default_action();
         assert!(w.get_section() == Section::Recordings);
+        let today = chrono::Local::now().date_naive();
+        let today = chrono::Datelike::day(&today) as i32;
+        until("today", || recordings.get_day() == today).await;
+        until("the files of today", || !recordings.get_reading()).await;
         until("the marks", || recordings.get_recorded().row_count() > 0).await;
         assert!(recordings.get_recorded().row_data(1).unwrap(), "the 2nd");
         assert!(!recordings.get_recorded().row_data(0).unwrap());

@@ -123,7 +123,7 @@ component DayCell inherits Rectangle {
     property <bool> enabled: root.exists && root.n <= Recordings.last;
     height: 34px;
     border-radius: 4px;
-    background: root.chosen ? Theme.accent : root.recorded ? Theme.selection : touch.has-hover && root.enabled ? Theme.raised : transparent;
+    background: root.chosen ? Theme.accent : root.recorded ? Theme.recorded : touch.has-hover && root.enabled ? Theme.raised : transparent;
     accessible-role: button;
     accessible-label: root.exists ? root.n : "";
     accessible-enabled: root.enabled;
@@ -257,7 +257,7 @@ export component RecordingList inherits Rectangle {
             text: @tr("Nothing recorded on this day.");
             color: Theme.text-soft;
         }
-        if Recordings.day == 0: Text {
+        if Recordings.day == 0 || (!Recordings.reading && Recordings.problem == "" && Recordings.files.length == 0): Text {
             text: @tr("Days in blue have recordings.");
             color: Theme.text-soft;
             wrap: word-wrap;
