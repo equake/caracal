@@ -1,5 +1,6 @@
 // The pictures of a connected device.
 
+import { Icons, OverVideo, Theme } from "theme.slint";
 import { Button, CheckBox, ComboBox, LineEdit, ListView, ScrollView } from "std-widgets.slint";
 import { Changes, DetailGroup, DetailList, Restart } from "details.slint";
 import { CopyPanel, Copies } from "copies.slint";
@@ -67,7 +68,7 @@ component HoldButton inherits Rectangle {
     width: 48px;
     height: 48px;
     border-radius: 6px;
-    background: touch.pressed ? #3d8bfd : touch.has-hover ? #3d444b : transparent;
+    background: touch.pressed ? OverVideo.held : touch.has-hover ? OverVideo.hover : transparent;
     visible: root.shown;
     accessible-role: button;
     accessible-label: root.label;
@@ -92,7 +93,7 @@ component HoldButton inherits Rectangle {
         height: 24px;
         viewbox-width: 24;
         viewbox-height: 24;
-        stroke: white;
+        stroke: OverVideo.text;
         stroke-width: 2px;
         commands: root.icon;
     }
@@ -118,7 +119,7 @@ component LensRow inherits HorizontalLayout {
     Text {
         width: 48px;
         text: root.text;
-        color: #c3cbd2;
+        color: OverVideo.text-soft;
         font-size: 12px;
         horizontal-alignment: center;
         vertical-alignment: center;
@@ -146,7 +147,7 @@ component MotorPad inherits Rectangle {
     width: box.preferred-width;
     height: box.preferred-height;
     border-radius: 8px;
-    background: #000000a0;
+    background: OverVideo.shade;
     // The picture behind must not get what misses a button.
     TouchArea { scroll-event(event) => { accept } }
 
@@ -162,12 +163,12 @@ component MotorPad inherits Rectangle {
         }
         HorizontalLayout {
             alignment: center;
-            HoldButton { label: @tr("Move camera left"); icon: "M 15 6 L 8 12 L 15 18"; direction: left; begin(d) => { root.begin(d); } finish(d) => { root.finish(d); } }
+            HoldButton { label: @tr("Move camera left"); icon: Icons.left; direction: left; begin(d) => { root.begin(d); } finish(d) => { root.finish(d); } }
             Rectangle {
                 width: 48px;
                 height: 48px;
                 border-radius: 6px;
-                background: speed-touch.has-hover ? #3d444b : transparent;
+                background: speed-touch.has-hover ? OverVideo.hover : transparent;
                 accessible-role: button;
                 accessible-label: @tr("Speed {} of 3", root.speed + 1);
                 accessible-action-default => { speed-touch.clicked(); }
@@ -178,18 +179,18 @@ component MotorPad inherits Rectangle {
                     alignment: center;
                     Text {
                         text: (root.speed + 1) + "×";
-                        color: white;
+                        color: OverVideo.text;
                         horizontal-alignment: center;
                     }
                     Text {
                         text: @tr("speed");
-                        color: #c3cbd2;
+                        color: OverVideo.text-soft;
                         font-size: 10px;
                         horizontal-alignment: center;
                     }
                 }
             }
-            HoldButton { label: @tr("Move camera right"); icon: "M 9 6 L 16 12 L 9 18"; direction: right; begin(d) => { root.begin(d); } finish(d) => { root.finish(d); } }
+            HoldButton { label: @tr("Move camera right"); icon: Icons.right; direction: right; begin(d) => { root.begin(d); } finish(d) => { root.finish(d); } }
         }
         HorizontalLayout {
             alignment: center;
@@ -223,16 +224,16 @@ component MotorPad inherits Rectangle {
                 width: 48px;
                 height: 36px;
                 border-radius: 6px;
-                background: preset-touch.pressed ? #3d8bfd : preset-touch.has-hover ? #3d444b : #24282c;
+                background: preset-touch.pressed ? OverVideo.held : preset-touch.has-hover ? OverVideo.hover : OverVideo.button;
                 border-width: 1px;
-                border-color: black;
+                border-color: OverVideo.on-alarm;
                 accessible-role: button;
                 accessible-label: @tr("Go to position {}", self.preset);
                 accessible-action-default => { preset-touch.clicked(); }
                 preset-touch := TouchArea { clicked => { root.go-to(parent.preset); } }
                 Text {
                     text: parent.preset;
-                    color: white;
+                    color: OverVideo.text;
                 }
             }
         }
@@ -244,9 +245,9 @@ component Caption inherits Rectangle {
     width: label.preferred-width + 10px;
     height: label.preferred-height + 4px;
     border-radius: 3px;
-    background: #000000a0;
+    background: OverVideo.shade;
     label := Text {
-        color: white;
+        color: OverVideo.text;
         font-size: 12px;
     }
 }
@@ -258,12 +259,12 @@ component Status inherits Rectangle {
         width: min(root.width * 0.9, label.preferred-width + 12px);
         height: min(root.height, label.preferred-height + 8px);
         border-radius: 3px;
-        background: #000000a0;
+        background: OverVideo.shade;
         label := Text {
             width: parent.width - 12px;
             height: parent.height;
             text: root.text;
-            color: #c3cbd2;
+            color: OverVideo.text-soft;
             font-size: root.width < 240px ? 11px : 14px;
             overflow: elide;
             horizontal-alignment: center;
@@ -279,10 +280,10 @@ component AlarmLabel inherits Rectangle {
     width: label.preferred-width + 10px;
     height: label.preferred-height + 4px;
     border-radius: 3px;
-    background: #f0a030;
+    background: OverVideo.alarm;
     label := Text {
         text: root.text;
-        color: black;
+        color: OverVideo.on-alarm;
         font-size: 12px;
     }
 }
@@ -292,7 +293,7 @@ component TileView inherits Rectangle {
     in property <bool> selected;
     callback clicked <=> touch.clicked;
     callback pointer-moved;
-    background: #101214;
+    background: OverVideo.background;
     clip: true;
     accessible-role: button;
     accessible-label: root.tile.name;
@@ -309,7 +310,7 @@ component TileView inherits Rectangle {
     // Over the picture, so that the size of the video does not change with it.
     Rectangle {
         border-width: root.selected || root.tile.alarm != "" ? 2px : 1px;
-        border-color: root.tile.alarm != "" ? #f0a030 : root.selected ? #3d8bfd : #24282c;
+        border-color: root.tile.alarm != "" ? OverVideo.alarm : root.selected ? OverVideo.held : OverVideo.button;
     }
     if root.tile.status != "": Status {
         // Clear of the name.
@@ -379,7 +380,7 @@ component ZoomView inherits Rectangle {
     accessible-label: root.tile.name;
     accessible-value: root.zoom;
 
-    background: #101214;
+    background: OverVideo.background;
     clip: true;
     Image {
         property <float> center-x: root.limit(root.cx, root.width, self.width);
@@ -534,7 +535,7 @@ component Dot inherits Rectangle {
     width: 9px;
     height: 9px;
     border-radius: 4.5px;
-    background: #f0a030;
+    background: Theme.warning;
 }
 
 // About the device itself.
@@ -545,7 +546,7 @@ component DeviceDetails inherits Rectangle {
     in property <string> details-problem;
     in property <bool> weak-password;
     callback close;
-    background: #181b1e;
+    background: Theme.surface;
     ScrollView {
         VerticalLayout {
             padding: 10px;
@@ -555,7 +556,7 @@ component DeviceDetails inherits Rectangle {
                 spacing: 6px;
                 IconButton {
                     label: @tr("Back to the list");
-                    icon: "M 20 12 L 5 12 M 11 5 L 4 12 L 11 19";
+                    icon: Icons.back;
                     clicked => {
                         if Raw.showing {
                             Raw.showing = false;
@@ -566,7 +567,7 @@ component DeviceDetails inherits Rectangle {
                 }
                 Text {
                     text: Raw.showing ? @tr("Advanced settings") : root.device-name;
-                    color: white;
+                    color: Theme.text;
                     font-size: 16px;
                     vertical-alignment: center;
                     overflow: elide;
@@ -575,7 +576,7 @@ component DeviceDetails inherits Rectangle {
             }
             if root.weak-password && !Raw.showing: Text {
                 text: @tr("The password of this device is empty or easy to guess. Anyone on the network can see the cameras and change the settings.");
-                color: #f0a030;
+                color: Theme.warning;
                 wrap: word-wrap;
             }
             if Raw.showing: RawEditor { }
@@ -604,7 +605,7 @@ component Arrange inherits Rectangle {
     callback move(int, /* later */ bool);
     callback set-per-page(int);
     property <[int]> sizes: [0, 4, 9, 16];
-    background: #181b1e;
+    background: Theme.surface;
 
     VerticalLayout {
         padding: 10px;
@@ -612,7 +613,7 @@ component Arrange inherits Rectangle {
         if root.has-details: Rectangle {
             height: 40px;
             border-radius: 4px;
-            background: about.has-hover ? #3d444b : #24282c;
+            background: about.has-hover ? Theme.pressed : Theme.raised;
             accessible-role: button;
             accessible-label: @tr("About the device");
             accessible-action-default => { about.clicked(); }
@@ -620,7 +621,7 @@ component Arrange inherits Rectangle {
             Text {
                 x: 12px;
                 text: @tr("About the device");
-                color: white;
+                color: Theme.text;
             }
             if root.weak-password: Dot { x: parent.width - 24px; }
         }
@@ -628,7 +629,7 @@ component Arrange inherits Rectangle {
             spacing: 10px;
             Text {
                 text: @tr("Cameras per page");
-                color: white;
+                color: Theme.text;
                 vertical-alignment: center;
                 horizontal-stretch: 1;
             }
@@ -658,18 +659,18 @@ component Arrange inherits Rectangle {
                         }
                         IconButton {
                             label: @tr("Settings of {}", channel.name);
-                            icon: "M 3 6 L 13 6 M 17 6 L 21 6 M 15 4 A 2 2 0 0 1 15 8 A 2 2 0 0 1 15 4 M 3 12 L 6 12 M 10 12 L 21 12 M 8 10 A 2 2 0 0 1 8 14 A 2 2 0 0 1 8 10 M 3 18 L 13 18 M 17 18 L 21 18 M 15 16 A 2 2 0 0 1 15 20 A 2 2 0 0 1 15 16";
+                            icon: Icons.sliders;
                             clicked => { root.configure(channel.index); }
                         }
                         IconButton {
                             label: @tr("Move up");
-                            icon: "M 6 15 L 12 9 L 18 15";
+                            icon: Icons.up;
                             enabled: i > 0;
                             clicked => { root.move(channel.index, false); }
                         }
                         IconButton {
                             label: @tr("Move down");
-                            icon: "M 6 9 L 12 15 L 18 9";
+                            icon: Icons.down;
                             enabled: i < root.channels.length - 1;
                             clicked => { root.move(channel.index, true); }
                         }
@@ -698,7 +699,7 @@ component MotorSettings inherits VerticalLayout {
     }
 
     spacing: 12px;
-    Text { text: @tr("Camera model"); color: white; }
+    Text { text: @tr("Camera model"); color: Theme.text; }
     if root.models.length > 1: ChoiceBox {
         model: root.models;
         value: root.setup.model-index;
@@ -741,7 +742,7 @@ component MotorSettings inherits VerticalLayout {
         text: root.setup.model == "" ? @tr("Without a model, these settings are only for this camera.")
             : root.setup.own ? @tr("These settings are only for this camera.")
             : @tr("These settings are for every camera of this model.");
-        color: #9aa4ad;
+        color: Theme.text-soft;
         font-size: 12px;
         wrap: word-wrap;
     }
@@ -750,7 +751,7 @@ component MotorSettings inherits VerticalLayout {
         value: root.setup.own;
         toggled => { root.set-own(self.checked); }
     }
-    Rectangle { height: 1px; background: #3d444b; }
+    Rectangle { height: 1px; background: Theme.pressed; }
     Choice {
         text: @tr("Moves (PTZ)");
         value: root.setup.moves;
@@ -781,7 +782,7 @@ component MotorSettings inherits VerticalLayout {
                 root.change(root.edited);
             }
         }
-        Text { text: @tr("Diagonal movement"); color: white; }
+        Text { text: @tr("Diagonal movement"); color: Theme.text; }
         ChoiceBox {
             model: root.diagonals;
             value: root.setup.diagonals;
@@ -810,7 +811,7 @@ component CameraSettings inherits Rectangle {
     callback set-model(string);
     callback set-own(bool);
     callback close;
-    background: #181b1e;
+    background: Theme.surface;
 
     ScrollView {
         VerticalLayout {
@@ -821,12 +822,12 @@ component CameraSettings inherits Rectangle {
                 spacing: 6px;
                 IconButton {
                     label: @tr("Back to the list");
-                    icon: "M 20 12 L 5 12 M 11 5 L 4 12 L 11 19";
+                    icon: Icons.back;
                     clicked => { root.close(); }
                 }
                 Text {
                     text: root.setup.name;
-                    color: white;
+                    color: Theme.text;
                     font-size: 16px;
                     vertical-alignment: center;
                     overflow: elide;
@@ -841,7 +842,7 @@ component CameraSettings inherits Rectangle {
                 set-model(name) => { root.set-model(name); }
                 set-own(own) => { root.set-own(own); }
             }
-            if root.has-motors && root.has-details: Rectangle { height: 1px; background: #3d444b; }
+            if root.has-motors && root.has-details: Rectangle { height: 1px; background: Theme.pressed; }
             if root.has-details: DetailList {
                 groups: root.details;
                 reading: root.reading-details;
@@ -858,16 +859,16 @@ component AlarmList inherits Rectangle {
     // The camera, live, or what was recorded then.
     callback open(/* channel */ int);
     callback play(/* id */ int);
-    background: #181b1e;
+    background: Theme.surface;
 
     VerticalLayout {
         padding: 10px;
         spacing: 8px;
-        Text { text: @tr("Events"); color: white; font-size: 16px; }
+        Text { text: @tr("Events"); color: Theme.text; font-size: 16px; }
         if root.problem != "": Message { text: @tr("Not receiving events: {}", root.problem); }
         if root.alarms.length == 0 && root.problem == "": Text {
             text: @tr("Nothing yet. Events show up here while the device is open, such as motion, if it is set to detect them.");
-            color: #9aa4ad;
+            color: Theme.text-soft;
             wrap: word-wrap;
         }
         ListView {
@@ -875,7 +876,7 @@ component AlarmList inherits Rectangle {
             for alarm in root.alarms: Rectangle {
                 height: 52px;
                 border-radius: 4px;
-                background: touch.has-hover && touch.enabled ? #24282c : transparent;
+                background: touch.has-hover && touch.enabled ? Theme.raised : transparent;
                 accessible-role: button;
                 accessible-label: alarm.name + " " + alarm.what;
                 accessible-action-default => { touch.clicked(); }
@@ -889,13 +890,13 @@ component AlarmList inherits Rectangle {
                     x: 0;
                     width: 3px;
                     height: 36px;
-                    background: alarm.active ? #f0a030 : #3d444b;
+                    background: alarm.active ? Theme.warning : Theme.pressed;
                 }
                 if Recordings.can && alarm.channel >= 0: IconButton {
                     x: parent.width - self.width;
                     height: parent.height;
                     label: @tr("See the camera live");
-                    icon: "M 4 12 A 8 8 0 0 1 20 12 M 8 12 A 4 4 0 0 1 16 12 M 12 12 L 12 20";
+                    icon: Icons.live;
                     clicked => { root.open(alarm.channel); }
                 }
                 VerticalLayout {
@@ -904,12 +905,12 @@ component AlarmList inherits Rectangle {
                     alignment: center;
                     Text {
                         text: alarm.name + "  ·  " + alarm.what;
-                        color: white;
+                        color: Theme.text;
                         overflow: elide;
                     }
                     Text {
                         text: alarm.when;
-                        color: alarm.active ? #f0a030 : #9aa4ad;
+                        color: alarm.active ? Theme.warning : Theme.text-soft;
                         font-size: 12px;
                         overflow: elide;
                     }
@@ -933,7 +934,7 @@ component StepButtons inherits HorizontalLayout {
     }
     Text {
         text: (root.position + 1) + "/" + root.count;
-        color: white;
+        color: Theme.text;
         vertical-alignment: center;
     }
     IconButton {
@@ -958,14 +959,14 @@ component CameraButtons inherits HorizontalLayout {
     width: self.preferred-width;
     if Recordings.can: IconButton {
         label: @tr("Recordings");
-        icon: "M 12 3 A 9 9 0 1 1 11.99 3 M 12 7 L 12 12 L 15.5 14";
+        icon: Icons.clock;
         checked: Recordings.showing;
         clicked => { root.show-recordings(); }
     }
     // What was recorded cannot be moved.
     if root.can-move && !Recordings.replaying: IconButton {
         label: @tr("Move the camera");
-        icon: "M 12 3 L 12 21 M 3 12 L 21 12 M 9 6 L 12 3 L 15 6 M 9 18 L 12 21 L 15 18 M 6 9 L 3 12 L 6 15 M 18 9 L 21 12 L 18 15";
+        icon: Icons.move;
         checked: root.moving;
         clicked => { root.set-moving(!root.moving); }
     }
@@ -979,7 +980,7 @@ component CameraButtons inherits HorizontalLayout {
     }
     IconButton {
         label: @tr("Take a picture");
-        icon: "M 3 8 L 7 8 L 9 5 L 15 5 L 17 8 L 21 8 L 21 19 L 3 19 Z M 12 9.5 A 3.5 3.5 0 0 1 12 16.5 A 3.5 3.5 0 0 1 12 9.5";
+        icon: Icons.photo;
         clicked => { root.take-picture(); }
     }
 }
@@ -1092,12 +1093,12 @@ export component Viewer inherits Rectangle {
             spacing: 4px;
             IconButton {
                 label: @tr("Back");
-                icon: "M 20 12 L 5 12 M 11 5 L 4 12 L 11 19";
+                icon: Icons.back;
                 clicked => { root.back(); }
             }
             Text {
                 text: root.device-name;
-                color: white;
+                color: Theme.text;
                 vertical-alignment: center;
                 overflow: elide;
                 horizontal-stretch: 1;
@@ -1120,7 +1121,7 @@ export component Viewer inherits Rectangle {
             }
             if root.has-alarms && root.roomy: IconButton {
                 label: root.unseen-alarms ? @tr("New events") : @tr("Events");
-                icon: "M 5 17 L 19 17 L 17 14 L 17 10 A 5 5 0 0 0 7 10 L 7 14 Z M 10 20 L 14 20";
+                icon: Icons.bell;
                 checked: root.showing-alarms;
                 clicked => {
                     root.arranging = false;
@@ -1131,7 +1132,7 @@ export component Viewer inherits Rectangle {
             }
             if root.channels.length > 0 && root.roomy: IconButton {
                 label: @tr("Choose cameras");
-                icon: "M 9 6 L 21 6 M 9 12 L 21 12 M 9 18 L 21 18 M 3 6 L 5 6 M 3 12 L 5 12 M 3 18 L 5 18";
+                icon: Icons.list;
                 checked: root.arranging;
                 clicked => {
                     root.showing-alarms = false;
@@ -1142,7 +1143,7 @@ export component Viewer inherits Rectangle {
             }
             IconButton {
                 label: @tr("Full screen");
-                icon: "M 4 9 L 4 4 L 9 4 M 15 4 L 20 4 L 20 9 M 20 15 L 20 20 L 15 20 M 9 20 L 4 20 L 4 15";
+                icon: Icons.full;
                 clicked => {
                     root.arranging = false;
                     root.showing-alarms = false;
@@ -1247,10 +1248,10 @@ export component Viewer inherits Rectangle {
         width: 48px;
         height: 40px;
         border-radius: 6px;
-        background: #000000a0;
+        background: OverVideo.shade;
         IconButton {
             label: @tr("Back to all cameras");
-            icon: "M 20 12 L 5 12 M 11 5 L 4 12 L 11 19";
+            icon: Icons.back;
             clicked => {
                 root.show-hint();
                 root.select(-1);
@@ -1263,7 +1264,7 @@ export component Viewer inherits Rectangle {
         width: buttons.preferred-width + 8px;
         height: 40px;
         border-radius: 6px;
-        background: #000000a0;
+        background: OverVideo.shade;
         buttons := HorizontalLayout {
             padding: 4px;
             if root.step-count > 1: StepButtons {
@@ -1287,7 +1288,7 @@ export component Viewer inherits Rectangle {
             }
             IconButton {
                 label: @tr("Leave full screen");
-                icon: "M 4 9 L 9 9 L 9 4 M 15 4 L 15 9 L 20 9 M 20 15 L 15 15 L 15 20 M 9 20 L 9 15 L 4 15";
+                icon: Icons.leave-full;
                 clicked => { root.set-immersive(false); }
             }
         }

@@ -1,0 +1,86 @@
+// Colours and measures, for every screen. Nothing else should write a colour.
+
+import { Palette } from "std-widgets.slint";
+
+export global Theme {
+    // The widgets tell, as "the same as the system" is only known to them.
+    property <color> ink: Palette.foreground;
+    out property <bool> dark: root.ink.red > 128;
+
+    out property <color> background: root.dark ? #0c0e10 : #f1f3f5;
+    out property <color> surface: root.dark ? #181b1e : #ffffff;
+    // On a surface: what can be touched, boxes inside a panel.
+    out property <color> raised: root.dark ? #24282c : #eaedf0;
+    out property <color> pressed: root.dark ? #3d444b : #d3d9df;
+    out property <color> border: root.dark ? #2d3338 : #d9dee3;
+
+    out property <color> text: root.dark ? #f4f6f8 : #15181b;
+    out property <color> text-soft: root.dark ? #9aa4ad : #56616b;
+    out property <color> text-faint: root.dark ? #5a626a : #a2abb4;
+
+    // The same as the buttons and boxes of the system's style.
+    out property <color> accent: Palette.accent-background;
+    out property <color> on-accent: Palette.accent-foreground;
+    // Behind what is chosen.
+    out property <color> selection: root.accent.with-alpha(root.dark ? 0.2 : 0.14);
+
+    out property <color> warning: root.dark ? #f0a030 : #a35a00;
+    out property <color> error: root.dark ? #ff7b72 : #c22f28;
+
+    // The kinds of recording: continuous, motion, sensor, by hand and others.
+    public pure function recording(kind: int) -> color {
+        kind == 1 ? #f0a030 : kind == 2 ? #e05050 : kind == 3 ? #50b070 : kind == 4 ? #8890a0 : #4a7fd0
+    }
+
+    out property <length> radius: 8px;
+    out property <length> small-radius: 5px;
+}
+
+// Which of the two layouts. The window tells, not the system: a tablet lying down works as a
+// computer.
+export global Shape {
+    in-out property <bool> wide: true;
+}
+
+// Over a picture, which is as dark or as light in both themes.
+export global OverVideo {
+    out property <color> background: #101214;
+    out property <color> shade: #000000a0;
+    out property <color> text: white;
+    out property <color> text-soft: #c3cbd2;
+    out property <color> hover: #ffffff30;
+    out property <color> pressed: #ffffff58;
+    out property <color> button: #24282c;
+    out property <color> border: #24282c;
+    out property <color> held: #3d8bfd;
+    out property <color> alarm: #f0a030;
+    out property <color> on-alarm: black;
+}
+
+// Drawn in a 24x24 box.
+export global Icons {
+    out property <string> back: "M 20 12 L 5 12 M 11 5 L 4 12 L 11 19";
+    out property <string> left: "M 15 6 L 8 12 L 15 18";
+    out property <string> right: "M 9 6 L 16 12 L 9 18";
+    out property <string> up: "M 6 15 L 12 9 L 18 15";
+    out property <string> down: "M 6 9 L 12 15 L 18 9";
+    out property <string> close: "M 6 6 L 18 18 M 18 6 L 6 18";
+    out property <string> add: "M 12 5 L 12 19 M 5 12 L 19 12";
+    out property <string> edit: "M 4 20 L 5 16 L 16 5 L 19 8 L 8 19 Z";
+    out property <string> download: "M 12 4 L 12 15 M 7 10 L 12 15 L 17 10 M 5 20 L 19 20";
+    out property <string> sliders: "M 3 6 L 13 6 M 17 6 L 21 6 M 15 4 A 2 2 0 0 1 15 8 A 2 2 0 0 1 15 4 M 3 12 L 6 12 M 10 12 L 21 12 M 8 10 A 2 2 0 0 1 8 14 A 2 2 0 0 1 8 10 M 3 18 L 13 18 M 17 18 L 21 18 M 15 16 A 2 2 0 0 1 15 20 A 2 2 0 0 1 15 16";
+    out property <string> list: "M 9 6 L 21 6 M 9 12 L 21 12 M 9 18 L 21 18 M 3 6 L 5 6 M 3 12 L 5 12 M 3 18 L 5 18";
+    out property <string> grid: "M 4 4 L 10.5 4 L 10.5 10.5 L 4 10.5 Z M 13.5 4 L 20 4 L 20 10.5 L 13.5 10.5 Z M 4 13.5 L 10.5 13.5 L 10.5 20 L 4 20 Z M 13.5 13.5 L 20 13.5 L 20 20 L 13.5 20 Z";
+    out property <string> bell: "M 5 17 L 19 17 L 17 14 L 17 10 A 5 5 0 0 0 7 10 L 7 14 Z M 10 20 L 14 20";
+    out property <string> clock: "M 12 3 A 9 9 0 1 1 11.99 3 M 12 7 L 12 12 L 15.5 14";
+    // A recorder, with its light and its slot.
+    out property <string> recorder: "M 3 7 L 21 7 L 21 17 L 3 17 Z M 6 13.5 L 13 13.5 M 17 13.4 L 17 13.6";
+    out property <string> camera: "M 3 7 L 15 7 L 15 17 L 3 17 Z M 15 11 L 21 7.5 L 21 16.5 L 15 13";
+    out property <string> photo: "M 3 8 L 7 8 L 9 5 L 15 5 L 17 8 L 21 8 L 21 19 L 3 19 Z M 12 9.5 A 3.5 3.5 0 0 1 12 16.5 A 3.5 3.5 0 0 1 12 9.5";
+    out property <string> move: "M 12 3 L 12 21 M 3 12 L 21 12 M 9 6 L 12 3 L 15 6 M 9 18 L 12 21 L 15 18 M 6 9 L 3 12 L 6 15 M 18 9 L 21 12 L 18 15";
+    out property <string> live: "M 4 12 A 8 8 0 0 1 20 12 M 8 12 A 4 4 0 0 1 16 12 M 12 12 L 12 20";
+    out property <string> speaker: "M 3 9 L 7 9 L 12 5 L 12 19 L 7 15 L 3 15 Z ";
+    out property <string> full: "M 4 9 L 4 4 L 9 4 M 15 4 L 20 4 L 20 9 M 20 15 L 20 20 L 15 20 M 9 20 L 4 20 L 4 15";
+    out property <string> leave-full: "M 4 9 L 9 9 L 9 4 M 15 4 L 15 9 L 20 9 M 20 15 L 15 15 L 15 20 M 9 20 L 9 15 L 4 15";
+    out property <string> grip: "M 9 6 L 9 6.1 M 15 6 L 15 6.1 M 9 12 L 9 12.1 M 15 12 L 15 12.1 M 9 18 L 9 18.1 M 15 18 L 15 18.1";
+}

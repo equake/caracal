@@ -1,5 +1,6 @@
 // Whole copies of the settings of a device, and putting one back.
 
+import { Theme } from "theme.slint";
 import { Button, CheckBox } from "std-widgets.slint";
 import { Changes } from "details.slint";
 
@@ -31,12 +32,12 @@ export component CopyPanel inherits VerticalLayout {
     spacing: 8px;
     Text {
         text: @tr("Copies of the settings");
-        color: #b8c4e0;
+        color: Theme.accent;
         font-weight: 600;
     }
     Text {
         text: @tr("Names, video, detection and recording. The network and the users are left out.");
-        color: #9aa4ae;
+        color: Theme.text-soft;
         wrap: word-wrap;
     }
     HorizontalLayout {
@@ -59,13 +60,13 @@ export component CopyPanel inherits VerticalLayout {
     }
     if root.listing && Copies.open < 0: Rectangle {
         border-radius: 6px;
-        background: #24282c;
+        background: Theme.raised;
         VerticalLayout {
             padding: 10px;
             spacing: 6px;
             if Copies.saved.length == 0: Text {
                 text: @tr("There are no copies of this device yet.");
-                color: white;
+                color: Theme.text;
             }
             for at[i] in Copies.saved: HorizontalLayout {
                 alignment: start;
@@ -86,13 +87,13 @@ export component CopyPanel inherits VerticalLayout {
     }
     if root.listing && Copies.open >= 0: Rectangle {
         border-radius: 6px;
-        background: #24282c;
+        background: Theme.raised;
         VerticalLayout {
             padding: 10px;
             spacing: 6px;
             Text {
                 text: Copies.comparing ? @tr("Comparing with the device…") : Copies.text;
-                color: white;
+                color: Theme.text;
                 wrap: word-wrap;
             }
             for part[i] in Copies.parts: CheckBox {
@@ -103,7 +104,7 @@ export component CopyPanel inherits VerticalLayout {
             }
             if Copies.parts.length > 0: Text {
                 text: @tr("What the device has now is kept first, so this can be undone.");
-                color: #9aa4ae;
+                color: Theme.text-soft;
                 wrap: word-wrap;
             }
             HorizontalLayout {

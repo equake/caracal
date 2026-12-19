@@ -1,5 +1,6 @@
 // What the device recorded from the enlarged camera: a calendar, the day and its files.
 
+import { Icons, Theme } from "theme.slint";
 import { Button, ListView } from "std-widgets.slint";
 import { IconButton, Message } from "common.slint";
 
@@ -102,7 +103,6 @@ export global Recordings {
     // How the last one went.
     in property <string> download-said;
 
-    out property <string> download-icon: "M 12 4 L 12 15 M 7 10 L 12 15 L 17 10 M 5 20 L 19 20";
 
     public pure function two(n: int) -> string { n < 10 ? "0" + n : "" + n }
     public pure function time(at: float) -> string {
@@ -114,9 +114,6 @@ export global Recordings {
         s < 60 ? s + " s" : s < 3600 ? floor(s / 60) + " min " + mod(s, 60) + " s"
             : floor(s / 3600) + " h " + floor(mod(s, 3600) / 60) + " min"
     }
-    public pure function color(kind: int) -> color {
-        kind == 1 ? #f0a030 : kind == 2 ? #e05050 : kind == 3 ? #50b070 : kind == 4 ? #8890a0 : #4a7fd0
-    }
 }
 
 component DayCell inherits Rectangle {
@@ -127,7 +124,7 @@ component DayCell inherits Rectangle {
     property <bool> enabled: root.exists && root.n <= Recordings.last;
     height: 34px;
     border-radius: 4px;
-    background: root.chosen ? #b8c4e0 : root.recorded ? #2c3b55 : touch.has-hover && root.enabled ? #30363c : transparent;
+    background: root.chosen ? Theme.accent : root.recorded ? Theme.selection : touch.has-hover && root.enabled ? Theme.raised : transparent;
     accessible-role: button;
     accessible-label: root.exists ? root.n : "";
     accessible-enabled: root.enabled;
@@ -139,7 +136,7 @@ component DayCell inherits Rectangle {
     }
     if root.exists: Text {
         text: root.n;
-        color: root.chosen ? #181b1e : root.enabled ? white : #5a626a;
+        color: root.chosen ? Theme.on-accent : root.enabled ? Theme.text : Theme.text-faint;
         font-weight: root.recorded ? 700 : 400;
         horizontal-alignment: center;
         vertical-alignment: center;
@@ -147,7 +144,7 @@ component DayCell inherits Rectangle {
 }
 
 export component RecordingList inherits Rectangle {
-    background: #181b1e;
+    background: Theme.surface;
     property <length> row-height: 40px;
     // The file playing stays in sight, in the middle when it can.
     property <int> playing: Recordings.playing;
@@ -167,7 +164,7 @@ export component RecordingList inherits Rectangle {
         spacing: 8px;
         Text {
             text: @tr("Recordings of {}", Recordings.camera);
-            color: white;
+            color: Theme.text;
             font-size: 16px;
             overflow: elide;
         }
@@ -175,19 +172,19 @@ export component RecordingList inherits Rectangle {
             spacing: 4px;
             IconButton {
                 label: @tr("Previous month");
-                icon: "M 15 6 L 8 12 L 15 18";
+                icon: Icons.left;
                 clicked => { Recordings.step-month(false); }
             }
             Text {
                 text: Recordings.month;
-                color: white;
+                color: Theme.text;
                 horizontal-alignment: center;
                 vertical-alignment: center;
                 horizontal-stretch: 1;
             }
             IconButton {
                 label: @tr("Next month");
-                icon: "M 9 6 L 16 12 L 9 18";
+                icon: Icons.right;
                 enabled: Recordings.can-next;
                 clicked => { Recordings.step-month(true); }
             }
@@ -196,7 +193,7 @@ export component RecordingList inherits Rectangle {
             spacing: 2px;
             for name in [@tr("Sun"), @tr("Mon"), @tr("Tue"), @tr("Wed"), @tr("Thu"), @tr("Fri"), @tr("Sat")]: Text {
                 text: name;
-                color: #9aa4ad;
+                color: Theme.text-soft;
                 font-size: 12px;
                 horizontal-alignment: center;
                 horizontal-stretch: 1;
@@ -218,7 +215,7 @@ export component RecordingList inherits Rectangle {
         if Recordings.problem != "": Message { text: Recordings.problem; }
         if Recordings.day > 0: Text {
             text: Recordings.day-title;
-            color: white;
+            color: Theme.text;
         }
         if Recordings.day > 0: VerticalLayout {
             spacing: 2px;
@@ -226,17 +223,17 @@ export component RecordingList inherits Rectangle {
             Rectangle {
                 height: 24px;
                 border-radius: 3px;
-                background: #24282c;
+                background: Theme.raised;
                 clip: true;
                 for span in Recordings.spans: Rectangle {
                     x: parent.width * span.from;
                     width: max(1px, parent.width * (span.to - span.from));
-                    background: Recordings.color(span.kind);
+                    background: Theme.recording(span.kind);
                 }
                 if Recordings.now >= 0: Rectangle {
                     x: parent.width * Recordings.now - 1px;
                     width: 2px;
-                    background: white;
+                    background: Theme.text;
                 }
                 TouchArea {
                     enabled: Recordings.spans.length > 0;
@@ -246,7 +243,7 @@ export component RecordingList inherits Rectangle {
             HorizontalLayout {
                 for hour in ["0", "6", "12", "18", "24"]: Text {
                     text: hour;
-                    color: #9aa4ad;
+                    color: Theme.text-soft;
                     font-size: 11px;
                     horizontal-stretch: 1;
                     horizontal-alignment: hour == "0" ? left : hour == "24" ? right : center;
@@ -255,15 +252,15 @@ export component RecordingList inherits Rectangle {
         }
         if Recordings.day > 0 && Recordings.reading: Text {
             text: @tr("Reading from the device…");
-            color: #9aa4ad;
+            color: Theme.text-soft;
         }
         if Recordings.day > 0 && !Recordings.reading && Recordings.problem == "" && Recordings.files.length == 0: Text {
             text: @tr("Nothing recorded on this day.");
-            color: #9aa4ad;
+            color: Theme.text-soft;
         }
         if Recordings.day == 0: Text {
             text: @tr("Days in blue have recordings.");
-            color: #9aa4ad;
+            color: Theme.text-soft;
             wrap: word-wrap;
         }
         if Recordings.download-what != "": VerticalLayout {
@@ -275,21 +272,21 @@ export component RecordingList inherits Rectangle {
                     text: Recordings.download-waiting > 0
                         ? @tr("Downloading {} ({} more waiting)", Recordings.download-what, Recordings.download-waiting)
                         : @tr("Downloading {}", Recordings.download-what);
-                    color: white;
+                    color: Theme.text;
                     vertical-alignment: center;
                     horizontal-stretch: 1;
                     wrap: word-wrap;
                 }
                 IconButton {
                     label: @tr("Stop downloading");
-                    icon: "M 6 6 L 18 18 M 18 6 L 6 18";
+                    icon: Icons.close;
                     clicked => { Recordings.cancel-download(); }
                 }
             }
             Rectangle {
                 height: 4px;
                 border-radius: 2px;
-                background: #3d444b;
+                background: Theme.pressed;
                 accessible-role: progress-indicator;
                 accessible-label: @tr("Downloaded");
                 accessible-value: round(Recordings.download-done * 100) + "%";
@@ -297,13 +294,13 @@ export component RecordingList inherits Rectangle {
                     x: 0;
                     width: parent.width * Recordings.download-done;
                     border-radius: 2px;
-                    background: #4a7fd0;
+                    background: Theme.accent;
                 }
             }
         }
         if Recordings.download-what == "" && Recordings.download-said != "": Text {
             text: Recordings.download-said;
-            color: #9aa4ad;
+            color: Theme.text-soft;
             wrap: word-wrap;
         }
         list := ListView {
@@ -311,7 +308,7 @@ export component RecordingList inherits Rectangle {
             for file[i] in Recordings.files: Rectangle {
                 height: root.row-height;
                 border-radius: 4px;
-                background: i == Recordings.playing ? #2c3b55 : touch.has-hover ? #24282c : transparent;
+                background: i == Recordings.playing ? Theme.selection : touch.has-hover ? Theme.raised : transparent;
                 accessible-role: button;
                 accessible-label: file.when + " " + file.what;
                 accessible-checked: i == Recordings.playing;
@@ -323,7 +320,7 @@ export component RecordingList inherits Rectangle {
                     x: 0;
                     width: 3px;
                     height: 28px;
-                    background: Recordings.color(file.kind);
+                    background: Theme.recording(file.kind);
                 }
                 HorizontalLayout {
                     padding-left: 12px;
@@ -331,12 +328,12 @@ export component RecordingList inherits Rectangle {
                     spacing: 8px;
                     Text {
                         text: file.when;
-                        color: white;
+                        color: Theme.text;
                         vertical-alignment: center;
                     }
                     Text {
                         text: file.what;
-                        color: #9aa4ad;
+                        color: Theme.text-soft;
                         vertical-alignment: center;
                         horizontal-alignment: right;
                         horizontal-stretch: 1;
@@ -346,7 +343,7 @@ export component RecordingList inherits Rectangle {
                     IconButton {
                         height: root.row-height;
                         label: @tr("Download");
-                        icon: Recordings.download-icon;
+                        icon: Icons.download;
                         clicked => { Recordings.download(i); }
                     }
                 }
@@ -366,14 +363,14 @@ component Handle inherits Rectangle {
     accessible-label: root.label;
     Rectangle {
         width: 3px;
-        background: white;
+        background: Theme.text;
     }
     Rectangle {
         y: 0;
         width: 14px;
         height: 18px;
         border-radius: 4px;
-        background: white;
+        background: Theme.text;
     }
     touch := TouchArea {
         mouse-cursor: ew-resize;
@@ -446,23 +443,23 @@ component Timeline inherits Rectangle {
         y: 0;
         height: root.strip;
         border-radius: 3px;
-        background: #24282c;
+        background: Theme.raised;
         clip: true;
         for span in Recordings.track: Rectangle {
             x: root.place(span.from);
             width: max(1px, root.width * ((span.to - span.from) / root.span));
             visible: span.to >= root.from && span.from <= root.from + root.span;
-            background: Recordings.color(span.kind);
+            background: Theme.recording(span.kind);
         }
         if Recordings.cutting: Rectangle {
             x: 0;
             width: max(0px, root.place(Recordings.cut-from));
-            background: #101214b0;
+            background: Theme.surface.with-alpha(0.7);
         }
         if Recordings.cutting: Rectangle {
             x: root.place(Recordings.cut-to);
             width: max(0px, root.width - self.x);
-            background: #101214b0;
+            background: Theme.surface.with-alpha(0.7);
         }
     }
     for i in floor(root.span * 1440 / root.step) + 1: Rectangle {
@@ -472,13 +469,13 @@ component Timeline inherits Rectangle {
         y: root.strip;
         width: 1px;
         height: 4px;
-        background: #5a626a;
+        background: Theme.text-faint;
         Text {
             // Whole at both ends of the day.
             x: clamp(-self.width / 2, -parent.x, root.width - parent.x - self.width);
             y: 3px;
             text: Recordings.two(floor(parent.minute / 60)) + ":" + Recordings.two(mod(parent.minute, 60));
-            color: #9aa4ad;
+            color: Theme.text-soft;
             font-size: 11px;
         }
     }
@@ -487,7 +484,7 @@ component Timeline inherits Rectangle {
         y: 0;
         width: 2px;
         height: root.strip;
-        background: #ff5050;
+        background: Theme.error;
     }
     pinch := ScaleRotateGestureHandler {
         property <float> start;
@@ -554,12 +551,12 @@ component ViewButtons inherits HorizontalLayout {
     spacing: 4px;
     IconButton {
         label: @tr("Back to live");
-        icon: "M 4 12 A 8 8 0 0 1 20 12 M 8 12 A 4 4 0 0 1 16 12 M 12 12 L 12 20";
+        icon: Icons.live;
         clicked => { Recordings.live(); }
     }
     Text {
         text: Recordings.clock;
-        color: white;
+        color: Theme.text;
         vertical-alignment: center;
         horizontal-stretch: 1;
         horizontal-alignment: center;
@@ -617,7 +614,7 @@ component PaceButtons inherits HorizontalLayout {
     Rectangle {
         width: 48px;
         border-radius: 4px;
-        background: speed-touch.pressed ? #3d444b : speed-touch.has-hover ? #24282c : transparent;
+        background: speed-touch.pressed ? Theme.pressed : speed-touch.has-hover ? Theme.raised : transparent;
         accessible-role: button;
         accessible-label: @tr("Speed");
         accessible-value: Recordings.speed + "×";
@@ -627,7 +624,7 @@ component PaceButtons inherits HorizontalLayout {
         }
         Text {
             text: Recordings.speed + "×";
-            color: white;
+            color: Theme.text;
             horizontal-alignment: center;
             vertical-alignment: center;
         }
@@ -653,7 +650,7 @@ component CutButtons inherits HorizontalLayout {
     }
     IconButton {
         label: @tr("Cancel");
-        icon: "M 6 6 L 18 18 M 18 6 L 6 18";
+        icon: Icons.close;
         clicked => { Recordings.cutting = false; }
     }
 }
@@ -662,7 +659,7 @@ component CutText inherits Text {
     height: 24px;
     text: Recordings.time(Recordings.cut-from) + " – " + Recordings.time(Recordings.cut-to)
         + "  ·  " + Recordings.length-of(Recordings.cut-to - Recordings.cut-from);
-    color: white;
+    color: Theme.text;
     vertical-alignment: center;
     horizontal-alignment: center;
     overflow: elide;
@@ -673,7 +670,7 @@ export component PlaybackBar inherits Rectangle {
     // Room for all the buttons in a row.
     in property <bool> wide;
     vertical-stretch: 0;
-    background: #181b1e;
+    background: Theme.surface;
     VerticalLayout {
         padding: 8px;
         padding-bottom: 4px;

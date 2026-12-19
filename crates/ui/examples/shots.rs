@@ -8,8 +8,7 @@ use nvr_ui::*;
 use slint::platform::software_renderer::{MinimalSoftwareWindow, RepaintBufferType};
 use slint::platform::{Platform, PlatformError, WindowAdapter};
 use slint::{
-    ComponentHandle, Image, LogicalSize, ModelRc, PhysicalSize, Rgb8Pixel, SharedPixelBuffer,
-    VecModel,
+    ComponentHandle, Image, ModelRc, PhysicalSize, Rgb8Pixel, SharedPixelBuffer, VecModel,
 };
 
 const SIZES: [(u32, u32); 4] = [(1280, 720), (1024, 768), (400, 850), (850, 400)];
@@ -220,12 +219,13 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     std::fs::create_dir_all(&folder)?;
     let adapter = MinimalSoftwareWindow::new(RepaintBufferType::NewBuffer);
     slint::platform::set_platform(Box::new(Headless(adapter.clone())))?;
-    for (width, height) in SIZES {
+    let all = SIZES.iter().flat_map(|size| [(size, "light", 1), (size, "dark", 2)]);
+    for (&(width, height), theme, appearance) in all {
         for name in SCENES {
             let window = Main::new()?;
             window.show()?;
             adapter.set_size(PhysicalSize::new(width, height));
-            let _ = LogicalSize::new(width as f32, height as f32);
+            window.set_appearance(appearance);
             scene(&window, name);
             // What follows from the first paint, such as sizes, shows in the next ones.
             let mut pixels = SharedPixelBuffer::<Rgb8Pixel>::new(width, height);
@@ -238,7 +238,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             }
             let mut file = format!("P6 {width} {height} 255\n").into_bytes();
             file.extend(pixels.as_bytes());
-            std::fs::write(folder.join(format!("{name}-{width}x{height}.ppm")), file)?;
+            std::fs::write(folder.join(format!("{theme}-{name}-{width}x{height}.ppm")), file)?;
             window.hide()?;
         }
     }

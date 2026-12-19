@@ -52,6 +52,16 @@ struct File {
     /// `None` for the system's.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     language: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    appearance: Option<Appearance>,
+}
+
+/// `None` where it is used stands for the system's.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Appearance {
+    Light,
+    Dark,
 }
 
 pub struct Registry {
@@ -71,6 +81,7 @@ impl Registry {
                 devices: vec![],
                 models: Models::default(),
                 language: None,
+                appearance: None,
             },
             Err(e) => return Err(e),
         };
@@ -97,6 +108,14 @@ impl Registry {
 
     pub fn save_language(&mut self, language: Option<String>) -> io::Result<()> {
         self.write(File { language, ..self.file.clone() })
+    }
+
+    pub fn appearance(&self) -> Option<Appearance> {
+        self.file.appearance
+    }
+
+    pub fn save_appearance(&mut self, appearance: Option<Appearance>) -> io::Result<()> {
+        self.write(File { appearance, ..self.file.clone() })
     }
 
     /// Adds the device, or replaces the one with the same id. Returns the id.
@@ -181,6 +200,8 @@ mod tests {
         let models = Models::from([("Dome".to_owned(), Default::default())]);
         reg.save_models(models.clone()).unwrap();
         reg.save_language(Some("pt".into())).unwrap();
+        assert_eq!(reg.appearance(), None);
+        reg.save_appearance(Some(Appearance::Light)).unwrap();
 
         let mut reg = Registry::open(&path).unwrap();
         assert_eq!(reg.models(), &models);
@@ -189,6 +210,7 @@ mod tests {
         assert_eq!((reg.devices()[0].layout.per_page, reg.devices()[1].layout.per_page), (4, 0));
         reg.remove(&a).unwrap();
         assert_eq!(reg.language(), Some("pt"));
+        assert_eq!(reg.appearance(), Some(Appearance::Light));
         let reg = Registry::open(&path).unwrap();
         assert_eq!(reg.models(), &models);
         assert_eq!(reg.devices().iter().map(|d| &d.id).collect::<Vec<_>>(), [&b]);

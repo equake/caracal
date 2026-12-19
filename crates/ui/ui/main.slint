@@ -1,3 +1,4 @@
+import { Icons, OverVideo, Shape, Theme } from "theme.slint";
 import { Button, CheckBox, LineEdit, Palette, ScrollView, VerticalBox } from "std-widgets.slint";
 import { IconButton, Message, Notice } from "common.slint";
 import { Changes, DetailGroup, Schedule } from "details.slint";
@@ -56,7 +57,7 @@ component DeviceRow inherits Rectangle {
     callback edit;
     height: 60px;
     border-radius: 6px;
-    background: touch.has-hover || root.busy ? #24282c : #181b1e;
+    background: touch.has-hover || root.busy ? Theme.raised : Theme.surface;
     accessible-role: button;
     accessible-label: root.device.name;
     accessible-action-default => { touch.clicked(); }
@@ -73,7 +74,7 @@ component DeviceRow inherits Rectangle {
             alignment: center;
             Text {
                 text: root.device.name;
-                color: white;
+                color: Theme.text;
                 font-size: 15px;
                 overflow: elide;
             }
@@ -82,7 +83,7 @@ component DeviceRow inherits Rectangle {
                     : root.device.address == "" ? @tr("Through the cloud")
                     : root.device.cloud ? @tr("{} · or through the cloud", root.device.address)
                     : root.device.address;
-                color: #9aa4ad;
+                color: Theme.text-soft;
                 font-size: 12px;
                 overflow: elide;
             }
@@ -110,14 +111,14 @@ component DeviceList inherits VerticalBox {
         spacing: 10px;
         Text {
             text: @tr("Devices");
-            color: white;
+            color: Theme.text;
             font-size: 20px;
             vertical-alignment: center;
             horizontal-stretch: 1;
         }
         IconButton {
             label: @tr("Settings");
-            icon: "M 3 6 L 13 6 M 17 6 L 21 6 M 15 4 A 2 2 0 0 1 15 8 A 2 2 0 0 1 15 4 M 3 12 L 6 12 M 10 12 L 21 12 M 8 10 A 2 2 0 0 1 8 14 A 2 2 0 0 1 8 10 M 3 18 L 13 18 M 17 18 L 21 18 M 15 16 A 2 2 0 0 1 15 20 A 2 2 0 0 1 15 16";
+            icon: Icons.sliders;
             enabled: !root.busy;
             clicked => { root.settings(); }
         }
@@ -130,7 +131,7 @@ component DeviceList inherits VerticalBox {
     if root.message != "": Message { text: root.message; }
     if root.devices.length == 0: Text {
         text: @tr("No devices yet. Add your recorder to see its cameras.");
-        color: #9aa4ad;
+        color: Theme.text-soft;
         wrap: word-wrap;
     }
     ScrollView {
@@ -157,8 +158,8 @@ component FoundRow inherits Rectangle {
     height: 44px;
     border-radius: 6px;
     border-width: root.selected ? 2px : 0px;
-    border-color: #3d8bfd;
-    background: touch.has-hover ? #24282c : #181b1e;
+    border-color: Theme.accent;
+    background: touch.has-hover ? Theme.raised : Theme.surface;
     accessible-role: button;
     accessible-label: root.found.name + " " + root.found.address;
     accessible-action-default => { touch.clicked(); }
@@ -170,7 +171,7 @@ component FoundRow inherits Rectangle {
         spacing: 10px;
         Text {
             text: root.found.name != "" ? root.found.name : root.found.address;
-            color: white;
+            color: Theme.text;
             vertical-alignment: center;
             overflow: elide;
             horizontal-stretch: 1;
@@ -178,7 +179,7 @@ component FoundRow inherits Rectangle {
         Text {
             text: (root.found.name != "" ? root.found.address : "")
                 + (root.found.known ? "  " + @tr("Already added") : "");
-            color: #9aa4ad;
+            color: Theme.text-soft;
             font-size: 12px;
             vertical-alignment: center;
         }
@@ -207,7 +208,7 @@ component DeviceForm inherits ScrollView {
         alignment: start;
         Text {
             text: root.form.id == "" ? @tr("New device") : @tr("Edit device");
-            color: white;
+            color: Theme.text;
             font-size: 20px;
         }
         if root.form.id == "" && root.can-scan: Button {
@@ -223,7 +224,7 @@ component DeviceForm inherits ScrollView {
                     text: root.searching ? @tr("Searching the local network…")
                         : root.found.length > 0 ? @tr("On the local network")
                         : @tr("No device answered on the local network. You can still type the address.");
-                    color: #9aa4ad;
+                    color: Theme.text-soft;
                     wrap: word-wrap;
                     vertical-alignment: center;
                     horizontal-stretch: 1;
@@ -283,7 +284,7 @@ component DeviceForm inherits ScrollView {
             }
             Text {
                 text: @tr("Also through the XMEye cloud, away from the local network (experimental)");
-                color: root.busy ? #9aa4ad : Palette.foreground;
+                color: root.busy ? Theme.text-soft : Palette.foreground;
                 wrap: word-wrap;
                 vertical-alignment: center;
                 horizontal-stretch: 1;
@@ -306,7 +307,7 @@ component DeviceForm inherits ScrollView {
                 text: root.form.cloud != "" && root.form.id != ""
                     ? @tr("Video then goes through the maker's servers, with no encryption, as on the local network. Use a strong password.")
                     : @tr("It is on the device's label, or connect once on the local network for it to be filled in. Video then goes through the maker's servers, with no encryption, as on the local network. Use a strong password.");
-                color: #9aa4ad;
+                color: Theme.text-soft;
                 wrap: word-wrap;
             }
         }
@@ -353,7 +354,7 @@ component ScanView inherits Rectangle {
         hint-text := Text {
             width: root.width - 24px;
             text: root.hint;
-            color: white;
+            color: Theme.text;
             font-size: 16px;
             horizontal-alignment: center;
             wrap: word-wrap;
@@ -363,7 +364,7 @@ component ScanView inherits Rectangle {
             Rectangle {
                 width: root.side;
                 height: root.side;
-                background: black;
+                background: OverVideo.background;
                 border-radius: 8px;
                 clip: true;
                 Image {
@@ -376,7 +377,7 @@ component ScanView inherits Rectangle {
                     height: 70%;
                     border-width: 2px;
                     border-radius: 12px;
-                    border-color: #ffffffb0;
+                    border-color: OverVideo.text.with-alpha(0.7);
                 }
             }
         }
@@ -408,6 +409,14 @@ export component Main inherits Window {
     // Position in the list of languages, where the first is the system's.
     in property <int> language;
     callback set-language(int);
+    // The system's, light or dark.
+    in property <int> appearance;
+    callback set-appearance(int);
+    function show-appearance() {
+        Palette.color-scheme = root.appearance == 1 ? ColorScheme.light
+            : root.appearance == 2 ? ColorScheme.dark : ColorScheme.unknown;
+    }
+    changed appearance => { root.show-appearance(); }
     // Devices on the local network, for the form of a new device.
     in property <[FoundEntry]> found;
     in property <bool> searching;
@@ -526,15 +535,20 @@ export component Main inherits Window {
 
     title: root.page == Page.viewer ? root.device-name + " - Caracal" : "Caracal";
     icon: @image-url("../../../assets/icon-256.png");
-    background: black;
+    background: Theme.background;
     preferred-width: 1280px;
     preferred-height: 720px;
     min-width: 300px;
     min-height: 270px;
     init => {
-        Palette.color-scheme = ColorScheme.dark;
+        root.show-appearance();
+        root.show-shape();
         keys.focus();
     }
+    // From here on there is room for the pictures, the sections and a panel side by side.
+    property <bool> wide: root.width >= 840px && root.height >= 480px;
+    function show-shape() { Shape.wide = root.wide; }
+    changed wide => { root.show-shape(); }
     changed page => { keys.focus(); }
     // The editor had the focus, and is gone.
     property <bool> editing: Changes.editing && root.arranging
@@ -669,6 +683,8 @@ export component Main inherits Window {
                 message: root.message;
                 language: root.language;
                 set-language(i) => { root.set-language(i); }
+                appearance: root.appearance;
+                set-appearance(i) => { root.set-appearance(i); }
                 back => { root.back(); }
             }
             if root.page == Page.form: DeviceForm {

@@ -23,7 +23,7 @@ pub use live::{LiveView, State};
 pub use password::weak_password;
 pub use problem::Problem;
 pub use ptz::Mover;
-pub use registry::{Registry, SavedDevice, Secrets};
+pub use registry::{Appearance, Registry, SavedDevice, Secrets};
 pub use replay::{SPEEDS, seconds, time_at};
 
 /// A wait made up to half longer, by chance: when a device comes back, every channel

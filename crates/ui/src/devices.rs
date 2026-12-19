@@ -6,7 +6,8 @@ use std::rc::Rc;
 use std::sync::Arc;
 
 use nvr_core::{
-    Camera, CameraSetup, Diagonals, Layout, Models, Registry, SavedDevice, Secrets, weak_password,
+    Appearance, Camera, CameraSetup, Diagonals, Layout, Models, Registry, SavedDevice, Secrets,
+    weak_password,
 };
 use nvr_device::{Changed, Credentials, Device, Driver, Endpoint, Error, Found};
 use slint::{ComponentHandle, JoinHandle, ModelRc, SharedString, VecModel, Weak};
@@ -52,6 +53,12 @@ impl Devices {
         let chosen = registry.as_ref().ok().and_then(Registry::language);
         language::select(chosen);
         window.set_language(language::position(chosen));
+        let appearance = registry.as_ref().ok().and_then(Registry::appearance);
+        window.set_appearance(match appearance {
+            None => 0,
+            Some(Appearance::Light) => 1,
+            Some(Appearance::Dark) => 2,
+        });
         window.set_version(env!("CARGO_PKG_VERSION").into());
         let registry = registry.map_err(|e| {
             let e = format!("{}: {e}", platform.registry.display());
@@ -108,6 +115,10 @@ impl Devices {
         window.on_set_language({
             let this = this.clone();
             move |i| this.set_language(i)
+        });
+        window.on_set_appearance({
+            let this = this.clone();
+            move |i| this.set_appearance(i)
         });
         window.on_toggle_channel({
             let this = this.clone();
@@ -310,8 +321,24 @@ impl Devices {
         let chosen = language::at(position);
         language::select(chosen.as_deref());
         window.set_language(position);
+        self.keep(&window, |registry| registry.save_language(chosen));
+    }
+
+    fn set_appearance(&self, position: i32) {
+        let Some(window) = self.window.upgrade() else { return };
+        window.set_appearance(position);
+        let chosen = match position {
+            1 => Some(Appearance::Light),
+            2 => Some(Appearance::Dark),
+            _ => None,
+        };
+        self.keep(&window, |registry| registry.save_appearance(chosen));
+    }
+
+    /// Saves a setting of the app, or tells why not.
+    fn keep(&self, window: &Main, save: impl FnOnce(&mut Registry) -> std::io::Result<()>) {
         let result = match self.registry.borrow_mut().as_mut() {
-            Ok(registry) => registry.save_language(chosen).map_err(|e| {
+            Ok(registry) => save(registry).map_err(|e| {
                 window.global::<Texts>().invoke_cannot_save(e.to_string().into()).to_string()
             }),
             Err(e) => Err(e.clone()),
