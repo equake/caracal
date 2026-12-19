@@ -200,6 +200,8 @@ component DeviceForm inherits ScrollView {
     property <bool> valid: root.form.host != "" || (root.form.use-cloud && root.form.cloud != "");
 
     VerticalBox {
+        // Never wider than what can be seen: anything too long wraps instead.
+        width: root.visible-width;
         alignment: start;
         Text {
             text: root.form.id == "" ? @tr("New device") : @tr("Edit device");
@@ -265,10 +267,25 @@ component DeviceForm inherits ScrollView {
             edited => { root.form.password-edited = true; }
             accepted => { if (root.valid) { root.save(true); } }
         }
-        CheckBox {
-            text: @tr("Also through the XMEye cloud, away from the local network (experimental)");
-            enabled: !root.busy;
-            checked <=> root.form.use-cloud;
+        // The label of a check box does not wrap, and would widen the form past the window.
+        HorizontalLayout {
+            spacing: 4px;
+            CheckBox {
+                enabled: !root.busy;
+                checked <=> root.form.use-cloud;
+            }
+            Text {
+                text: @tr("Also through the XMEye cloud, away from the local network (experimental)");
+                color: root.busy ? #9aa4ad : Palette.foreground;
+                wrap: word-wrap;
+                vertical-alignment: center;
+                horizontal-stretch: 1;
+                TouchArea {
+                    enabled: !root.busy;
+                    mouse-cursor: pointer;
+                    clicked => { root.form.use-cloud = !root.form.use-cloud; }
+                }
+            }
         }
         if root.form.use-cloud: VerticalLayout {
             spacing: 6px;
