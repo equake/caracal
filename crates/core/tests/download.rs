@@ -33,6 +33,7 @@ async fn start(settings: Settings, data: &[u8]) -> Arc<dyn Device> {
         host: "127.0.0.1".into(),
         port: Some(port),
         credentials: Credentials { username: "admin".into(), password: "".into() },
+        cloud: None,
     };
     XmeyeDriver.connect(&endpoint).await.unwrap()
 }
@@ -246,7 +247,7 @@ async fn goes_on_where_the_device_hung_up_on_a_part() {
 #[tokio::test(flavor = "multi_thread")]
 #[ignore = "needs a real device"]
 async fn keeps_a_recording_of_a_real_device() {
-    use chrono::{Datelike, Timelike};
+    use chrono::Datelike;
     let var = |name: &str| std::env::var(name).unwrap_or_default();
     let endpoint = Endpoint {
         host: var("CARACAL_CHANGE_HOST"),
@@ -255,6 +256,8 @@ async fn keeps_a_recording_of_a_real_device() {
             username: var("CARACAL_USER"),
             password: var("CARACAL_PASSWORD"),
         },
+        // To reach it through the cloud, with or without the address.
+        cloud: std::env::var("CARACAL_SERIAL").ok(),
     };
     let device = XmeyeDriver.connect(&endpoint).await.unwrap();
     let channel = ChannelId(var("CARACAL_CHANNEL").parse().unwrap_or(0));
@@ -267,7 +270,8 @@ async fn keeps_a_recording_of_a_real_device() {
         minute: 0,
         second: 0,
     };
-    let found = device.recordings().unwrap().find(channel, at(0), at(now.hour())).await.unwrap();
+    let end = DateTime { minute: 59, second: 59, ..at(23) };
+    let found = device.recordings().unwrap().find(channel, at(0), end).await.unwrap();
     let length = |r: &Recording| {
         let s =
             |t: DateTime| i64::from(t.hour) * 3600 + i64::from(t.minute) * 60 + i64::from(t.second);

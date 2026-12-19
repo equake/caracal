@@ -2,12 +2,12 @@
 //! protocol, written back as it was read, so nothing is lost that the driver does not
 //! understand. The network and the users stay out: getting them wrong locks people out.
 
+use crate::Link;
 use dev::{Changed, ChannelId, Part, Topic};
 use dvrip::msg;
 use nvr_device as dev;
 use nvr_dvrip as dvrip;
 use serde_json::{Map, Value as Json, json};
-use tokio::net::TcpStream;
 
 use crate::details::{RECHECK, take};
 use crate::{XmeyeDevice, convert, login};
@@ -189,7 +189,7 @@ impl XmeyeDevice {
 
 /// What the device has under the name, or `None` if it does not know it.
 pub(crate) async fn read(
-    conn: &mut dvrip::Connection<TcpStream>,
+    conn: &mut dvrip::Connection<Link>,
     endpoint: &dev::Endpoint,
     section: &Section,
 ) -> dev::Result<Option<Json>> {
@@ -210,7 +210,7 @@ pub(crate) async fn read(
 
 /// As [`read`], for looking around: some devices refuse a few names even to the admin.
 pub(crate) async fn probe(
-    conn: &mut dvrip::Connection<TcpStream>,
+    conn: &mut dvrip::Connection<Link>,
     endpoint: &dev::Endpoint,
     section: &Section,
 ) -> dev::Result<Option<Json>> {
@@ -224,7 +224,7 @@ pub(crate) async fn probe(
 }
 
 async fn put_back(
-    conn: &mut dvrip::Connection<TcpStream>,
+    conn: &mut dvrip::Connection<Link>,
     endpoint: &dev::Endpoint,
     section: &Section,
     value: Json,

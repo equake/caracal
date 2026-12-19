@@ -245,7 +245,7 @@ mod tests {
 
     #[tokio::test(start_paused = true)]
     async fn reconnects_until_it_is_useless() {
-        let info = DeviceInfo { model: String::new(), channels: vec![] };
+        let info = DeviceInfo { model: String::new(), channels: vec![], cloud_id: None };
         let fake = Arc::new(Fake(info, AtomicU32::new(0)));
         let mut alarms = Alarms::new(fake.clone(), || {}).unwrap();
         alarms.resume(&Handle::current());

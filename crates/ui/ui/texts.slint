@@ -15,6 +15,7 @@ export global Texts {
     public pure function error-forbidden() -> string { @tr("This user is not allowed to do it.") }
     public pure function error-no-camera() -> string { @tr("No camera") }
     public pure function error-camera-offline() -> string { @tr("Offline") }
+    public pure function error-not-in-cloud() -> string { @tr("The device is not connected to the cloud, or the cloud number is wrong.") }
     public pure function error-outdated() -> string { @tr("It was changed somewhere else in the meantime. Nothing was done.") }
     public pure function error-ignored() -> string { @tr("The device said it was done, but now has something else.") }
     public pure function error-not-kept(e: string) -> string { @tr("Nothing was changed, as the old settings could not be copied: {}", e) }
@@ -55,6 +56,8 @@ export global Texts {
     public pure function password-not-kept(e: string) -> string { @tr("The password will be asked again next time: {}", e) }
     public pure function password-may-remain(e: string) -> string { @tr("The password may still be in the system vault: {}", e) }
     public pure function address-needed() -> string { @tr("Enter the address of the device.") }
+    public pure function cloud-id-needed() -> string { @tr("The cloud number has 8 to 64 letters and digits, as on the device's label.") }
+    public pure function device-in-cloud() -> string { @tr("Device in the cloud") }
     public pure function unknown-driver() -> string { @tr("This version of the app does not support this device.") }
     public pure function cannot-move(e: string) -> string { @tr("Cannot move the camera: {}", e) }
     public pure function sound-stopped() -> string { @tr("The sound device stopped working.") }

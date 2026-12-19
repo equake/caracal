@@ -4,7 +4,8 @@ Light client for DVRs and NVRs, starting with XMEye/Sofia (Xiongmai,
 DVRIP protocol). **Status: early development.** It finds devices on the local
 network, keeps a list of them, shows live video with sound, moves the cameras that have a
 motor and tells about events such as motion, plays and downloads recordings, and shows and
-changes the main settings; cloud access is not implemented.
+changes the main settings. Away from the local network it can reach XMEye devices through
+the maker's cloud (experimental).
 
 ## Layout
 
@@ -13,6 +14,7 @@ changes the main settings; cloud access is not implemented.
 | `crates/device` | Vendor-neutral contract every driver implements |
 | `crates/dvrip` | Xiongmai protocol |
 | `crates/driver-xmeye` | `device` on top of `dvrip` |
+| `crates/xmcloud` | XMEye cloud: a device by its serial number, from anywhere |
 | `crates/media` | FFmpeg decoding, GPU with software fallback |
 | `crates/audio` | Plays the sound of a camera |
 | `crates/core` | Saved devices, sessions and reconnection, shared by every front end |
@@ -148,6 +150,27 @@ GPU: with NVIDIA, text is drawn with missing pieces.
 
 DVRIP is not encrypted. Use it on a trusted network or a VPN, and never expose
 port 34567 to the internet.
+
+### Through the cloud
+
+In the form of a device, *Also through the XMEye cloud* takes its cloud number, which is
+the serial number on its label; connecting once on the local network fills it in. When
+the address does not answer, the app then asks the maker's servers where the device is,
+by that number alone, with no account and no key of the maker's app. Both ends then say
+hello to each other at once, which opens a way through their routers. Where none opens,
+as on many mobile networks, a server of the maker passes everything on: slower, and
+through it devices send only the smaller stream, which the enlarged camera then shows.
+The way that worked is tried first the next time.
+
+What goes through is DVRIP as on the local network, with the device's own user and
+password, and no more protection: anyone on the way, the maker's servers included, could
+see the video. Use a strong password. The servers belong to the maker and may change at
+any time; a VPN is the sure way. Learned from
+[xmeye-cloud](https://github.com/derivia/xmeye-cloud) (MIT, Lorran).
+
+To try the cloud from the command line, set `CARACAL_SERIAL` (with or without
+`CARACAL_HOST`). From the local network, `CARACAL_CLOUD_OUTSIDE=1` skips the local
+addresses, as from elsewhere: on most routers that ends at the relay.
 
 ## Test and measure
 

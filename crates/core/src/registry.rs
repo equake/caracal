@@ -32,6 +32,13 @@ pub struct SavedDevice {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub port: Option<u16>,
     pub username: String,
+    /// What names it in the maker's cloud, such as its serial number: kept once known,
+    /// even if not used.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cloud: Option<String>,
+    /// Whether to reach it through the cloud when `host` does not answer.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub use_cloud: bool,
     #[serde(default, skip_serializing_if = "Layout::is_default")]
     pub layout: Layout,
 }
@@ -105,6 +112,11 @@ impl Registry {
         }
         self.write(File { devices, ..self.file.clone() })?;
         Ok(id)
+    }
+
+    /// Where to reach the device through the cloud, if the user chose to.
+    pub fn cloud_of(device: &SavedDevice) -> Option<String> {
+        device.cloud.clone().filter(|c| device.use_cloud && !c.is_empty())
     }
 
     pub fn remove(&mut self, id: &str) -> io::Result<()> {

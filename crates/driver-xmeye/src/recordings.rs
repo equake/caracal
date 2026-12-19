@@ -1,5 +1,6 @@
 //! Finding what the device recorded. From vms-next (MIT) and real devices.
 
+use crate::Link;
 use async_trait::async_trait;
 use dev::{ChannelId, DateTime, Recording, RecordingKind};
 use dvrip::msg;
@@ -115,7 +116,7 @@ async fn pages(
     Ok(found)
 }
 
-struct Playback(dvrip::Playback<tokio::net::TcpStream>);
+struct Playback(dvrip::Playback<Link>);
 
 #[async_trait]
 impl dev::MediaStream for Playback {

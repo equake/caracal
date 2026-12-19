@@ -80,6 +80,11 @@ impl<S: AsyncRead + AsyncWrite + Unpin + Send + 'static> Connection<S> {
         (self.io, self.seq, self.info)
     }
 
+    /// What it runs over.
+    pub fn io(&self) -> &S {
+        &self.io
+    }
+
     pub fn info(&self) -> &LoginInfo {
         &self.info
     }
@@ -122,6 +127,20 @@ impl<S: AsyncRead + AsyncWrite + Unpin + Send + 'static> Connection<S> {
             Ok(resp) => {
                 let name = resp["SystemInfo"]["HardWare"].as_str().unwrap_or_default().trim();
                 Ok(Some(name.chars().take(64).collect()).filter(|n: &String| !n.is_empty()))
+            }
+            Err(Error::Ret(_)) => Ok(None),
+            Err(e) => Err(e),
+        }
+    }
+
+    /// The serial number, which also names the device in the maker's cloud.
+    pub async fn serial(&mut self) -> Result<Option<String>> {
+        match self.request(msg::SYSTEM_INFO, "SystemInfo", None).await {
+            Ok(resp) => {
+                let serial = resp["SystemInfo"]["SerialNo"].as_str().unwrap_or_default().trim();
+                let fits = (8..=64).contains(&serial.len())
+                    && serial.bytes().all(|b| b.is_ascii_alphanumeric());
+                Ok(fits.then(|| serial.to_owned()))
             }
             Err(Error::Ret(_)) => Ok(None),
             Err(e) => Err(e),

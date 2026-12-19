@@ -20,6 +20,7 @@ nvr-core = { path = "crates/core" }
 nvr-secrets = { path = "crates/secrets" }
 nvr-ui = { path = "crates/ui" }
 nvr-dvrip-sim = { path = "tools/dvrip-sim" }
+nvr-xmcloud = { path = "crates/xmcloud" }
 anyhow = "1"
 async-trait = "0.1"
 bytes = "1"

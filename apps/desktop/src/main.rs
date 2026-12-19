@@ -27,7 +27,9 @@ fn main() -> Result<()> {
         unsafe { std::env::set_var("SLINT_WGPU_CPU", "1") };
     }
     env_logger::init();
-    let start = var("CARACAL_HOST").ok().map(start).transpose()?;
+    // A device given on the command line: by its address, its cloud id, or both.
+    let given = var("CARACAL_HOST").is_ok() || var("CARACAL_SERIAL").is_ok();
+    let start = given.then(|| start(var("CARACAL_HOST").unwrap_or_default())).transpose()?;
     let rt = tokio::runtime::Builder::new_multi_thread().worker_threads(2).enable_all().build()?;
     let platform = Platform {
         runtime: rt.handle().clone(),
@@ -59,6 +61,7 @@ fn start(host: String) -> Result<Start> {
                 username: var("CARACAL_USER").unwrap_or_else(|_| "admin".into()),
                 password: var("CARACAL_PASSWORD").unwrap_or_default(),
             },
+            cloud: var("CARACAL_SERIAL").ok(),
         },
         focus: std::env::args().nth(1).map(|n| channel(n).context("channel number")).transpose()?,
     })

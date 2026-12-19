@@ -11,6 +11,7 @@ async-trait.workspace = true
 log.workspace = true
 nvr-device.workspace = true
 nvr-dvrip.workspace = true
+nvr-xmcloud.workspace = true
 serde_json.workspace = true
 tokio.workspace = true
 

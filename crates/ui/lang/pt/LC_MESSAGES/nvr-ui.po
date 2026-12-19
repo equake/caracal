@@ -840,3 +840,33 @@ msgstr "Vídeo salvo: {}"
 
 msgid "Cannot download the video: {}"
 msgstr "Não foi possível baixar o vídeo: {}"
+
+msgid "The device is not connected to the cloud, or the cloud number is wrong."
+msgstr "O aparelho não está conectado à nuvem, ou o número da nuvem está errado."
+
+msgid "The cloud number has 8 to 64 letters and digits, as on the device's label."
+msgstr "O número da nuvem tem de 8 a 64 letras e números, como na etiqueta do aparelho."
+
+msgid "Device in the cloud"
+msgstr "Aparelho na nuvem"
+
+msgid "Through the cloud"
+msgstr "Pela nuvem"
+
+msgid "{} · or through the cloud"
+msgstr "{} · ou pela nuvem"
+
+msgid "Also through the XMEye cloud, away from the local network (experimental)"
+msgstr "Também pela nuvem XMEye, fora da rede local (experimental)"
+
+msgid "Cloud number (the serial number)"
+msgstr "Número da nuvem (o número de série)"
+
+msgid "Video then goes through the maker's servers, with no encryption, as on the local network. Use a strong password."
+msgstr "O vídeo passa então pelos servidores do fabricante, sem criptografia, como na rede local. Use uma senha forte."
+
+msgid "It is on the device's label, or connect once on the local network for it to be filled in. Video then goes through the maker's servers, with no encryption, as on the local network. Use a strong password."
+msgstr "Ele está na etiqueta do aparelho, ou conecte uma vez pela rede local para que seja preenchido. O vídeo passa então pelos servidores do fabricante, sem criptografia, como na rede local. Use uma senha forte."
+
+msgid "Address on the local network (optional)"
+msgstr "Endereço na rede local (opcional)"

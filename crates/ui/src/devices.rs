@@ -566,17 +566,35 @@ impl Devices {
             None => self.platform.drivers.first().ok_or("no driver")?.id().to_owned(),
         };
         let (host, port) = split_port(form.host.trim());
-        if host.is_empty() {
+        let cloud: String = form.cloud.chars().filter(|c| !c.is_whitespace()).collect();
+        let use_cloud = form.use_cloud && !cloud.is_empty();
+        if form.use_cloud
+            && (!(8..=64).contains(&cloud.len())
+                || !cloud.chars().all(|c| c.is_ascii_alphanumeric()))
+        {
+            return Err(texts.invoke_cloud_id_needed().into());
+        }
+        if host.is_empty() && !use_cloud {
             return Err(texts.invoke_address_needed().into());
         }
         let name = match form.name.trim() {
+            "" if host.is_empty() => texts.invoke_device_in_cloud().into(),
             "" => host.clone(),
             name => name.to_owned(),
         };
         let username = form.username.trim().to_owned();
         let layout = old.map(|old| old.layout.clone()).unwrap_or_default();
-        let mut device =
-            SavedDevice { id: form.id.as_str().into(), name, driver, host, port, username, layout };
+        let mut device = SavedDevice {
+            id: form.id.as_str().into(),
+            name,
+            driver,
+            host,
+            port,
+            username,
+            cloud: Some(cloud).filter(|c| !c.is_empty()),
+            use_cloud,
+            layout,
+        };
         device.id = registry
             .save(device.clone())
             .map_err(|e| texts.invoke_cannot_save(e.to_string().into()))?;
@@ -621,6 +639,7 @@ impl Devices {
             host: device.host.clone(),
             port: device.port,
             credentials: Credentials { username: device.username.clone(), password },
+            cloud: Registry::cloud_of(&device),
         };
         match self.connect(driver, endpoint, epoch).await? {
             Ok(connected) => {
@@ -682,6 +701,15 @@ impl Devices {
         focus: Option<usize>,
     ) {
         let layout = saved.map(|s| s.layout.clone()).unwrap_or_default();
+        // Kept for the user to turn the cloud on, without having to find the number.
+        if let Some(saved) = saved
+            && saved.cloud.is_none()
+            && let Some(cloud) = device.info().cloud_id.clone()
+            && let Ok(registry) = self.registry.borrow_mut().as_mut()
+            && let Err(e) = registry.save(SavedDevice { cloud: Some(cloud), ..saved.clone() })
+        {
+            log::warn!("could not keep the cloud id: {e}");
+        }
         let registry = self.registry.borrow();
         let models = registry.as_ref().map(|r| r.models().clone()).unwrap_or_default();
         self.player.borrow_mut().open(window, device, layout, models, focus);
@@ -719,6 +747,7 @@ impl Devices {
             id: d.id.as_str().into(),
             name: d.name.as_str().into(),
             address: join_port(&d.host, d.port).into(),
+            cloud: d.use_cloud,
         };
         window.set_devices(ModelRc::new(VecModel::from_iter(devices.iter().map(entry))));
     }
@@ -731,6 +760,8 @@ fn form(device: &SavedDevice, has_password: bool) -> Form {
         host: join_port(&device.host, device.port).into(),
         username: device.username.as_str().into(),
         has_password,
+        use_cloud: device.use_cloud,
+        cloud: device.cloud.as_deref().unwrap_or_default().into(),
         ..Default::default()
     }
 }
@@ -1023,7 +1054,11 @@ mod tests {
                         presets: if i == 5 { vec![1, 4] } else { vec![] },
                     };
                     let channels = (0..6).map(channel).collect();
-                    Ok(Arc::new(FakeDevice(DeviceInfo { model: "".into(), channels })))
+                    Ok(Arc::new(FakeDevice(DeviceInfo {
+                        model: "".into(),
+                        channels,
+                        cloud_id: None,
+                    })))
                 }
                 _ => Err(Error::Auth),
             }

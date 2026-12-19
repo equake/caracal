@@ -39,6 +39,9 @@ pub enum Error {
     /// The recorder has a camera for the channel, but cannot reach it.
     #[error("The recorder cannot reach the camera")]
     CameraOffline,
+    /// The cloud does not know it, or it is not connected to it.
+    #[error("The device is not connected to the cloud")]
+    NotInCloud,
     #[error("It was changed by someone else in the meantime")]
     Outdated,
     #[error("The device accepted the change but did not apply it")]
@@ -152,6 +155,8 @@ pub struct Channel {
 pub struct DeviceInfo {
     pub model: String,
     pub channels: Vec<Channel>,
+    /// What names it in the maker's cloud, if it tells: see [`Endpoint::cloud`].
+    pub cloud_id: Option<String>,
 }
 
 /// Dropping the stream closes it on the device.
@@ -271,7 +276,7 @@ pub trait Device: Send + Sync {
     }
 }
 
-#[derive(Clone)]
+#[derive(Clone, Default)]
 pub struct Credentials {
     pub username: String,
     pub password: String,
@@ -284,12 +289,28 @@ impl std::fmt::Debug for Credentials {
     }
 }
 
-#[derive(Debug, Clone)]
+#[derive(Clone, Default)]
 pub struct Endpoint {
+    /// On the local network, or anywhere it can be reached. May be empty when the device
+    /// has `cloud`.
     pub host: String,
     /// `None` uses the driver's default port.
     pub port: Option<u16>,
     pub credentials: Credentials,
+    /// What names the device in the maker's cloud, for drivers that can reach it there,
+    /// such as a serial number: used when `host` does not answer. Kept out of logs.
+    pub cloud: Option<String>,
+}
+
+// Keeps the cloud id out of logs: with it and a weak password, anyone could get in.
+impl std::fmt::Debug for Endpoint {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Endpoint")
+            .field("host", &self.host)
+            .field("port", &self.port)
+            .field("cloud", &self.cloud.as_ref().map(|_| "…"))
+            .finish_non_exhaustive()
+    }
 }
 
 /// A device that answered a search of the local network. Nothing in it is verified.

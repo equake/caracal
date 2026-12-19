@@ -14,6 +14,8 @@ pub enum Problem {
     NoCamera,
     /// The recorder cannot reach it.
     CameraOffline,
+    /// The cloud does not know the device, or it is not connected to it.
+    NotInCloud,
     /// Someone else changed it in the meantime.
     Outdated,
     /// The device did not apply a change.
@@ -38,6 +40,7 @@ impl From<&Error> for Problem {
             Error::Forbidden => Self::Forbidden,
             Error::NoCamera => Self::NoCamera,
             Error::CameraOffline => Self::CameraOffline,
+            Error::NotInCloud => Self::NotInCloud,
             Error::Outdated => Self::Outdated,
             Error::Ignored => Self::Ignored,
             Error::NotKept(e) => Self::NotKept(e.to_string()),

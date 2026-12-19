@@ -2,6 +2,7 @@
 
 mod copy;
 mod details;
+mod link;
 mod raw;
 mod recordings;
 
@@ -12,9 +13,9 @@ use std::time::{Duration, Instant};
 use async_trait::async_trait;
 use nvr_device as dev;
 use nvr_dvrip as dvrip;
-use tokio::net::TcpStream;
 
-const CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
+pub(crate) use link::{Link, connect};
+
 /// Not worth delaying the pictures for longer.
 const ABOUT_TIMEOUT: Duration = Duration::from_secs(3);
 const SEARCH_TIME: Duration = Duration::from_secs(4);
@@ -23,7 +24,7 @@ const SEARCH_TIME: Duration = Duration::from_secs(4);
 /// after some keepalives are missed.
 const SPARE_FOR: Duration = Duration::from_secs(10);
 
-type Conn = dvrip::Connection<TcpStream>;
+type Conn = dvrip::Connection<Link>;
 /// Of requests on a connection.
 type Asking<'a, T> = std::pin::Pin<Box<dyn Future<Output = dvrip::Result<T>> + Send + 'a>>;
 
@@ -64,6 +65,10 @@ impl dev::Driver for XmeyeDriver {
             let absent = |s: &Status| *s != Status::Present;
             doubtful = (0..).zip(&status).filter(|(_, s)| absent(s)).map(|(i, _)| i).collect();
         }
+        let cloud_id = match tokio::time::timeout(ABOUT_TIMEOUT, conn.serial()).await {
+            Ok(Ok(serial)) => serial,
+            _ => None,
+        };
         let (model, moves, presets) = camera;
         let channels = (0..conn.info().channels)
             .map(|i| dev::Channel {
@@ -79,7 +84,7 @@ impl dev::Driver for XmeyeDriver {
             })
             .collect();
         Ok(Arc::new(XmeyeDevice {
-            info: dev::DeviceInfo { model: conn.info().device_type.clone(), channels },
+            info: dev::DeviceInfo { model: conn.info().device_type.clone(), channels, cloud_id },
             endpoint: endpoint.clone(),
             doubtful: Arc::new(Mutex::new(doubtful)),
             spare: Mutex::new(Some((conn, Instant::now()))),
@@ -169,7 +174,7 @@ enum Status {
 }
 
 /// Of each channel of a recorder. Measured in a real one.
-async fn channel_status(conn: &mut dvrip::Connection<TcpStream>) -> dvrip::Result<Vec<Status>> {
+async fn channel_status(conn: &mut dvrip::Connection<Link>) -> dvrip::Result<Vec<Status>> {
     const NAME: &str = "NetWork.ChnStatus";
     let answer = conn.request(dvrip::msg::CONFIG_GET, NAME, None).await?;
     let all = answer[NAME].as_array().map(Vec::as_slice).unwrap_or_default();
@@ -219,7 +224,7 @@ impl dev::Events for XmeyeDevice {
     }
 }
 
-struct EventStream(dvrip::Alarms<TcpStream>);
+struct EventStream(dvrip::Alarms<Link>);
 
 #[async_trait]
 impl dev::EventStream for EventStream {
@@ -270,7 +275,7 @@ impl dev::Ptz for XmeyeDevice {
     }
 }
 
-struct PtzSession(dvrip::Ptz<TcpStream>);
+struct PtzSession(dvrip::Ptz<Link>);
 
 #[async_trait]
 impl dev::PtzSession for PtzSession {
@@ -326,13 +331,23 @@ impl dev::Live for XmeyeDevice {
                 Err(_) => conn = login(&self.endpoint).await?,
             }
         }
-        let monitor = conn.monitor(channel.0, stream).await.map_err(convert)?;
+        let relayed = conn.io().relayed();
+        let monitor = match conn.monitor(channel.0, stream).await {
+            // Through the cloud's relay, devices send only the smaller stream.
+            Err(dvrip::Error::Ret(122)) if relayed && stream == dvrip::StreamType::Main => {
+                log::debug!("only the smaller stream through the relay");
+                let conn = login(&self.endpoint).await?;
+                conn.monitor(channel.0, dvrip::StreamType::Extra1).await
+            }
+            other => other,
+        }
+        .map_err(convert)?;
         Ok(Box::new(LiveStream { monitor, channel: channel.0, doubtful: self.doubtful.clone() }))
     }
 }
 
 struct LiveStream {
-    monitor: dvrip::Monitor<TcpStream>,
+    monitor: dvrip::Monitor<Link>,
     channel: u16,
     doubtful: Doubtful,
 }
@@ -384,18 +399,9 @@ pub(crate) fn packet(frame: dvrip::Frame) -> dev::MediaPacket {
 }
 
 async fn login(ep: &dev::Endpoint) -> dev::Result<Conn> {
-    let tcp = connect(ep).await?;
+    let link = connect(ep).await?;
     let cred = &ep.credentials;
-    dvrip::Connection::login(tcp, &cred.username, &cred.password).await.map_err(convert)
-}
-
-pub(crate) async fn connect(ep: &dev::Endpoint) -> dev::Result<TcpStream> {
-    let addr = (ep.host.as_str(), ep.port.unwrap_or(dvrip::DEFAULT_PORT));
-    let tcp = tokio::time::timeout(CONNECT_TIMEOUT, TcpStream::connect(addr))
-        .await
-        .map_err(|_| dev::Error::Timeout("connecting to device"))??;
-    tcp.set_nodelay(true)?;
-    Ok(tcp)
+    dvrip::Connection::login(link, &cred.username, &cred.password).await.map_err(convert)
 }
 
 fn convert(e: dvrip::Error) -> dev::Error {
