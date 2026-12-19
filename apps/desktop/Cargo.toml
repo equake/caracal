@@ -11,6 +11,7 @@ anyhow.workspace = true
 dirs = "6"
 env_logger = { version = "0.11", default-features = false }
 nvr-device.workspace = true
+nvr-driver-dahua.workspace = true
 nvr-driver-xmeye.workspace = true
 nvr-secrets.workspace = true
 nvr-ui.workspace = true

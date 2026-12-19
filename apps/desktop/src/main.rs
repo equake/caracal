@@ -15,6 +15,7 @@ use std::sync::Arc;
 
 use anyhow::{Context, Result};
 use nvr_device::{Credentials, Endpoint};
+use nvr_driver_dahua::DahuaDriver;
 use nvr_driver_xmeye::XmeyeDriver;
 use nvr_secrets::Keychain;
 use nvr_ui::{Platform, Start, Videos};
@@ -33,7 +34,7 @@ fn main() -> Result<()> {
     let rt = tokio::runtime::Builder::new_multi_thread().worker_threads(2).enable_all().build()?;
     let platform = Platform {
         runtime: rt.handle().clone(),
-        drivers: vec![Arc::new(XmeyeDriver)],
+        drivers: vec![Arc::new(XmeyeDriver), Arc::new(DahuaDriver::new())],
         registry: dirs::config_dir()
             .context("no configuration folder for this user")?
             .join("caracal/devices.json"),
