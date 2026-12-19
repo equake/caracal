@@ -35,6 +35,7 @@ async fn start(settings: Settings) -> Arc<dyn Device> {
         host: "127.0.0.1".into(),
         port: Some(port),
         credentials: Credentials { username: "admin".into(), password: "".into() },
+        cloud: None,
     };
     XmeyeDriver.connect(&endpoint).await.unwrap()
 }
@@ -231,12 +232,14 @@ async fn devices_that_do_not_apply_it() {
 async fn real_device() -> Arc<dyn Device> {
     let var = |name: &str| std::env::var(name).unwrap_or_default();
     let endpoint = Endpoint {
-        host: std::env::var("CARACAL_CHANGE_HOST").expect("CARACAL_CHANGE_HOST"),
+        host: var("CARACAL_CHANGE_HOST"),
         port: None,
         credentials: Credentials {
             username: var("CARACAL_USER"),
             password: var("CARACAL_PASSWORD"),
         },
+        // To reach it through the cloud, with or without the address.
+        cloud: std::env::var("CARACAL_SERIAL").ok(),
     };
     XmeyeDriver.connect(&endpoint).await.unwrap()
 }
@@ -705,4 +708,25 @@ async fn plays_a_recording_of_a_real_device() {
         );
         println!("key frames: {:?}", &keys[..keys.len().min(12)]);
     }
+}
+
+/// On a real device, only reads: the main stream of a camera, which through the cloud's
+/// relay comes as the smaller one.
+#[tokio::test]
+#[ignore = "needs a real device"]
+async fn shows_a_camera_of_a_real_device() {
+    let device = real_device().await;
+    let channel = std::env::var("CARACAL_CHANNEL").ok().and_then(|c| c.parse().ok()).unwrap_or(0);
+    let mut stream = device
+        .live()
+        .unwrap()
+        .open(nvr_device::ChannelId(channel), nvr_device::StreamKind::Main)
+        .await
+        .unwrap();
+    let mut packets = 0;
+    while packets < 50 {
+        stream.next().await.unwrap().unwrap();
+        packets += 1;
+    }
+    println!("{packets} packets");
 }

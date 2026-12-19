@@ -1,6 +1,7 @@
 //! Reads the settings of the device. The names and units come from the protocol notes in
 //! `docs/protocols`, from vms-next and python-dvr (both MIT) and from real devices.
 
+use crate::Link;
 use std::time::Duration;
 
 use async_trait::async_trait;
@@ -9,7 +10,6 @@ use dvrip::msg;
 use nvr_device as dev;
 use nvr_dvrip as dvrip;
 use serde_json::{Value as Json, json};
-use tokio::net::TcpStream;
 
 use crate::{XmeyeDevice, convert, login};
 
@@ -406,7 +406,7 @@ impl Ability {
 /// Unlike when reading for the user to see, here any doubt is an error.
 struct Writer<'a> {
     endpoint: &'a dev::Endpoint,
-    conn: dvrip::Connection<TcpStream>,
+    conn: dvrip::Connection<Link>,
     keep: &'a dev::Keep<'a>,
 }
 
@@ -504,7 +504,7 @@ fn seconds(t: &DateTime) -> i64 {
 struct Reader<'a> {
     device: &'a XmeyeDevice,
     /// `None` after it failed.
-    conn: Option<dvrip::Connection<TcpStream>>,
+    conn: Option<dvrip::Connection<Link>>,
     failures: u8,
     /// Whether `conn` was kept from before, and not used since.
     kept: bool,

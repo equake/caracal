@@ -1,4 +1,4 @@
-import { Button, LineEdit, Palette, ScrollView, VerticalBox } from "std-widgets.slint";
+import { Button, CheckBox, LineEdit, Palette, ScrollView, VerticalBox } from "std-widgets.slint";
 import { IconButton, Message, Notice } from "common.slint";
 import { Changes, DetailGroup, Schedule } from "details.slint";
 import { Copies } from "copies.slint";
@@ -16,6 +16,8 @@ export struct DeviceEntry {
     id: string,
     name: string,
     address: string,
+    // Reached also through the cloud.
+    cloud: bool,
 }
 
 // A device seen on the local network.
@@ -41,6 +43,9 @@ export struct Form {
     // Whether the user touched the password. If not, the stored one is kept.
     password-edited: bool,
     has-password: bool,
+    // Also through the maker's cloud, by this number, when the address does not answer.
+    use-cloud: bool,
+    cloud: string,
 }
 
 component DeviceRow inherits Rectangle {
@@ -73,7 +78,10 @@ component DeviceRow inherits Rectangle {
                 overflow: elide;
             }
             Text {
-                text: root.busy ? @tr("Connecting…") : root.device.address;
+                text: root.busy ? @tr("Connecting…")
+                    : root.device.address == "" ? @tr("Through the cloud")
+                    : root.device.cloud ? @tr("{} · or through the cloud", root.device.address)
+                    : root.device.address;
                 color: #9aa4ad;
                 font-size: 12px;
                 overflow: elide;
@@ -189,7 +197,7 @@ component DeviceForm inherits ScrollView {
     callback remove;
     callback cancel;
     property <bool> confirming;
-    property <bool> valid: root.form.host != "";
+    property <bool> valid: root.form.host != "" || (root.form.use-cloud && root.form.cloud != "");
 
     VerticalBox {
         alignment: start;
@@ -231,7 +239,7 @@ component DeviceForm inherits ScrollView {
             }
         }
         host-edit := LineEdit {
-            placeholder-text: @tr("Address, or address:port");
+            placeholder-text: root.form.use-cloud ? @tr("Address on the local network (optional)") : @tr("Address, or address:port");
             enabled: !root.busy;
             text <=> root.form.host;
             accepted => { name-edit.focus(); }
@@ -256,6 +264,27 @@ component DeviceForm inherits ScrollView {
             text <=> root.form.password;
             edited => { root.form.password-edited = true; }
             accepted => { if (root.valid) { root.save(true); } }
+        }
+        CheckBox {
+            text: @tr("Also through the XMEye cloud, away from the local network (experimental)");
+            enabled: !root.busy;
+            checked <=> root.form.use-cloud;
+        }
+        if root.form.use-cloud: VerticalLayout {
+            spacing: 6px;
+            LineEdit {
+                placeholder-text: @tr("Cloud number (the serial number)");
+                enabled: !root.busy;
+                text <=> root.form.cloud;
+                accepted => { if (root.valid) { root.save(true); } }
+            }
+            Text {
+                text: root.form.cloud != "" && root.form.id != ""
+                    ? @tr("Video then goes through the maker's servers, with no encryption, as on the local network. Use a strong password.")
+                    : @tr("It is on the device's label, or connect once on the local network for it to be filled in. Video then goes through the maker's servers, with no encryption, as on the local network. Use a strong password.");
+                color: #9aa4ad;
+                wrap: word-wrap;
+            }
         }
         if root.message != "": Message { text: root.message; }
         Button {

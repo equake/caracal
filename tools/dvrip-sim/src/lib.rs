@@ -208,7 +208,8 @@ impl Sim {
                 1020 if req["Name"] == "SystemInfo" => {
                     let info = json!({"HardWare": "SIM_CAMERA", "SoftWareVersion": "SIM",
                                       "BuildTime": "2026-01-01 00:00:00",
-                                      "DeviceRunTime": "0x00000c1c"});
+                                      "DeviceRunTime": "0x00000c1c",
+                                      "SerialNo": "0123456789abcdef"});
                     write(&mut tcp, 1021, &text(&json!({"Ret": 100, "SystemInfo": info}))).await?;
                 }
                 1360 if req["Name"] == "SystemFunction" => {

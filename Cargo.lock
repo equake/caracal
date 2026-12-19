@@ -3453,6 +3453,7 @@ dependencies = [
  "nvr-device",
  "nvr-dvrip",
  "nvr-dvrip-sim",
+ "nvr-xmcloud",
  "serde_json",
  "tokio",
 ]
@@ -3526,6 +3527,18 @@ dependencies = [
  "tempfile",
  "tokio",
  "wgpu",
+]
+
+[[package]]
+name = "nvr-xmcloud"
+version = "0.1.0"
+dependencies = [
+ "env_logger",
+ "log",
+ "nvr-dvrip",
+ "nvr-dvrip-sim",
+ "thiserror 2.0.21",
+ "tokio",
 ]
 
 [[package]]

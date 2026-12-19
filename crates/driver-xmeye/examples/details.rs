@@ -16,6 +16,7 @@ async fn main() -> Result<(), Error> {
             username: var("CARACAL_USER").unwrap_or_else(|_| "admin".into()),
             password: var("CARACAL_PASSWORD").unwrap_or_default(),
         },
+        cloud: var("CARACAL_SERIAL").ok(),
     };
     let device = XmeyeDriver.connect(&endpoint).await?;
     let details = device.details().ok_or(Error::Unsupported)?;
