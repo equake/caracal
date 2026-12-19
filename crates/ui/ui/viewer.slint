@@ -1358,7 +1358,11 @@ export component Viewer inherits Rectangle {
     changed position => { root.show-hint(); }
     changed enlarged => { root.show-hint(); }
     changed quiet => { root.show-hint(); }
-    init => { root.show-hint(); }
+    changed bare => { Shape.bare = root.bare; }
+    init => {
+        Shape.bare = root.bare;
+        root.show-hint();
+    }
     hide := Timer {
         interval: 3s;
         running: root.hint;

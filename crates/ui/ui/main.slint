@@ -583,7 +583,7 @@ export component Main inherits Window {
 
     title: root.page == Page.viewer ? root.device-name + " - Caracal" : "Caracal";
     icon: @image-url("../../../assets/icon-256.png");
-    background: Theme.background;
+    background: root.page == Page.viewer && Shape.bare ? black : Theme.background;
     preferred-width: 1280px;
     preferred-height: 720px;
     min-width: 300px;
