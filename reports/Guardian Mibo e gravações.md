@@ -4,6 +4,8 @@
 
 > **Escopo e método:** corte em 19/12/2026; documentação pública, código atual e análise estática dos APKs. Nenhum app foi executado, nenhum hardware, conta ou endpoint real foi contatado e nenhum teste de interoperabilidade foi realizado. Os rótulos usados abaixo são **[O]** fato oficial, **[A]** evidência estática de APK, **[R]** engenharia reversa/comunidade externa não validada independentemente, **[C]** fato verificado no código atual e **[I]** inferência ou recomendação. A validação do Caracal neste relatório é estática; não se apresenta como teste de hardware. Links `file:///tmp/opencode/...` apontam para artefatos locais de análise e não são versionados no repositório.
 
+> **Addendum — pilha efetiva do Guardian:** a análise dirigida posterior identificou que o fluxo NVD comum usa **T2U/VVEye → túnel TCP local → NetSDK privado**, não Easy4IP/PTCP. Easy4IP e DoLynk são perfis separados. Os bloqueadores de identidade e especificação estão documentados em [Intelbras Cloud: situação e limites](../docs/protocols/intelbras-cloud.md); por isso, o login cloud real ficou fora do escopo desta implementação e as gravações LAN passaram a ser a primeira fatia.
+
 ## Guardian comprova NVR; Mibo comprova reuso, não equivalência
 
 A comparação precisa separar o que o fornecedor documenta, o que existe no binário, o que terceiros alegam ter implementado e o que podemos concluir para o Caracal. Em particular, a presença de uma classe, atividade, biblioteca ou string não demonstra que o recurso esteja habilitado para uma conta, região, modelo ou firmware, nem revela a sequência de requisições usada em runtime.

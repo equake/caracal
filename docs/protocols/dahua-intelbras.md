@@ -25,6 +25,10 @@ Each transport is optional behind the same capability model. A device that
 only offers a subset of the features must still be usable; unsupported features
 are reported through `nvr-device` as `None` or `Error::Unsupported`.
 
+## Intelbras Cloud por serial/QR
+
+O login real pela Intelbras Cloud não está implementado. A análise estática do Guardian identificou T2U/VVEye + túnel local + NetSDK privado no fluxo NVD comum, com identidade de cliente e especificação ausentes; Easy4IP/DoLynk/Mibo são perfis separados. Veja [Intelbras Cloud: situação e limites](intelbras-cloud.md) antes de propor uma implementação.
+
 ## Background
 
 - Intelbras is not a single firmware family. Current recorder lines
