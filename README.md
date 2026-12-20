@@ -75,7 +75,8 @@ and out, unless the settings say otherwise.
 
 Some cameras squeeze the small pictures. They are shown in 16:9 until the camera is enlarged
 for the first time, and from then on in the proportion of the large picture, which the app
-keeps.
+keeps for each channel. If the small pictures change size, the camera may be another one, and it
+starts over.
 
 While the window has the focus, or the app is on the screen of a phone, the screen stays on:
 there is neither screen saver nor automatic lock. The settings can turn that off. On Linux it
@@ -237,6 +238,10 @@ scripts/bench.sh samples/sub.h265 1    # 9 cameras plus one main stream
 - Notifications on Android, also optional. They need a service that stays connected in the
   background, with its permanent notice and battery use.
 - Saving and deleting PTZ positions: for now the app only goes to those that exist.
+- Knowing which camera is in each channel of a recorder, by its serial number or address, to
+  forget the proportion of its picture once it is replaced. Now that only happens if the new
+  camera sends small pictures of another size, or once it is enlarged. Still to find out: what
+  recorders tell about the cameras of their channels.
 - A queue of downloads, which can be paused and go on later.
 - Splitting `crates/ui/src/devices.rs` and `player.rs`, little by little: when a feature
   touches a part, move that part out.

@@ -1,7 +1,7 @@
 //! The live pictures of the connected device.
 
 use std::cell::RefCell;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -87,6 +87,8 @@ pub struct Player {
     preview: Option<(std::time::Instant, Grab)>,
     /// The channels of the pictures above.
     paged: Vec<usize>,
+    /// The ids of the channels whose main stream came after the smaller one last did.
+    confirmed: HashSet<u16>,
     /// Position in `shown` of the enlarged channel.
     enlarged: Option<usize>,
     main: Option<Watched>,
@@ -162,6 +164,7 @@ impl Player {
             tiles,
             grid: vec![],
             paged: vec![],
+            confirmed: HashSet::new(),
             preview: None,
             enlarged: None,
             main: None,
@@ -197,6 +200,7 @@ impl Player {
         window.set_has_details(device.details().is_some());
         self.device = Some(device);
         self.paged.clear();
+        self.confirmed.clear();
         self.preview = None;
         self.renamed.clear();
         self.page = 0;
@@ -449,18 +453,36 @@ impl Player {
     }
 
     /// Keeps the shape of the main stream of the enlarged channel, for the smaller one.
-    fn learn_shape(&mut self, window: &Main) {
+    /// Returns whether there is something to save.
+    fn learn_shape(&mut self) -> bool {
         let shape = self.main.as_ref().and_then(|m| m.shape);
-        let Some(shape) = shape.filter(|_| self.replay.is_none()) else { return };
-        let Some(channel) = self.enlarged_channel() else { return };
-        let id = channel.id.0;
+        let Some(shape) = shape.filter(|_| self.replay.is_none()) else { return false };
+        let Some(id) = self.enlarged_channel().map(|c| c.id.0) else { return false };
+        self.confirmed.insert(id);
         let known = self.layout.cameras.get(&id).and_then(|c| c.shape);
-        if known != Some(shape) {
-            log::debug!("the picture of channel {id} is {}x{}", shape.0, shape.1);
-            self.layout.cameras.entry(id).or_default().shape = Some(shape);
-            // Saved later, as this is in the middle of a paint.
-            drop(window.as_weak().upgrade_in_event_loop(|w| w.invoke_shape_learned()));
+        if known == Some(shape) {
+            return false;
         }
+        log::debug!("the picture of channel {id} is {}x{}", shape.0, shape.1);
+        self.layout.cameras.entry(id).or_default().shape = Some(shape);
+        true
+    }
+
+    /// Takes the size of the smaller stream of a picture of this page, which tells if the
+    /// camera was replaced. Returns whether there is something to save.
+    fn note_small(&mut self, i: usize, size: (u32, u32)) -> bool {
+        let Some(id) = self.channel(self.paged[i]).map(|c| c.id.0) else { return false };
+        let confirmed = self.confirmed.remove(&id);
+        let camera = self.layout.cameras.entry(id).or_default();
+        let shape = camera.shape;
+        let changed = camera.note_small(size, confirmed);
+        if camera.shape != shape {
+            log::info!("channel {id} seems to have another camera");
+            if let Some(tile) = self.tiles.row_data(i) {
+                self.tiles.set_row_data(i, Tile { ratio: 0.0, ..tile });
+            }
+        }
+        changed
     }
 
     fn list_channels(&self, window: &Main) {
@@ -1063,14 +1085,18 @@ impl Player {
         let settled = self.main.as_ref().is_some_and(Watched::settled);
         let delivered = self.main.as_ref().is_some_and(|m| !m.surface.is_empty());
         let texts = window.global::<Texts>();
+        let mut small = vec![];
         gpu.batch(|encoder| {
             for (i, watched) in self.grid.iter_mut().enumerate() {
                 let (Some(watched), Some(mut tile)) = (watched, self.tiles.row_data(i)) else {
                     continue;
                 };
+                let before = watched.surface.size();
                 if watched.refresh(gpu, encoder, &mut tile, &texts) {
                     self.tiles.set_row_data(i, tile);
                 }
+                let size = watched.surface.size();
+                small.extend(size.filter(|_| size != before).map(|size| (i, size)));
             }
             if let Some(main) = &mut self.main {
                 let mut tile = window.get_focused();
@@ -1094,7 +1120,15 @@ impl Player {
                 }
             }
         });
-        self.learn_shape(window);
+        let mut changed = false;
+        for (i, size) in small {
+            changed |= self.note_small(i, size);
+        }
+        changed |= self.learn_shape();
+        if changed {
+            // Saved later, as this is in the middle of a paint.
+            drop(window.as_weak().upgrade_in_event_loop(|w| w.invoke_shape_learned()));
+        }
         self.give_preview();
         self.show_replay(window);
         let Some(main) = &self.main else { return };
