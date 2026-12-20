@@ -86,6 +86,8 @@ pub struct Platform {
     pub camera: Option<Arc<dyn Camera>>,
     /// Called on entering and leaving full screen, if that takes more than the window.
     pub full_screen: Option<Box<dyn Fn(bool)>>,
+    /// Told whether the screen has to stay on, each time that changes.
+    pub keep_awake: Option<Box<dyn Fn(bool)>>,
 }
 
 /// What to open without asking.
@@ -145,7 +147,7 @@ fn connect_viewer(window: &Main, player: &Rc<RefCell<Player>>, save_picture: Sav
             }
         }
     });
-    window.on_open_alarm({
+    window.on_open_camera({
         let (player, window) = (player.clone(), window.as_weak());
         move |channel| {
             if let (Some(window), Ok(channel)) = (window.upgrade(), usize::try_from(channel)) {
@@ -172,6 +174,14 @@ fn connect_viewer(window: &Main, player: &Rc<RefCell<Player>>, save_picture: Sav
             }
         }
     });
+    window.on_browse({
+        let (player, window) = (player.clone(), window.as_weak());
+        move |forward| {
+            if let Some(window) = window.upgrade() {
+                player.borrow_mut().browse(&window, forward);
+            }
+        }
+    });
     window.on_set_immersive({
         let (player, window) = (player.clone(), window.as_weak());
         move |immersive| {
@@ -192,6 +202,21 @@ fn set_immersive(window: &Main, player: &RefCell<Player>, immersive: bool) {
     }
 }
 
+/// Whether the user is in this app, and not in another one.
+fn focused(window: &Main) -> bool {
+    #[cfg(not(target_os = "android"))]
+    {
+        use slint::winit_030::WinitWindowAccessor;
+        window.window().with_winit_window(|w| w.has_focus()).unwrap_or(false)
+    }
+    // There, what keeps the screen on only counts for the app on screen.
+    #[cfg(target_os = "android")]
+    {
+        let _ = window;
+        true
+    }
+}
+
 /// Opens the window and blocks until it is closed. Without `start`, the saved
 /// devices are listed.
 pub fn run(mut platform: Platform, start: Option<Start>) -> Result<(), slint::PlatformError> {
@@ -207,6 +232,7 @@ pub fn run(mut platform: Platform, start: Option<Start>) -> Result<(), slint::Pl
     if let Some(full_screen) = platform.full_screen.take() {
         window.on_immersive_changed(full_screen);
     }
+    let keep_awake = platform.keep_awake.take();
     let devices = Devices::new(platform, &window, player.clone());
     if let Some(Start { endpoint, focus }) = start {
         devices.open_unsaved(endpoint, focus);
@@ -252,12 +278,20 @@ pub fn run(mut platform: Platform, start: Option<Start>) -> Result<(), slint::Pl
     // Also asks for a paint, which shows whether the window can be seen.
     let (weak, seen) = (window.as_weak(), player.clone());
     let looking = slint::Timer::default();
+    let mut awake = false;
     looking.start(slint::TimerMode::Repeated, Duration::from_secs(1), move || {
         let Some(window) = weak.upgrade() else { return };
         if let Ok(mut player) = seen.try_borrow_mut() {
             player.check_seen(&window);
         }
         window.window().request_redraw();
+        let wanted = window.get_awake() && focused(&window);
+        if wanted != awake
+            && let Some(keep_awake) = &keep_awake
+        {
+            awake = wanted;
+            keep_awake(wanted);
+        }
     });
 
     let stats = slint::Timer::default();

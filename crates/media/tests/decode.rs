@@ -9,6 +9,12 @@ const CLIPS: [(VideoCodec, &[u8]); 3] = [
 ];
 
 #[test]
+fn damaged_pictures_are_refused() {
+    assert!(nvr_media::read_jpeg(b"", 320).is_err());
+    assert!(nvr_media::read_jpeg(b"not a picture", 320).is_err());
+}
+
+#[test]
 fn every_codec_decodes_without_delay() {
     for (codec, data) in CLIPS {
         let mut dec = Decoder::new(codec, None).unwrap();
@@ -32,6 +38,11 @@ fn still_pictures() {
         let mut dec = Decoder::new(codec, None).unwrap();
         let frame = dec.decode(&Clip::parse(data, 10).unwrap().frames[0].1).unwrap().unwrap();
         let file = frame.to_jpeg(90).unwrap();
+        let small = nvr_media::read_jpeg(&file, 32).unwrap();
+        assert_eq!((small.width, small.data.len() as u32), (32, 32 * small.height * 3));
+        let middle = (small.height / 2 * 32 + 16) as usize * 3;
+        let [r, g, b] = small.data[middle..middle + 3] else { unreachable!() };
+        assert!(r > 200 && g < 60 && b < 60, "{codec:?}: {r} {g} {b}");
         let read = Decoder::new(VideoCodec::Mjpeg, None).unwrap().decode(&file).unwrap().unwrap();
         assert_eq!((read.width(), read.height()), (320, 180));
         assert!(read.full_range());

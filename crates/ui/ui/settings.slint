@@ -1,8 +1,9 @@
+import { Icons, Theme } from "theme.slint";
 import { AboutSlint, ScrollView } from "std-widgets.slint";
-import { ChoiceBox, IconButton, Message } from "common.slint";
+import { ChoiceBox, IconButton, LongChoice, Message } from "common.slint";
 
 component Credit inherits Text {
-    color: #c3cbd2;
+    color: Theme.text-soft;
     font-size: 13px;
     wrap: word-wrap;
 }
@@ -10,7 +11,7 @@ component Credit inherits Text {
 component Link inherits Text {
     in property <string> url;
     text: root.url;
-    color: #6ea8fe;
+    color: Theme.accent;
     font-size: 13px;
     wrap: char-wrap;
     accessible-role: button;
@@ -29,6 +30,15 @@ export component Settings inherits Rectangle {
     // Position in the list, where the first is the system's.
     in property <int> language;
     callback set-language(int);
+    // Position in the list, where the first is the system's.
+    in property <int> appearance;
+    callback set-appearance(int);
+    in property <bool> previews;
+    callback set-previews(bool);
+    in property <bool> fades;
+    callback set-fades(bool);
+    in property <bool> awake;
+    callback set-awake(bool);
     callback back;
 
     ScrollView {
@@ -40,30 +50,52 @@ export component Settings inherits Rectangle {
                 spacing: 6px;
                 IconButton {
                     label: @tr("Back");
-                    icon: "M 20 12 L 5 12 M 11 5 L 4 12 L 11 19";
+                    icon: Icons.back;
                     clicked => { root.back(); }
                 }
                 Text {
                     text: @tr("Settings");
-                    color: white;
+                    color: Theme.text;
                     font-size: 20px;
                     vertical-alignment: center;
                     horizontal-stretch: 1;
                 }
             }
             if root.message != "": Message { text: root.message; }
-            Text { text: @tr("Language"); color: white; }
+            Text { text: @tr("Language"); color: Theme.text; }
             ChoiceBox {
                 // Each in its own language, for whoever is lost in another one.
                 model: [@tr("Same as the system"), "English", "Português"];
                 value: root.language;
                 selected => { root.set-language(self.current-index); }
             }
-            Rectangle { height: 1px; background: #3d444b; }
-            Text { text: @tr("About"); color: white; font-size: 16px; }
+            Text { text: @tr("Appearance"); color: Theme.text; }
+            ChoiceBox {
+                accessible-label: @tr("Appearance");
+                model: [@tr("Same as the system"), @tr("Light"), @tr("Dark")];
+                value: root.appearance;
+                selected => { root.set-appearance(self.current-index); }
+            }
+            LongChoice {
+                text: @tr("Keep the last picture of each device, for the list");
+                value: root.previews;
+                chosen(wanted) => { root.set-previews(wanted); }
+            }
+            LongChoice {
+                text: @tr("Fade the buttons over the video in and out");
+                value: root.fades;
+                chosen(wanted) => { root.set-fades(wanted); }
+            }
+            LongChoice {
+                text: @tr("Keep the screen on while the app is in use");
+                value: root.awake;
+                chosen(wanted) => { root.set-awake(wanted); }
+            }
+            Rectangle { height: 1px; background: Theme.pressed; }
+            Text { text: @tr("About"); color: Theme.text; font-size: 16px; }
             Text {
                 text: "Caracal  ·  " + @tr("Version {}", root.version);
-                color: white;
+                color: Theme.text;
             }
             Credit { text: @tr("Light client for DVRs and NVRs. Free software, under the MIT licence."); }
             Link { url: "https://github.com/equake/caracal"; }

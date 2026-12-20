@@ -1,7 +1,8 @@
+import { OverVideo, Shape, Theme } from "theme.slint";
 import { CheckBox, ComboBox } from "std-widgets.slint";
 
 export component Message inherits Text {
-    color: #ff7b72;
+    color: Theme.error;
     wrap: word-wrap;
 }
 
@@ -13,11 +14,11 @@ export component Notice inherits Rectangle {
         width: min(root.width - 32px, label.preferred-width + 28px);
         height: label.preferred-height + 20px;
         border-radius: 8px;
-        background: #24282cf0;
+        background: Theme.raised;
         label := Text {
             width: parent.width - 28px;
             text: root.text;
-            color: white;
+            color: Theme.text;
             wrap: word-wrap;
             horizontal-alignment: center;
             vertical-alignment: center;
@@ -27,15 +28,21 @@ export component Notice inherits Rectangle {
 
 export component IconButton inherits Rectangle {
     in property <string> label;
+    // The key that does the same, if any.
+    in property <string> key;
     // Drawn in a 24x24 box.
     in property <string> icon;
     in property <bool> enabled: true;
     in property <bool> checked;
+    in property <bool> over-video;
     callback clicked <=> touch.clicked;
-    width: 40px;
-    height: 32px;
-    border-radius: 4px;
-    background: root.checked || touch.pressed ? #3d444b : touch.has-hover ? #24282c : transparent;
+    // Fingers need more room.
+    width: Shape.wide ? 40px : 44px;
+    height: Shape.wide ? 32px : 44px;
+    border-radius: Theme.small-radius;
+    background: root.checked ? (root.over-video ? OverVideo.held : Theme.selection)
+        : touch.pressed ? (root.over-video ? OverVideo.pressed : Theme.pressed)
+        : touch.has-hover && root.enabled ? (root.over-video ? OverVideo.hover : Theme.raised) : transparent;
     opacity: root.enabled ? 1 : 0.35;
     accessible-role: button;
     accessible-label: root.label;
@@ -48,9 +55,27 @@ export component IconButton inherits Rectangle {
         height: 24px;
         viewbox-width: 24;
         viewbox-height: 24;
-        stroke: white;
+        stroke: root.over-video ? OverVideo.text : root.checked ? Theme.accent : Theme.text;
         stroke-width: 2px;
         commands: root.icon;
+    }
+    Tooltip {
+        Rectangle {
+            border-radius: Theme.small-radius;
+            border-width: 1px;
+            border-color: Theme.border;
+            background: Theme.surface;
+            HorizontalLayout {
+                padding: 6px;
+                padding-left: 10px;
+                padding-right: 10px;
+                Text {
+                    text: root.key == "" ? root.label : root.label + "  (" + root.key + ")";
+                    color: Theme.text;
+                    font-size: 13px;
+                }
+            }
+        }
     }
 }
 
@@ -61,8 +86,69 @@ export component Choice inherits CheckBox {
     changed value => { root.checked = root.value; }
 }
 
+// The label of a check box does not wrap, and would widen the page past the window.
+export component LongChoice inherits HorizontalLayout {
+    in property <string> text;
+    // Below the text, if any.
+    in property <string> note;
+    // Cuts what is too long, instead.
+    in property <bool> one-line;
+    in property <bool> value;
+    callback chosen(bool);
+    spacing: 4px;
+    Choice {
+        accessible-label: root.note == "" ? root.text : root.text + " · " + root.note;
+        value: root.value;
+        toggled => { root.chosen(self.checked); }
+    }
+    Rectangle {
+        horizontal-stretch: 1;
+        VerticalLayout {
+            alignment: center;
+            Text {
+                text: root.text;
+                color: Theme.text;
+                wrap: root.one-line ? no-wrap : word-wrap;
+                overflow: elide;
+            }
+            if root.note != "": Text {
+                text: root.note;
+                color: Theme.text-soft;
+                font-size: 11px;
+                overflow: elide;
+            }
+        }
+        TouchArea {
+            mouse-cursor: pointer;
+            clicked => { root.chosen(!root.value); }
+        }
+    }
+}
+
 export component ChoiceBox inherits ComboBox {
     in property <int> value;
     current-index: root.value;
     changed value => { root.current-index = root.value; }
+}
+
+// How many channels are on screen at once.
+export component PerPage inherits HorizontalLayout {
+    in property <int> value;
+    in property <bool> enabled: true;
+    callback chosen(int);
+    property <[int]> sizes: [4, 6, 8, 9, 12, 16];
+    spacing: 10px;
+    Text {
+        text: @tr("Channels per page");
+        color: Theme.text;
+        vertical-alignment: center;
+        horizontal-stretch: 1;
+    }
+    ChoiceBox {
+        enabled: root.enabled;
+        model: ["4", "6", "8", "9", "12", "16"];
+        value: root.value == 4 ? 0 : root.value == 8 ? 2 : root.value == 9 ? 3
+            : root.value == 12 ? 4 : root.value == 16 ? 5 : 1;
+        selected => { root.chosen(root.sizes[self.current-index]); }
+    }
 }

@@ -1,6 +1,8 @@
 use jpeg_encoder::{Encoder, EncodingError, ImageBuffer, JpegColorType, SamplingFactor};
 
-use crate::{Chroma, Error, Frame, Plane, Result};
+use nvr_device::VideoCodec;
+
+use crate::{Chroma, Decoder, Error, Frame, Plane, Result};
 
 impl Frame {
     /// The whole picture as a JPEG file.
@@ -20,6 +22,46 @@ impl Frame {
         encoder.encode_image(picture).map_err(|e: EncodingError| Error::Jpeg(e.to_string()))?;
         Ok(out)
     }
+}
+
+/// A small picture, 3 bytes for each point.
+pub struct Rgb {
+    pub width: u32,
+    pub height: u32,
+    pub data: Vec<u8>,
+}
+
+/// Reads a JPEG file, made smaller if it is wider than `max_width`.
+pub fn read_jpeg(file: &[u8], max_width: u32) -> Result<Rgb> {
+    let frame = Decoder::new(VideoCodec::Mjpeg, None)?
+        .decode(file)?
+        .ok_or_else(|| Error::Jpeg("no picture in it".into()))?;
+    let width = frame.width().min(max_width).max(1);
+    let height = (frame.height() * width / frame.width()).max(1);
+    let planes = frame.planes();
+    let interleaved = frame.chroma() == Chroma::Interleaved;
+    let mut data = Vec::with_capacity((width * height * 3) as usize);
+    for y in 0..height {
+        for x in 0..width {
+            // The nearest point: good enough for something small.
+            let at = |p: &Plane<'_>, step: u32, offset: u32| {
+                let (px, py) = (x * p.width / width, y * p.height / height);
+                f32::from(p.data[(py * p.stride + px * step + offset) as usize])
+            };
+            let luma = at(&planes[0], 1, 0);
+            let (cb, cr) = if interleaved {
+                (at(&planes[1], 2, 0), at(&planes[1], 2, 1))
+            } else {
+                (at(&planes[1], 1, 0), at(&planes[2], 1, 0))
+            };
+            let (cb, cr) = (cb - 128.0, cr - 128.0);
+            // A JPEG is always full range BT.601. Saturates.
+            data.push((luma + 1.402 * cr + 0.5) as u8);
+            data.push((luma - 0.344_136 * cb - 0.714_136 * cr + 0.5) as u8);
+            data.push((luma + 1.772 * cb + 0.5) as u8);
+        }
+    }
+    Ok(Rgb { width, height, data })
 }
 
 struct Picture<'a> {

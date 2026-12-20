@@ -1,5 +1,7 @@
+import { Section } from "nav.slint";
+import { Icons, OverVideo, Shape, Theme } from "theme.slint";
 import { Button, CheckBox, LineEdit, Palette, ScrollView, VerticalBox } from "std-widgets.slint";
-import { ChoiceBox, IconButton, Message, Notice } from "common.slint";
+import { ChoiceBox, IconButton, LongChoice, Message, Notice, PerPage } from "common.slint";
 import { Changes, DetailGroup, Schedule } from "details.slint";
 import { Copies } from "copies.slint";
 import { Raw } from "raw.slint";
@@ -8,16 +10,20 @@ import { Settings } from "settings.slint";
 import { Texts } from "texts.slint";
 import { AlarmEntry, ChannelEntry, Direction, Setup, Tile, Viewer } from "viewer.slint";
 
-export { Changes, Copies, Raw, Recordings, Schedule, Texts }
+export { Changes, Copies, Raw, Recordings, Schedule, Section, Texts }
 
 export enum Page { devices, form, scan, viewer, settings }
 
-export struct DeviceEntry {
+// A device or a view.
+export struct SavedEntry {
     id: string,
     name: string,
-    address: string,
-    // Reached also through the cloud.
-    cloud: bool,
+    // Where it is, or what it has.
+    note: string,
+    // How many a device has, as it told the last time. 0 if not known, or for a view.
+    channels: int,
+    // The last one seen of it. Empty if there is none.
+    picture: image,
 }
 
 // A device seen on the local network.
@@ -30,9 +36,22 @@ export struct FoundEntry {
     known: bool,
 }
 
+// Something to choose for a view, or the name of the device the next ones are from.
+export struct SourceEntry {
+    heading: bool,
+    text: string,
+    // Why a device has nothing to choose, if so.
+    note: string,
+    // Where it is in the view, from 1 on, or 0.
+    place: int,
+}
+
 export struct Form {
-    // Empty for a new device.
+    // Empty for a new one.
     id: string,
+    // Whether it is for a view. Only the name and the next one are then used.
+    view: bool,
+    per-page: int,
     // Empty for the default one. Only for a new device.
     driver: string,
     name: string,
@@ -48,55 +67,140 @@ export struct Form {
     cloud: string,
 }
 
-component DeviceRow inherits Rectangle {
-    in property <DeviceEntry> device;
+component Card inherits Rectangle {
+    in property <SavedEntry> entry;
+    // A recorder, or a camera by itself.
+    property <string> kind: root.entry.channels > 1 ? Icons.recorder : Icons.camera;
     in property <bool> busy;
     in property <bool> enabled;
     callback open;
     callback edit;
-    height: 60px;
-    border-radius: 6px;
-    background: touch.has-hover || root.busy ? #24282c : #181b1e;
+    border-radius: Theme.radius;
+    border-width: 1px;
+    border-color: touch.has-hover || root.busy ? Theme.accent : Theme.border;
+    background: Theme.surface;
     accessible-role: button;
-    accessible-label: root.device.name;
+    accessible-label: root.entry.name;
     accessible-action-default => { touch.clicked(); }
 
     touch := TouchArea {
         enabled: root.enabled;
         clicked => { root.open(); }
     }
+    Rectangle {
+        x: 1px;
+        y: 1px;
+        width: parent.width - 2px;
+        height: parent.height - 57px;
+        border-top-left-radius: Theme.radius - 1px;
+        border-top-right-radius: Theme.radius - 1px;
+        clip: true;
+        background: OverVideo.background;
+        if root.entry.picture.width > 0: Image {
+            width: 100%;
+            height: 100%;
+            source: root.entry.picture;
+            image-fit: cover;
+        }
+        if root.entry.picture.width == 0: Path {
+            width: 48px;
+            height: 48px;
+            viewbox-width: 24;
+            viewbox-height: 24;
+            stroke: OverVideo.text-soft;
+            stroke-width: 2px;
+            opacity: 0.5;
+            commands: root.kind;
+        }
+    }
     HorizontalLayout {
-        padding: 10px;
-        spacing: 10px;
+        y: parent.height - self.height;
+        height: 56px;
+        padding-left: 12px;
+        padding-right: 6px;
+        spacing: 6px;
+        if root.entry.channels > 0: VerticalLayout {
+            alignment: center;
+            padding-right: 4px;
+            Path {
+                width: 24px;
+                height: 24px;
+                viewbox-width: 24;
+                viewbox-height: 24;
+                stroke: Theme.text-soft;
+                stroke-width: 2px;
+                commands: root.kind;
+                accessible-role: image;
+                accessible-label: root.entry.channels > 1 ? @tr("Recorder") : @tr("Camera");
+            }
+        }
         VerticalLayout {
             horizontal-stretch: 1;
             alignment: center;
             Text {
-                text: root.device.name;
-                color: white;
+                text: root.entry.name;
+                color: Theme.text;
                 font-size: 15px;
                 overflow: elide;
             }
             Text {
-                text: root.busy ? @tr("Connecting…")
-                    : root.device.address == "" ? @tr("Through the cloud")
-                    : root.device.cloud ? @tr("{} · or through the cloud", root.device.address)
-                    : root.device.address;
-                color: #9aa4ad;
+                text: root.busy ? @tr("Connecting…") : root.entry.note;
+                color: root.busy ? Theme.accent : Theme.text-soft;
                 font-size: 12px;
                 overflow: elide;
             }
         }
-        Button {
-            text: @tr("Edit");
-            enabled: root.enabled;
-            clicked => { root.edit(); }
+        VerticalLayout {
+            alignment: center;
+            IconButton {
+                label: @tr("Edit");
+                icon: Icons.edit;
+                enabled: root.enabled;
+                clicked => { root.edit(); }
+            }
         }
     }
 }
 
-component DeviceList inherits VerticalBox {
-    in property <[DeviceEntry]> devices;
+component Tab inherits Rectangle {
+    in property <string> text;
+    in property <bool> current;
+    in property <bool> enabled;
+    callback clicked <=> touch.clicked;
+    height: 44px;
+    border-radius: Theme.small-radius;
+    background: touch.has-hover && !root.current ? Theme.raised : transparent;
+    accessible-role: tab;
+    accessible-label: root.text;
+    accessible-item-selected: root.current;
+    accessible-action-default => { touch.clicked(); }
+    touch := TouchArea { enabled: root.enabled; }
+    HorizontalLayout {
+        padding-left: 10px;
+        padding-right: 10px;
+        Text {
+            text: root.text;
+            color: root.current ? Theme.text : Theme.text-soft;
+            font-size: 18px;
+            vertical-alignment: center;
+            overflow: elide;
+        }
+    }
+    if root.current: Rectangle {
+        y: parent.height - 3px;
+        x: 10px;
+        width: parent.width - 20px;
+        height: 3px;
+        border-radius: 1.5px;
+        background: Theme.accent;
+    }
+}
+
+// What is saved: the devices, or the views of them.
+component SavedList inherits VerticalBox {
+    in-out property <bool> listing-views;
+    in property <bool> has-devices;
+    in property <[SavedEntry]> entries;
     in property <string> message;
     in property <bool> busy;
     in property <string> busy-id;
@@ -108,43 +212,67 @@ component DeviceList inherits VerticalBox {
 
     HorizontalLayout {
         spacing: 10px;
-        Text {
-            text: @tr("Devices");
-            color: white;
-            font-size: 20px;
-            vertical-alignment: center;
+        HorizontalLayout {
+            alignment: start;
             horizontal-stretch: 1;
+            Tab {
+                text: @tr("Devices");
+                current: !root.listing-views;
+                enabled: !root.busy;
+                clicked => { root.listing-views = false; }
+            }
+            Tab {
+                text: @tr("Views");
+                current: root.listing-views;
+                enabled: !root.busy;
+                clicked => { root.listing-views = true; }
+            }
         }
-        IconButton {
-            label: @tr("Settings");
-            icon: "M 3 6 L 13 6 M 17 6 L 21 6 M 15 4 A 2 2 0 0 1 15 8 A 2 2 0 0 1 15 4 M 3 12 L 6 12 M 10 12 L 21 12 M 8 10 A 2 2 0 0 1 8 14 A 2 2 0 0 1 8 10 M 3 18 L 13 18 M 17 18 L 21 18 M 15 16 A 2 2 0 0 1 15 20 A 2 2 0 0 1 15 16";
-            enabled: !root.busy;
-            clicked => { root.settings(); }
+        VerticalLayout {
+            alignment: center;
+            IconButton {
+                label: @tr("Settings");
+                icon: Icons.sliders;
+                enabled: !root.busy;
+                clicked => { root.settings(); }
+            }
         }
-        Button {
-            text: root.busy ? @tr("Cancel") : @tr("Add");
-            primary: !root.busy;
-            clicked => { if (root.busy) { root.cancel(); } else { root.add(); } }
+        VerticalLayout {
+            alignment: center;
+            Button {
+                text: root.busy ? @tr("Cancel") : @tr("Add");
+                primary: !root.busy;
+                enabled: root.busy || root.has-devices || !root.listing-views;
+                clicked => { if (root.busy) { root.cancel(); } else { root.add(); } }
+            }
         }
     }
     if root.message != "": Message { text: root.message; }
-    if root.devices.length == 0: Text {
-        text: @tr("No devices yet. Add your recorder to see its cameras.");
-        color: #9aa4ad;
+    if root.entries.length == 0: Text {
+        text: !root.listing-views ? @tr("No devices yet. Add your recorder to see its cameras.")
+            : root.has-devices ? @tr("No views yet. A view shows channels of any of your devices together, in the order you choose.")
+            : @tr("Add your devices first. A view shows channels of any of them together, in the order you choose.");
+        color: Theme.text-soft;
         wrap: word-wrap;
     }
-    ScrollView {
+    list := ScrollView {
         vertical-stretch: 1;
-        VerticalLayout {
-            alignment: start;
-            spacing: 6px;
-            for device in root.devices: DeviceRow {
-                device: device;
-                busy: root.busy && device.id == root.busy-id;
-                enabled: !root.busy;
-                open => { root.open(device.id); }
-                edit => { root.edit(device.id); }
-            }
+        property <length> gap: 12px;
+        property <int> columns: max(1, floor((self.visible-width + self.gap) / (260px + self.gap)));
+        property <length> card-width: (self.visible-width - self.gap * (self.columns - 1)) / self.columns;
+        property <length> card-height: self.card-width * 9 / 16 + 56px;
+        content-width: self.visible-width;
+        content-height: ceil(root.entries.length / self.columns) * (self.card-height + self.gap);
+        for entry[i] in root.entries: Card {
+            x: mod(i, list.columns) * (list.card-width + list.gap);
+            y: floor(i / list.columns) * (list.card-height + list.gap);
+            width: list.card-width;
+            height: list.card-height;
+            entry: entry;
+            busy: root.busy && entry.id == root.busy-id;
+            enabled: !root.busy;
+            open => { root.open(entry.id); }
+            edit => { root.edit(entry.id); }
         }
     }
 }
@@ -157,8 +285,8 @@ component FoundRow inherits Rectangle {
     height: 44px;
     border-radius: 6px;
     border-width: root.selected ? 2px : 0px;
-    border-color: #3d8bfd;
-    background: touch.has-hover ? #24282c : #181b1e;
+    border-color: Theme.accent;
+    background: touch.has-hover ? Theme.raised : Theme.surface;
     accessible-role: button;
     accessible-label: root.found.name + " " + root.found.address;
     accessible-action-default => { touch.clicked(); }
@@ -170,7 +298,7 @@ component FoundRow inherits Rectangle {
         spacing: 10px;
         Text {
             text: root.found.name != "" ? root.found.name : root.found.address;
-            color: white;
+            color: Theme.text;
             vertical-alignment: center;
             overflow: elide;
             horizontal-stretch: 1;
@@ -178,14 +306,114 @@ component FoundRow inherits Rectangle {
         Text {
             text: (root.found.name != "" ? root.found.address : "")
                 + (root.found.known ? "  " + @tr("Already added") : "");
-            color: #9aa4ad;
+            color: Theme.text-soft;
             font-size: 12px;
             vertical-alignment: center;
         }
     }
 }
 
-component DeviceForm inherits ScrollView {
+component FormButtons inherits VerticalLayout {
+    in property <bool> busy;
+    in property <bool> valid;
+    in property <bool> saved;
+    in property <string> message;
+    in property <string> save-text;
+    in property <string> remove-question;
+    callback save(/* then open */ bool);
+    callback remove;
+    callback cancel;
+    property <bool> confirming;
+    spacing: 8px;
+    if root.message != "": Message { text: root.message; }
+    Button {
+        text: root.busy ? @tr("Connecting…") : root.save-text;
+        primary: true;
+        enabled: !root.busy && root.valid;
+        clicked => { root.save(true); }
+    }
+    HorizontalLayout {
+        spacing: 8px;
+        Button {
+            text: @tr("Save");
+            enabled: !root.busy && root.valid;
+            clicked => { root.save(false); }
+        }
+        Button {
+            text: @tr("Cancel");
+            clicked => { root.cancel(); }
+        }
+    }
+    if root.saved: Button {
+        text: root.confirming ? root.remove-question : @tr("Remove");
+        enabled: !root.busy;
+        clicked => {
+            if (root.confirming) { root.remove(); } else { root.confirming = true; }
+        }
+    }
+}
+
+// What the forms have in common.
+component FormPage inherits Rectangle {
+    in property <string> title;
+    in property <bool> busy;
+    in property <bool> valid;
+    // Whether it is of something in the list, and so can be removed.
+    in property <bool> saved;
+    in property <string> message;
+    in property <string> save-text;
+    in property <string> remove-question;
+    callback save(/* then open */ bool);
+    callback remove;
+    callback cancel;
+    // The buttons stay in sight, unless that leaves too little for the rest.
+    property <bool> pinned: root.height >= 480px && body.preferred-height + 200px > root.height;
+    VerticalLayout {
+        ScrollView {
+            vertical-stretch: 1;
+            VerticalBox {
+                // Never wider than what can be seen: anything too long wraps instead.
+                width: parent.visible-width;
+                alignment: start;
+                body := VerticalLayout {
+                    spacing: 8px;
+                    Text {
+                        text: root.title;
+                        color: Theme.text;
+                        font-size: 20px;
+                    }
+                    @children
+                }
+                if !root.pinned: FormButtons {
+                    busy: root.busy;
+                    valid: root.valid;
+                    saved: root.saved;
+                    message: root.message;
+                    save-text: root.save-text;
+                    remove-question: root.remove-question;
+                    save(open) => { root.save(open); }
+                    remove => { root.remove(); }
+                    cancel => { root.cancel(); }
+                }
+            }
+        }
+        if root.pinned: VerticalBox {
+            FormButtons {
+                busy: root.busy;
+                valid: root.valid;
+                saved: root.saved;
+                message: root.message;
+                save-text: root.save-text;
+                remove-question: root.remove-question;
+                save(open) => { root.save(open); }
+                remove => { root.remove(); }
+                cancel => { root.cancel(); }
+            }
+        }
+    }
+}
+
+component DeviceForm inherits FormPage {
     in-out property <Form> form;
     in property <[string]> driver-ids;
     in property <[string]> driver-labels;
@@ -197,157 +425,193 @@ component DeviceForm inherits ScrollView {
     callback search;
     in property <bool> can-scan;
     callback scan;
-    in property <string> message;
-    in property <bool> busy;
-    callback save(/* then connect */ bool);
-    callback remove;
-    callback cancel;
-    property <bool> confirming;
-    property <bool> valid: root.form.host != "" || (root.form.use-cloud && root.form.cloud != "");
+    title: root.form.id == "" ? @tr("New device") : @tr("Edit device");
+    saved: root.form.id != "";
+    valid: root.form.host != "" || (root.form.use-cloud && root.form.cloud != "");
+    save-text: @tr("Save and connect");
+    remove-question: @tr("Remove it and its password?");
 
-    VerticalBox {
-        // Never wider than what can be seen: anything too long wraps instead.
-        width: root.visible-width;
-        alignment: start;
-        Text {
-            text: root.form.id == "" ? @tr("New device") : @tr("Edit device");
-            color: white;
-            font-size: 20px;
-        }
-        if root.form.id == "" && root.can-scan: Button {
-            text: @tr("Read the QR code of the device");
-            enabled: !root.busy;
-            clicked => { root.scan(); }
-        }
-        if root.form.id == "": VerticalLayout {
-            spacing: 6px;
-            HorizontalLayout {
-                spacing: 10px;
-                Text {
-                    text: root.searching ? @tr("Searching the local network…")
-                        : root.found.length > 0 ? @tr("On the local network")
-                        : @tr("No device answered on the local network. You can still type the address.");
-                    color: #9aa4ad;
-                    wrap: word-wrap;
-                    vertical-alignment: center;
-                    horizontal-stretch: 1;
-                }
-                Button {
-                    text: @tr("Search again");
-                    enabled: !root.searching && !root.busy;
-                    clicked => { root.search(); }
-                }
-            }
-            if root.search-error != "": Message { text: root.search-error; }
-            for found in root.found: FoundRow {
-                found: found;
-                enabled: !root.busy;
-                selected: found.address == root.form.host;
-                clicked => {
-                    root.choose-driver(found.driver);
-                    root.form.host = found.address;
-                    root.form.name = found.name;
-                    password-edit.focus();
-                }
-            }
-        }
-        if root.driver-labels.length > 1: VerticalLayout {
-            spacing: 6px;
-            Text { text: @tr("Protocol"); color: white; }
-            ChoiceBox {
-                model: root.driver-labels;
-                value: root.driver-choice;
-                enabled: !root.busy;
-                selected => { root.choose-driver(root.driver-ids[self.current-index]); }
-            }
-        }
-        host-edit := LineEdit {
-            placeholder-text: root.form.use-cloud ? @tr("Address on the local network (optional)") : @tr("Address, or address:port");
-            enabled: !root.busy;
-            text <=> root.form.host;
-            accepted => { name-edit.focus(); }
-        }
-        name-edit := LineEdit {
-            placeholder-text: @tr("Name (optional)");
-            enabled: !root.busy;
-            text <=> root.form.name;
-            accepted => { username-edit.focus(); }
-        }
-        username-edit := LineEdit {
-            placeholder-text: @tr("User");
-            enabled: !root.busy;
-            text <=> root.form.username;
-            accepted => { password-edit.focus(); }
-        }
-        password-edit := LineEdit {
-            placeholder-text: root.form.has-password && !root.form.password-edited
-                ? @tr("Password (unchanged)") : @tr("Password");
-            input-type: password;
-            enabled: !root.busy;
-            text <=> root.form.password;
-            edited => { root.form.password-edited = true; }
-            accepted => { if (root.valid) { root.save(true); } }
-        }
-        // The label of a check box does not wrap, and would widen the form past the window.
+    if root.form.id == "" && root.can-scan: Button {
+        text: @tr("Read the QR code of the device");
+        enabled: !root.busy;
+        clicked => { root.scan(); }
+    }
+    if root.form.id == "": VerticalLayout {
+        spacing: 6px;
         HorizontalLayout {
-            spacing: 4px;
-            CheckBox {
-                enabled: !root.busy;
-                checked <=> root.form.use-cloud;
-            }
+            spacing: 10px;
             Text {
-                text: @tr("Also through the XMEye cloud, away from the local network (experimental)");
-                color: root.busy ? #9aa4ad : Palette.foreground;
+                text: root.searching ? @tr("Searching the local network…")
+                    : root.found.length > 0 ? @tr("On the local network")
+                    : @tr("No device answered on the local network. You can still type the address.");
+                color: Theme.text-soft;
                 wrap: word-wrap;
                 vertical-alignment: center;
                 horizontal-stretch: 1;
-                TouchArea {
-                    enabled: !root.busy;
-                    mouse-cursor: pointer;
-                    clicked => { root.form.use-cloud = !root.form.use-cloud; }
-                }
+            }
+            Button {
+                text: @tr("Search again");
+                enabled: !root.searching && !root.busy;
+                clicked => { root.search(); }
             }
         }
-        if root.form.use-cloud: VerticalLayout {
-            spacing: 6px;
-            LineEdit {
-                placeholder-text: @tr("Cloud number (the serial number)");
-                enabled: !root.busy;
-                text <=> root.form.cloud;
-                accepted => { if (root.valid) { root.save(true); } }
+        if root.search-error != "": Message { text: root.search-error; }
+        for found in root.found: FoundRow {
+            found: found;
+            enabled: !root.busy;
+            selected: found.address == root.form.host;
+            clicked => {
+                root.choose-driver(found.driver);
+                root.form.host = found.address;
+                root.form.name = found.name;
+                password-edit.focus();
             }
+        }
+    }
+    if root.driver-labels.length > 1: VerticalLayout {
+        spacing: 6px;
+        Text { text: @tr("Protocol"); color: Theme.text; }
+        ChoiceBox {
+            accessible-label: @tr("Protocol");
+            model: root.driver-labels;
+            value: root.driver-choice;
+            enabled: !root.busy;
+            selected => { root.choose-driver(root.driver-ids[self.current-index]); }
+        }
+    }
+    host-edit := LineEdit {
+        placeholder-text: root.form.use-cloud ? @tr("Address on the local network (optional)") : @tr("Address, or address:port");
+        enabled: !root.busy;
+        text <=> root.form.host;
+        accepted => { name-edit.focus(); }
+    }
+    name-edit := LineEdit {
+        placeholder-text: @tr("Name (optional)");
+        enabled: !root.busy;
+        text <=> root.form.name;
+        accepted => { username-edit.focus(); }
+    }
+    username-edit := LineEdit {
+        placeholder-text: @tr("User");
+        enabled: !root.busy;
+        text <=> root.form.username;
+        accepted => { password-edit.focus(); }
+    }
+    password-edit := LineEdit {
+        placeholder-text: root.form.has-password && !root.form.password-edited
+            ? @tr("Password (unchanged)") : @tr("Password");
+        input-type: password;
+        enabled: !root.busy;
+        text <=> root.form.password;
+        edited => { root.form.password-edited = true; }
+        accepted => { if (root.valid) { root.save(true); } }
+    }
+    // The label of a check box does not wrap, and would widen the form past the window.
+    HorizontalLayout {
+        spacing: 4px;
+        CheckBox {
+            enabled: !root.busy;
+            checked <=> root.form.use-cloud;
+        }
+        Text {
+            text: @tr("Also through the XMEye cloud, away from the local network (experimental)");
+            color: root.busy ? Theme.text-soft : Palette.foreground;
+            wrap: word-wrap;
+            vertical-alignment: center;
+            horizontal-stretch: 1;
+            TouchArea {
+                enabled: !root.busy;
+                mouse-cursor: pointer;
+                clicked => { root.form.use-cloud = !root.form.use-cloud; }
+            }
+        }
+    }
+    if root.form.use-cloud: VerticalLayout {
+        spacing: 6px;
+        LineEdit {
+            placeholder-text: @tr("Cloud number (the serial number)");
+            enabled: !root.busy;
+            text <=> root.form.cloud;
+            accepted => { if (root.valid) { root.save(true); } }
+        }
+        Text {
+            text: root.form.cloud != "" && root.form.id != ""
+                ? @tr("Video then goes through the maker's servers, with no encryption, as on the local network. Use a strong password.")
+                : @tr("It is on the device's label, or connect once on the local network for it to be filled in. Video then goes through the maker's servers, with no encryption, as on the local network. Use a strong password.");
+            color: Theme.text-soft;
+            wrap: word-wrap;
+        }
+    }
+}
+
+component ViewForm inherits FormPage {
+    in-out property <Form> form;
+    in property <[SourceEntry]> sources;
+    in property <int> chosen;
+    callback choose(int);
+    title: root.form.id == "" ? @tr("New view") : @tr("Edit view");
+    saved: root.form.id != "";
+    valid: root.chosen > 0;
+    save-text: @tr("Save and open");
+    remove-question: @tr("Remove this view? The devices stay.");
+
+    LineEdit {
+        placeholder-text: @tr("Name (optional)");
+        enabled: !root.busy;
+        text <=> root.form.name;
+    }
+    PerPage {
+        enabled: !root.busy;
+        value: root.form.per-page;
+        chosen(n) => { root.form.per-page = n; }
+    }
+    Text {
+        text: @tr("Choose the channels in the order to show them. The order can be changed later by dragging.");
+        color: Theme.text-soft;
+        wrap: word-wrap;
+    }
+    for source[i] in root.sources: VerticalLayout {
+        if source.heading: HorizontalLayout {
+            padding-top: 10px;
+            spacing: 10px;
             Text {
-                text: root.form.cloud != "" && root.form.id != ""
-                    ? @tr("Video then goes through the maker's servers, with no encryption, as on the local network. Use a strong password.")
-                    : @tr("It is on the device's label, or connect once on the local network for it to be filled in. Video then goes through the maker's servers, with no encryption, as on the local network. Use a strong password.");
-                color: #9aa4ad;
+                text: source.text;
+                color: Theme.text;
+                font-size: 15px;
+                font-weight: 600;
+                overflow: elide;
+                horizontal-stretch: 1;
+            }
+            if source.note != "": Text {
+                text: source.note;
+                color: Theme.text-soft;
+                font-size: 12px;
+                vertical-alignment: center;
                 wrap: word-wrap;
             }
         }
-        if root.message != "": Message { text: root.message; }
-        Button {
-            text: root.busy ? @tr("Connecting…") : @tr("Save and connect");
-            primary: true;
-            enabled: !root.busy && root.valid;
-            clicked => { root.save(true); }
-        }
-        HorizontalLayout {
+        if !source.heading: HorizontalLayout {
+            height: Shape.wide ? 32px : 44px;
             spacing: 8px;
-            Button {
-                text: @tr("Save");
-                enabled: !root.busy && root.valid;
-                clicked => { root.save(false); }
+            LongChoice {
+                horizontal-stretch: 1;
+                text: source.text;
+                value: source.place > 0;
+                chosen => { root.choose(i); }
             }
-            Button {
-                text: @tr("Cancel");
-                clicked => { root.cancel(); }
-            }
-        }
-        if root.form.id != "": Button {
-            text: root.confirming ? @tr("Remove it and its password?") : @tr("Remove");
-            enabled: !root.busy;
-            clicked => {
-                if (root.confirming) { root.remove(); } else { root.confirming = true; }
+            if source.place > 0: VerticalLayout {
+                alignment: center;
+                Rectangle {
+                    width: 28px;
+                    height: 22px;
+                    border-radius: 11px;
+                    background: Theme.selection;
+                    Text {
+                        text: source.place;
+                        color: Theme.accent;
+                        font-size: 12px;
+                    }
+                }
             }
         }
     }
@@ -367,7 +631,7 @@ component ScanView inherits Rectangle {
         hint-text := Text {
             width: root.width - 24px;
             text: root.hint;
-            color: white;
+            color: Theme.text;
             font-size: 16px;
             horizontal-alignment: center;
             wrap: word-wrap;
@@ -377,7 +641,7 @@ component ScanView inherits Rectangle {
             Rectangle {
                 width: root.side;
                 height: root.side;
-                background: black;
+                background: OverVideo.background;
                 border-radius: 8px;
                 clip: true;
                 Image {
@@ -390,7 +654,7 @@ component ScanView inherits Rectangle {
                     height: 70%;
                     border-width: 2px;
                     border-radius: 12px;
-                    border-color: #ffffffb0;
+                    border-color: OverVideo.text.with-alpha(0.7);
                 }
             }
         }
@@ -409,19 +673,45 @@ export component Main inherits Window {
     callback back;
     callback back-key() -> bool;
 
-    in property <[DeviceEntry]> devices;
+    in property <[SavedEntry]> devices;
+    in property <[SavedEntry]> views;
+    // Which of the two lists is on screen.
+    in-out property <bool> listing-views;
+    // What the view in the form can have, and how many it has.
+    in property <[SourceEntry]> sources;
+    in property <int> chosen-sources;
+    callback choose-source(int);
+    // Some device of the open view connected.
+    callback members-changed;
     in-out property <Form> form;
     in property <string> message;
     in property <bool> busy;
-    // The saved device being opened, if any.
+    // What is being opened from the list, if anything.
     in property <string> busy-id;
-    callback add-device;
+    callback add;
     // Of the app.
     callback open-settings;
     in property <string> version;
     // Position in the list of languages, where the first is the system's.
     in property <int> language;
     callback set-language(int);
+    // The system's, light or dark.
+    in property <int> appearance;
+    callback set-appearance(int);
+    function show-appearance() {
+        Palette.color-scheme = root.appearance == 1 ? ColorScheme.light
+            : root.appearance == 2 ? ColorScheme.dark : ColorScheme.unknown;
+    }
+    changed appearance => { root.show-appearance(); }
+    // Whether to keep the last picture of each device.
+    in property <bool> previews;
+    callback set-wants-previews(bool);
+    // Whether the buttons over a picture come and go little by little.
+    in property <bool> fades: true;
+    callback set-wants-fades(bool);
+    // Whether the screen stays on while the window has the focus.
+    in property <bool> awake: true;
+    callback set-wants-awake(bool);
     // Drivers this build offers, for choosing the protocol of a new device.
     in property <[string]> driver-ids;
     in property <[string]> driver-labels;
@@ -437,16 +727,21 @@ export component Main inherits Window {
     callback scan;
     in property <image> scan-picture;
     in property <string> scan-hint;
-    callback edit-device(string);
-    callback open-device(string);
-    callback save-device(/* then connect */ bool);
-    callback remove-device;
+    // By id, a device or a view.
+    callback edit(string);
+    callback open(string);
+    // What is in the form.
+    callback save(/* then open */ bool);
+    callback remove;
 
     in property <string> device-name;
+    // Whether a view is open, and not a device.
+    in property <bool> view;
     // The cameras of the current page.
     in property <[Tile]> tiles;
     in property <Tile> focused;
-    // Index of the enlarged tile, or -1 for the plain grid.
+    // Index of the enlarged tile, or -1 for the plain grid. Past the last one if the
+    // enlarged camera is in another page.
     in property <int> enlarged: -1;
     // Where the enlarged camera is among all those shown.
     in property <int> position;
@@ -456,6 +751,8 @@ export component Main inherits Window {
     in property <int> pages: 1;
     // To the next or previous page or, if one is enlarged, camera.
     callback step(/* forward */ bool);
+    // To another page of the cameras beside the enlarged one.
+    callback browse(/* forward */ bool);
     // Nothing but pictures.
     in property <bool> immersive;
     callback set-immersive(bool);
@@ -526,44 +823,53 @@ export component Main inherits Window {
     // Why none are coming, if so.
     in property <string> alarm-problem;
     in property <bool> unseen-alarms;
-    in-out property <bool> showing-alarms;
-    callback open-alarm(/* channel */ int);
+    callback open-camera(/* channel */ int);
     // Also when the list is opened.
     callback alarms-changed;
-    changed showing-alarms => {
-        root.alarms-changed();
-        if (root.showing-alarms) { root.stop-all-moves(); }
-    }
+    // The streams told something new about the shape of the pictures.
+    callback shape-learned;
+
+    // What is open beside the pictures or, with little room, in their place.
+    in-out property <Section> section;
+    // To the list of devices, from anywhere.
+    callback leave;
 
     // Choosing and ordering cameras.
-    in-out property <bool> arranging;
     in property <[ChannelEntry]> channels;
     in property <int> per-page;
     callback toggle-channel(int);
     callback move-channel(int, /* later */ bool);
+    // Where another is, in the list or on screen.
+    callback place-channel(int, /* beside */ int, /* after it */ bool);
+    callback place-tile(/* from */ int, /* to the place of */ int);
     callback set-per-page(int);
 
     title: root.page == Page.viewer ? root.device-name + " - Caracal" : "Caracal";
     icon: @image-url("../../../assets/icon-256.png");
-    background: black;
+    background: root.page == Page.viewer && Shape.bare ? black : Theme.background;
     preferred-width: 1280px;
     preferred-height: 720px;
     min-width: 300px;
     min-height: 270px;
     init => {
-        Palette.color-scheme = ColorScheme.dark;
+        root.show-appearance();
+        root.show-shape();
         keys.focus();
     }
+    // From here on there is room for the pictures, the sections and a panel side by side.
+    property <bool> wide: root.width >= 840px && root.height >= 480px;
+    function show-shape() { Shape.wide = root.wide; }
+    changed wide => { root.show-shape(); }
     changed page => { keys.focus(); }
     // The editor had the focus, and is gone.
-    property <bool> editing: Changes.editing && root.arranging
+    property <bool> editing: Changes.editing && root.section == Section.channels
         && (root.configuring || root.showing-details);
     changed editing => { if (!root.editing) { keys.focus(); } }
     // What had the focus may be gone with the panel.
-    changed arranging => {
-        if (root.arranging) {
-            root.stop-all-moves();
-        } else {
+    changed section => {
+        root.alarms-changed();
+        if (root.section != Section.live) { root.stop-all-moves(); }
+        if (root.section != Section.channels) {
             root.configuring = false;
             root.showing-details = false;
             keys.focus();
@@ -576,13 +882,12 @@ export component Main inherits Window {
                 return accept;
             }
             if (root.page == Page.viewer && event.text == Key.F11) {
-                root.arranging = false;
-                root.showing-alarms = false;
+                root.section = Section.live;
                 root.set-immersive(!root.immersive);
                 return accept;
             }
             // The panel uses the arrows itself.
-            if (root.page == Page.viewer && !root.arranging) {
+            if (root.page == Page.viewer && root.section != Section.channels) {
                 if (event.text == Key.LeftArrow || event.text == Key.PageUp) {
                     root.step(false);
                     return accept;
@@ -611,7 +916,9 @@ export component Main inherits Window {
             height: root.height - root.safe-area-insets.top - root.safe-area-insets.bottom;
 
             if root.page == Page.viewer: Viewer {
+                fades: root.fades;
                 device-name: root.device-name;
+                view: root.view;
                 tiles: root.tiles;
                 focused: root.focused;
                 enlarged: root.enlarged;
@@ -622,13 +929,12 @@ export component Main inherits Window {
                 per-page: root.per-page;
                 immersive: root.immersive;
                 channels: root.channels;
-                arranging <=> root.arranging;
+                section <=> root.section;
                 has-alarms: root.has-alarms;
                 alarms: root.alarms;
                 alarm-problem: root.alarm-problem;
                 unseen-alarms: root.unseen-alarms;
-                showing-alarms <=> root.showing-alarms;
-                open-alarm(channel) => { root.open-alarm(channel); }
+                open-camera(channel) => { root.open-camera(channel); }
                 message: root.message;
                 sound: root.sound;
                 has-sound: root.has-sound;
@@ -661,23 +967,30 @@ export component Main inherits Window {
                 set-sound(on) => { root.set-sound(on); }
                 take-picture => { root.take-picture(); }
                 back => { root.back(); }
+                leave => { root.leave(); }
+                open-settings => { root.open-settings(); }
                 select(i) => { root.select(i); }
                 step(forward) => { root.step(forward); }
+                browse(forward) => { root.browse(forward); }
                 set-immersive(on) => { root.set-immersive(on); }
                 toggle-channel(i) => { root.toggle-channel(i); }
                 move-channel(i, later) => { root.move-channel(i, later); }
+                place-channel(i, beside, after) => { root.place-channel(i, beside, after); }
+                place-tile(from, to) => { root.place-tile(from, to); }
                 set-per-page(n) => { root.set-per-page(n); }
             }
-            if root.page == Page.devices: DeviceList {
-                width: min(parent.width, 560px);
+            if root.page == Page.devices: SavedList {
+                width: min(parent.width, 1200px);
                 height: parent.height;
-                devices: root.devices;
+                listing-views <=> root.listing-views;
+                has-devices: root.devices.length > 0;
+                entries: root.listing-views ? root.views : root.devices;
                 message: root.message;
                 busy: root.busy;
                 busy-id: root.busy-id;
-                open(id) => { root.open-device(id); }
-                edit(id) => { root.edit-device(id); }
-                add => { root.add-device(); }
+                open(id) => { root.open(id); }
+                edit(id) => { root.edit(id); }
+                add => { root.add(); }
                 cancel => { root.back(); }
                 settings => { root.open-settings(); }
             }
@@ -688,9 +1001,17 @@ export component Main inherits Window {
                 message: root.message;
                 language: root.language;
                 set-language(i) => { root.set-language(i); }
+                appearance: root.appearance;
+                set-appearance(i) => { root.set-appearance(i); }
+                previews: root.previews;
+                set-previews(wanted) => { root.set-wants-previews(wanted); }
+                fades: root.fades;
+                set-fades(wanted) => { root.set-wants-fades(wanted); }
+                awake: root.awake;
+                set-awake(wanted) => { root.set-wants-awake(wanted); }
                 back => { root.back(); }
             }
-            if root.page == Page.form: DeviceForm {
+            if root.page == Page.form && !root.form.view: DeviceForm {
                 width: min(parent.width, 400px);
                 height: parent.height;
                 form <=> root.form;
@@ -706,8 +1027,21 @@ export component Main inherits Window {
                 search => { root.search(); }
                 can-scan: root.can-scan;
                 scan => { root.scan(); }
-                save(connect) => { root.save-device(connect); }
-                remove => { root.remove-device(); }
+                save(connect) => { root.save(connect); }
+                remove => { root.remove(); }
+                cancel => { root.back(); }
+            }
+            if root.page == Page.form && root.form.view: ViewForm {
+                width: min(parent.width, 480px);
+                height: parent.height;
+                form <=> root.form;
+                message: root.message;
+                busy: root.busy;
+                sources: root.sources;
+                chosen: root.chosen-sources;
+                choose(i) => { root.choose-source(i); }
+                save(open) => { root.save(open); }
+                remove => { root.remove(); }
                 cancel => { root.back(); }
             }
             if root.page == Page.scan: ScanView {

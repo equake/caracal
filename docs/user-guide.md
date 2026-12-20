@@ -23,6 +23,26 @@ The search does not cross routers or VLANs; type the address in that case.
 Manual entry offers a protocol choice when the build includes more than one
 driver. Discovered devices and QR codes carry the driver that matched them.
 
+The list shows the last picture of each device, and whether it is a recorder or
+a camera by itself, going by how many channels it told the last time. The
+picture is taken from the first camera each time the device is opened, and kept
+in the folder `previews` next to `devices.json`, for this user only. It goes
+away with the device, and a choice in the settings keeps none.
+
+## Views
+
+Besides the devices, the list has views: channels of any of the devices
+together, in the order they are chosen. A view works as if it were a recorder,
+with the same screens: live pictures, events of its channels only, recordings,
+downloads and movement.
+
+A view keeps only which channels it has, their order and how many are shown per
+page. What is chosen for a camera, such as its model, stays with its device and
+is the same everywhere. A device that does not answer stops only its own
+channels. When a device is removed, the places of its channels stay vacant until
+others are chosen for them. To choose channels without connecting,
+`devices.json` has the names that each device told the last time.
+
 ## Live view and controls
 
 To skip the device list, set `CARACAL_HOST`, `CARACAL_USER` and
@@ -31,8 +51,31 @@ enlarged.
 
 Click a camera to enlarge it. Then the wheel or a pinch zooms, dragging moves
 the picture and a double click toggles the zoom. The arrow keys change page or
-camera, F11 is full screen and Esc goes back. The list button chooses, orders
-and pages the cameras of each device.
+camera, F11 is full screen and Esc goes back.
+
+The sections of a device are always in the same place: live, events, recordings
+and channels, where the cameras are chosen, ordered (by dragging the dots at
+their left, or with the arrows) and paged. With room to spare they are at the
+left and open beside the pictures, as on a computer or a tablet lying down. With
+less, as on a phone, they are at the bottom and take the whole screen. The mouse
+can also drag the pictures themselves to another place.
+
+Each device shows 6 cameras per page, or as many as chosen for it, up to 16: the
+arrows, or a finger to the side, go from one page to another. Beside an enlarged
+camera there are at most 6, with pages of their own, and only those on screen
+are asked of the device. What acts on the enlarged camera shows over its picture
+when the pointer moves, or just below it on a phone. It fades in and out, unless
+the settings say otherwise.
+
+Some cameras squeeze the small pictures. They are shown in 16:9 until the camera
+is enlarged for the first time, and from then on in the proportion of the large
+picture, which the app keeps for each channel. If the small pictures change
+size, the camera may be another one, and it starts over.
+
+While the window has the focus, or the app is on the screen of a phone, the
+screen stays on: there is neither screen saver nor automatic lock. The settings
+can turn that off. On Linux it takes a desktop that answers to
+`org.freedesktop.ScreenSaver`, such as GNOME and KDE.
 
 The enlarged camera can also be heard (speaker button or M) and photographed in
 full resolution (camera button or S). Pictures go to `Caracal` in the pictures
@@ -93,9 +136,10 @@ XMEye/Sofia devices only. They are not implemented for Dahua/Intelbras yet.
 
 ## Recordings
 
-With a camera enlarged, the clock button shows what the device recorded from
-it: a calendar with the days that have recordings, and for the chosen day a
-timeline (blue continuous, orange motion, red sensor) and the list of files.
+"Recordings" shows what the device recorded from the enlarged camera, or lets
+you choose one: a calendar with the days that have recordings, open on today,
+and for the chosen day a timeline (blue continuous, orange motion, red sensor)
+and the list of files.
 
 A file plays in the place of the live picture, with pause, 10 seconds back or
 forward and 1× to 8×, and the next file follows. Under it, the timeline of the
@@ -127,7 +171,7 @@ pending.
 ## Events
 
 While a device is open, a camera with something going on gets an orange outline
-that says what it is, and the bell lists the latest events. Click one to see its
+that says what it is, and "Events" lists the latest ones. Click one to see its
 recording from 5 seconds before, or use the button beside it to see the camera
 live.
 
@@ -136,10 +180,10 @@ stays. The device does the detecting, so it has to be set up there. Hidden
 cameras do not count, and nothing is received while the app is closed or, on
 Android, in the background.
 
-## Language
+## Language and appearance
 
 The interface is in English and Portuguese, after the system or as chosen in the
-settings (the sliders above the list of devices).
+settings ("Settings"), which also choose between light and dark.
 
 To add a language, copy `crates/ui/lang/pt/LC_MESSAGES/nvr-ui.po`, translate it
 and add its name to `crates/ui/ui/settings.slint` and

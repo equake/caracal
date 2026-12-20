@@ -6,7 +6,8 @@ use std::rc::Rc;
 use std::sync::Arc;
 
 use nvr_core::{
-    Camera, CameraSetup, Diagonals, Layout, Models, Registry, SavedDevice, Secrets, weak_password,
+    Appearance, Camera, CameraSetup, Diagonals, Layout, Models, Registry, SavedDevice, SavedView,
+    Secrets, weak_password,
 };
 use nvr_device::{Changed, Credentials, Device, Driver, Endpoint, Error, Found};
 use slint::{ComponentHandle, JoinHandle, ModelRc, SharedString, VecModel, Weak};
@@ -17,10 +18,14 @@ use crate::player::Player;
 
 mod copies;
 mod downloads;
+mod previews;
 mod raw;
 mod recordings;
 mod scan;
-use crate::{Changes, DeviceEntry, Form, FoundEntry, Main, Page, Platform, Texts, language};
+mod views;
+use crate::{
+    Changes, Form, FoundEntry, Main, Page, Platform, SavedEntry, Section, Texts, language,
+};
 
 const DEFAULT_USER: &str = "admin";
 
@@ -34,7 +39,7 @@ pub struct Devices {
     typed: RefCell<HashMap<String, String>>,
     /// Counts user actions: whatever was waiting for an older one is discarded.
     epoch: Cell<u64>,
-    /// The id of the saved device being watched.
+    /// The id of the saved device or view being watched.
     current: RefCell<Option<String>>,
     /// The search of the local network, while the form for a new device is open.
     search: RefCell<Option<JoinHandle<()>>>,
@@ -44,6 +49,9 @@ pub struct Devices {
     raw: RefCell<raw::RawState>,
     recordings: RefCell<recordings::RecordingState>,
     downloads: RefCell<downloads::DownloadState>,
+    /// The pictures of the devices, by id. Empty while one is read, or if there is none.
+    previews: RefCell<HashMap<String, slint::Image>>,
+    views: RefCell<views::ViewState>,
 }
 
 impl Devices {
@@ -52,15 +60,16 @@ impl Devices {
         let chosen = registry.as_ref().ok().and_then(Registry::language);
         language::select(chosen);
         window.set_language(language::position(chosen));
+        let appearance = registry.as_ref().ok().and_then(Registry::appearance);
+        window.set_appearance(match appearance {
+            None => 0,
+            Some(Appearance::Light) => 1,
+            Some(Appearance::Dark) => 2,
+        });
         window.set_version(env!("CARGO_PKG_VERSION").into());
         let driver_ids: Vec<SharedString> =
             platform.drivers.iter().map(|d| SharedString::from(d.id())).collect();
-        let driver_labels: Vec<SharedString> = {
-            let texts = window.global::<Texts>();
-            platform.drivers.iter().map(|d| texts.invoke_driver_name(d.id().into())).collect()
-        };
         window.set_driver_ids(ModelRc::new(VecModel::from(driver_ids)));
-        window.set_driver_labels(ModelRc::new(VecModel::from(driver_labels)));
         let registry = registry.map_err(|e| {
             let e = format!("{}: {e}", platform.registry.display());
             window.global::<Texts>().invoke_cannot_read(e.into()).to_string()
@@ -82,12 +91,15 @@ impl Devices {
             raw: RefCell::default(),
             recordings: RefCell::default(),
             downloads: RefCell::default(),
+            previews: RefCell::default(),
+            views: RefCell::default(),
         });
         this.attach_recordings(window);
         this.attach_downloads(window);
         this.attach_copies(window);
         this.attach_raw(window);
         this.attach_scan(window);
+        this.attach_views(window);
         this.show_list(window);
 
         let on = |action: fn(&Rc<Self>, &Main)| {
@@ -99,11 +111,15 @@ impl Devices {
             }
         };
         window.on_back(on(Self::back));
+        window.on_leave(on(Self::leave));
         window.on_back_key({
             let this = this.clone();
             move || this.back_key()
         });
-        window.on_add_device(on(|this, window| {
+        window.on_add(on(|this, window| {
+            if window.get_listing_views() {
+                return this.edit_view(window, SavedView::default());
+            }
             let form = Form { username: DEFAULT_USER.into(), ..Default::default() };
             this.show_form(window, form, "");
             this.search(window);
@@ -131,6 +147,26 @@ impl Devices {
             let this = this.clone();
             move |i| this.set_language(i)
         });
+        window.on_set_appearance({
+            let this = this.clone();
+            move |i| this.set_appearance(i)
+        });
+        window.set_previews(this.registry.borrow().as_ref().is_ok_and(Registry::previews));
+        window.on_set_wants_previews({
+            let this = this.clone();
+            move |wanted| this.set_previews(wanted)
+        });
+        this.name_drivers(window);
+        window.set_awake(this.wants_awake());
+        window.on_set_wants_awake({
+            let this = this.clone();
+            move |wanted| this.set_awake(wanted)
+        });
+        window.set_fades(this.wants_fades());
+        window.on_set_wants_fades({
+            let this = this.clone();
+            move |wanted| this.set_fades(wanted)
+        });
         window.on_toggle_channel({
             let this = this.clone();
             move |i| {
@@ -150,6 +186,9 @@ impl Devices {
             }
         });
         window.on_open_details(on(|this, window| {
+            if let Some(view) = this.current_view() {
+                return this.edit_view(window, view);
+            }
             this.player.borrow_mut().open_details(window);
             this.open_copies(window);
             this.open_raw(window);
@@ -192,6 +231,19 @@ impl Devices {
             let this = this.clone();
             move |own| this.configure(|camera, told, models| camera.set_own(told, models, own))
         });
+        window.on_shape_learned({
+            let this = this.clone();
+            move || {
+                let (layout, models) = {
+                    let player = this.player.borrow();
+                    (player.layout().clone(), player.models().clone())
+                };
+                // Nothing the user did.
+                if let Err(e) = this.save_layout(layout, models) {
+                    log::warn!("could not keep the shape of the picture: {e}");
+                }
+            }
+        });
         window.on_set_moving({
             let this = this.clone();
             move |open| {
@@ -211,24 +263,49 @@ impl Devices {
                 })
             }
         });
+        window.on_place_channel({
+            let this = this.clone();
+            move |i, beside, after| {
+                this.arrange(|layout, ids| {
+                    if let (Some(id), Some(beside)) = (at(ids, i), at(ids, beside)) {
+                        layout.place(ids, id, beside, after);
+                    }
+                })
+            }
+        });
+        window.on_place_tile({
+            let this = this.clone();
+            move |from, to| {
+                let (id, beside) = {
+                    let player = this.player.borrow();
+                    (player.tile_id(from), player.tile_id(to))
+                };
+                if let (Some(id), Some(beside)) = (id, beside) {
+                    this.arrange(|layout, ids| layout.place(ids, id, beside, to > from));
+                }
+            }
+        });
         window.on_set_per_page({
             let this = this.clone();
             move |n| this.arrange(|layout, _| layout.per_page = u16::try_from(n).unwrap_or(0))
         });
-        window.on_remove_device(on(Self::remove));
-        let on_id = |action: fn(Rc<Self>, SavedDevice)| {
+        window.on_remove(on(Self::remove));
+        window.on_open(with_id(&this, |this, _, saved| match saved {
+            Saved::Device(device) => this.spawn(|t, e| t.open_saved(device, e)),
+            Saved::View(view) => this.spawn(|t, e| t.open_view(view, e)),
+        }));
+        window.on_edit(with_id(&this, |this, window, saved| match saved {
+            Saved::Device(device) => this.spawn(|t, e| t.edit(device, e)),
+            Saved::View(view) => this.edit_view(window, view),
+        }));
+        window.on_save({
             let this = this.clone();
-            move |id: SharedString| {
-                if let Some(device) = this.find(&id) {
-                    action(this.clone(), device);
+            move |connect| match this.window.upgrade() {
+                Some(window) if window.get_form().view => {
+                    this.spawn(|t, e| t.save_view(connect, e))
                 }
+                _ => this.spawn(|t, e| t.save(connect, e)),
             }
-        };
-        window.on_open_device(on_id(|this, device| this.spawn(|t, e| t.open_saved(device, e))));
-        window.on_edit_device(on_id(|this, device| this.spawn(|t, e| t.edit(device, e))));
-        window.on_save_device({
-            let this = this.clone();
-            move |connect| this.spawn(|t, e| t.save(connect, e))
         });
         this
     }
@@ -270,7 +347,7 @@ impl Devices {
 
     fn find(&self, id: &str) -> Option<SavedDevice> {
         let registry = self.registry.borrow();
-        registry.as_ref().ok()?.devices().iter().find(|d| d.id == id).cloned()
+        registry.as_ref().ok()?.device(id).cloned()
     }
 
     /// Whether there was somewhere to go back to. If not, Android leaves the app.
@@ -290,13 +367,14 @@ impl Devices {
         match window.get_page() {
             Page::Viewer if window.get_configuring() => window.set_configuring(false),
             Page::Viewer if window.get_showing_details() => window.set_showing_details(false),
-            Page::Viewer if window.get_arranging() => window.set_arranging(false),
-            Page::Viewer if window.get_showing_alarms() => window.set_showing_alarms(false),
+            Page::Viewer if matches!(window.get_section(), Section::Channels | Section::Events) => {
+                window.set_section(Section::Live);
+            }
             Page::Viewer if window.global::<crate::Recordings>().get_cutting() => {
                 window.global::<crate::Recordings>().set_cutting(false);
             }
-            Page::Viewer if window.global::<crate::Recordings>().get_showing() => {
-                window.global::<crate::Recordings>().set_showing(false);
+            Page::Viewer if window.get_section() != Section::Live => {
+                window.set_section(Section::Live);
             }
             Page::Viewer if self.player.borrow().replay().is_some() => {
                 self.player.borrow_mut().set_replay(window, None);
@@ -307,24 +385,32 @@ impl Devices {
             Page::Viewer if window.get_enlarged() >= 0 && !self.player.borrow().single() => {
                 self.player.borrow_mut().select(window, None);
             }
-            Page::Viewer => {
-                self.player.borrow_mut().close(window);
-                *self.current.borrow_mut() = None;
-                self.show_list(window);
-            }
+            Page::Viewer => self.leave(window),
             // The first step back only gives up connecting.
             Page::Form if was_busy => {}
-            Page::Form => {
-                window.set_message("".into());
-                self.show_list(window);
-            }
+            Page::Form => self.leave_form(window),
             Page::Scan => self.leave_scan(window),
             Page::Settings => {
                 window.set_message("".into());
-                self.show_list(window);
+                // Back to the pictures, if it was opened from there.
+                if self.player.borrow().device().is_some() {
+                    window.set_page(Page::Viewer);
+                } else {
+                    self.show_list(window);
+                }
             }
             Page::Devices => {}
         }
+    }
+
+    /// Closes the device that is open, whatever is on screen.
+    fn leave(self: &Rc<Self>, window: &Main) {
+        crate::set_immersive(window, &self.player, false);
+        self.player.borrow_mut().close(window);
+        *self.current.borrow_mut() = None;
+        self.close_view();
+        window.set_message("".into());
+        self.show_list(window);
     }
 
     fn set_language(&self, position: i32) {
@@ -332,13 +418,55 @@ impl Devices {
         let chosen = language::at(position);
         language::select(chosen.as_deref());
         window.set_language(position);
-        let labels: Vec<SharedString> = {
-            let texts = window.global::<Texts>();
-            self.platform.drivers.iter().map(|d| texts.invoke_driver_name(d.id().into())).collect()
+        self.name_drivers(&window);
+        self.keep(&window, |registry| registry.save_language(chosen));
+    }
+
+    /// In the language of the app.
+    fn name_drivers(&self, window: &Main) {
+        let texts = window.global::<Texts>();
+        let name = |d: &Arc<dyn Driver>| texts.invoke_driver_name(d.id().into());
+        let names = self.platform.drivers.iter().map(name);
+        window.set_driver_labels(ModelRc::new(VecModel::from_iter(names)));
+    }
+
+    fn set_appearance(&self, position: i32) {
+        let Some(window) = self.window.upgrade() else { return };
+        window.set_appearance(position);
+        let chosen = match position {
+            1 => Some(Appearance::Light),
+            2 => Some(Appearance::Dark),
+            _ => None,
         };
-        window.set_driver_labels(ModelRc::new(VecModel::from(labels)));
+        self.keep(&window, |registry| registry.save_appearance(chosen));
+    }
+
+    fn wants_awake(&self) -> bool {
+        self.registry.borrow().as_ref().map_or(true, Registry::awake)
+    }
+
+    fn set_awake(&self, wanted: bool) {
+        let Some(window) = self.window.upgrade() else { return };
+        self.keep(&window, |registry| registry.save_awake(wanted));
+        // As saved, if it was.
+        window.set_awake(self.wants_awake());
+    }
+
+    fn wants_fades(&self) -> bool {
+        self.registry.borrow().as_ref().map_or(true, Registry::fades)
+    }
+
+    fn set_fades(&self, wanted: bool) {
+        let Some(window) = self.window.upgrade() else { return };
+        self.keep(&window, |registry| registry.save_fades(wanted));
+        // As saved, if it was.
+        window.set_fades(self.wants_fades());
+    }
+
+    /// Saves a setting of the app, or tells why not.
+    fn keep(&self, window: &Main, save: impl FnOnce(&mut Registry) -> std::io::Result<()>) {
         let result = match self.registry.borrow_mut().as_mut() {
-            Ok(registry) => registry.save_language(chosen).map_err(|e| {
+            Ok(registry) => save(registry).map_err(|e| {
                 window.global::<Texts>().invoke_cannot_save(e.to_string().into()).to_string()
             }),
             Err(e) => Err(e.clone()),
@@ -371,6 +499,8 @@ impl Devices {
         changes.set_saving(true);
 
         let (folder, whose) = self.backups(&window);
+        // Where they are looked for, also if it was changed from a view.
+        let whose = self.owner(change.channel).unwrap_or(whose);
         let run = self.platform.runtime.spawn({
             let (device, change) = (device.clone(), change.clone());
             async move {
@@ -447,19 +577,18 @@ impl Devices {
         change(&mut layout, &mut models);
         player.change(&window, layout.clone(), models.clone());
 
-        let saved = self.current.borrow().as_ref().and_then(|id| self.find(id));
-        let mut registry = self.registry.borrow_mut();
-        let Ok(registry) = registry.as_mut() else { return };
-        let mut result = Ok(());
-        if *registry.models() != models {
-            result = registry.save_models(models);
-        }
-        if let Some(device) = saved.filter(|d| d.layout != layout) {
-            result = result.and(registry.save(SavedDevice { layout, ..device }).map(drop));
-        }
+        let result = self.save_layout(layout, models);
         let cannot_save =
             |e: std::io::Error| window.global::<Texts>().invoke_cannot_save(e.to_string().into());
         window.set_message(result.err().map(cannot_save).unwrap_or_default());
+    }
+
+    /// Of the device or view that is open.
+    fn save_layout(&self, layout: Layout, models: Models) -> std::io::Result<()> {
+        let mut registry = self.registry.borrow_mut();
+        let Ok(registry) = registry.as_mut() else { return Ok(()) };
+        let id = self.current.borrow().clone().unwrap_or_default();
+        registry.save_layout(&id, layout, models)
     }
 
     /// Lists the devices on the local network that the user can add.
@@ -631,7 +760,8 @@ impl Devices {
             name => name.to_owned(),
         };
         let username = form.username.trim().to_owned();
-        let layout = old.map(|old| old.layout.clone()).unwrap_or_default();
+        let (layout, channels) =
+            old.map(|old| (old.layout.clone(), old.channels.clone())).unwrap_or_default();
         let mut device = SavedDevice {
             id: form.id.as_str().into(),
             name,
@@ -642,6 +772,7 @@ impl Devices {
             cloud: Some(cloud).filter(|c| !c.is_empty()),
             use_cloud,
             layout,
+            channels,
         };
         device.id = registry
             .save(device.clone())
@@ -650,14 +781,19 @@ impl Devices {
     }
 
     fn remove(self: &Rc<Self>, window: &Main) {
-        let id = window.get_form().id.to_string();
+        let Form { id, view, .. } = window.get_form();
+        let id = id.to_string();
         if let Ok(registry) = self.registry.borrow_mut().as_mut()
             && let Err(e) = registry.remove(&id)
         {
             let e = e.to_string().into();
             return window.set_message(window.global::<Texts>().invoke_cannot_remove(e));
         }
+        if view {
+            return self.forget_view(window, &id);
+        }
         self.typed.borrow_mut().remove(&id);
+        self.forget_preview(&id);
         window.set_message("".into());
         self.show_list(window);
         self.spawn(|this, epoch| async move {
@@ -676,22 +812,15 @@ impl Devices {
         password: String,
         epoch: u64,
     ) -> Option<()> {
-        let driver = self.platform.drivers.iter().find(|d| d.id() == device.driver).cloned();
-        let Some(driver) = driver else {
+        let Some(driver) = self.driver(&device) else {
             self.fail(window, &window.global::<Texts>().invoke_unknown_driver());
             return None;
         };
         window.set_busy(true);
         window.set_weak_password(weak_password(&password));
-        let endpoint = Endpoint {
-            host: device.host.clone(),
-            port: device.port,
-            credentials: Credentials { username: device.username.clone(), password },
-            cloud: Registry::cloud_of(&device),
-        };
-        match self.connect(driver, endpoint, epoch).await? {
+        match self.connect(driver, endpoint(&device, password), epoch).await? {
             Ok(connected) => {
-                self.show_device(window, connected, Some(&device), &device.name, None);
+                self.show_device(window, connected, Some(&device.id), &device.name, None);
             }
             Err(e @ Error::Auth) if window.get_page() == Page::Devices => {
                 self.show_form(window, form(&device, true), &e.to_string());
@@ -699,6 +828,10 @@ impl Devices {
             Err(e) => self.fail(window, &language::problem(&window.global::<Texts>(), &e)),
         }
         Some(())
+    }
+
+    fn driver(&self, device: &SavedDevice) -> Option<Arc<dyn Driver>> {
+        self.platform.drivers.iter().find(|d| d.id() == device.driver).cloned()
     }
 
     async fn connect(
@@ -740,29 +873,28 @@ impl Devices {
         window.set_message(message.into());
     }
 
+    /// `id` is that of the saved device or view, if it is one.
     fn show_device(
-        &self,
+        self: &Rc<Self>,
         window: &Main,
         device: Arc<dyn Device>,
-        saved: Option<&SavedDevice>,
+        id: Option<&str>,
         name: &str,
         focus: Option<usize>,
     ) {
-        let layout = saved.map(|s| s.layout.clone()).unwrap_or_default();
-        // Kept for the user to turn the cloud on, without having to find the number.
-        if let Some(saved) = saved
-            && saved.cloud.is_none()
-            && let Some(cloud) = device.info().cloud_id.clone()
-            && let Ok(registry) = self.registry.borrow_mut().as_mut()
-            && let Err(e) = registry.save(SavedDevice { cloud: Some(cloud), ..saved.clone() })
-        {
-            log::warn!("could not keep the cloud id: {e}");
-        }
-        let registry = self.registry.borrow();
-        let models = registry.as_ref().map(|r| r.models().clone()).unwrap_or_default();
+        let id = id.unwrap_or_default();
+        self.learn(id, &*device);
+        let (layout, models, view) = match &*self.registry.borrow() {
+            Ok(r) => (r.layout(id), r.models().clone(), r.view(id).is_some()),
+            Err(_) => Default::default(),
+        };
+        window.set_view(view);
         self.player.borrow_mut().open(window, device, layout, models, focus);
         self.reset_recordings(window);
-        *self.current.borrow_mut() = saved.map(|s| s.id.clone());
+        *self.current.borrow_mut() = Some(id.to_owned()).filter(|id| !id.is_empty());
+        if !id.is_empty() {
+            self.want_preview(id.to_owned());
+        }
         window.set_message("".into());
         window.set_device_name(name.into());
         self.stop_search();
@@ -794,7 +926,7 @@ impl Devices {
     }
 
     /// Leaves the message alone, for the caller to choose.
-    fn show_list(&self, window: &Main) {
+    fn show_list(self: &Rc<Self>, window: &Main) {
         self.stop_search();
         // Also drops a typed password.
         window.set_form(Form::default());
@@ -803,16 +935,60 @@ impl Devices {
         window.set_page(Page::Devices);
     }
 
-    fn refresh_list(&self, window: &Main) {
+    fn refresh_list(self: &Rc<Self>, window: &Main) {
         let registry = self.registry.borrow();
-        let devices = registry.as_ref().map(Registry::devices).unwrap_or_default();
-        let entry = |d: &SavedDevice| DeviceEntry {
-            id: d.id.as_str().into(),
-            name: d.name.as_str().into(),
-            address: join_port(&d.host, d.port).into(),
-            cloud: d.use_cloud,
+        let texts = window.global::<Texts>();
+        let entry = |id: &str, name: &str, note: SharedString, channels: usize| SavedEntry {
+            id: id.into(),
+            name: name.into(),
+            note,
+            channels: channels as i32,
+            picture: self.preview(id),
         };
-        window.set_devices(ModelRc::new(VecModel::from_iter(devices.iter().map(entry))));
+        let devices = registry.as_ref().map(Registry::devices).unwrap_or_default();
+        let devices = devices.iter().map(|d| {
+            let address = join_port(&d.host, d.port).into();
+            let note = match (d.host.is_empty(), d.use_cloud) {
+                (true, _) => texts.invoke_through_cloud(),
+                (_, true) => texts.invoke_or_through_cloud(address),
+                _ => address,
+            };
+            entry(&d.id, &d.name, note, d.channels.len())
+        });
+        window.set_devices(ModelRc::new(VecModel::from_iter(devices)));
+        let views = registry.as_ref().map(Registry::views).unwrap_or_default();
+        let views = views.iter().map(|v| entry(&v.id, &v.name, self.view_note(&texts, v), 0));
+        window.set_views(ModelRc::new(VecModel::from_iter(views)));
+    }
+}
+
+/// What the list has.
+enum Saved {
+    Device(SavedDevice),
+    View(SavedView),
+}
+
+/// A callback about something in the list, by its id.
+fn with_id(
+    this: &Rc<Devices>,
+    action: fn(&Rc<Devices>, &Main, Saved),
+) -> impl Fn(SharedString) + 'static {
+    let this = this.clone();
+    move |id| {
+        let saved = this.find(&id).map(Saved::Device);
+        let saved = saved.or_else(|| this.find_view(&id).map(Saved::View));
+        if let (Some(window), Some(saved)) = (this.window.upgrade(), saved) {
+            action(&this, &window, saved);
+        }
+    }
+}
+
+fn endpoint(device: &SavedDevice, password: String) -> Endpoint {
+    Endpoint {
+        host: device.host.clone(),
+        port: device.port,
+        credentials: Credentials { username: device.username.clone(), password },
+        cloud: Registry::cloud_of(device),
     }
 }
 
@@ -1254,6 +1430,7 @@ mod tests {
         drivers: Vec<Arc<dyn Driver>>,
     ) -> Main {
         let window = Main::new().unwrap();
+        window.window().set_size(slint::LogicalSize::new(1280.0, 720.0));
         let dirty = Arc::new(AtomicBool::new(false));
         let player = Player::new(rt.handle().clone(), dirty, &window);
         let platform = Platform {
@@ -1269,6 +1446,7 @@ mod tests {
             },
             camera: Some(Arc::new(FakeCamera)),
             full_screen: None,
+            keep_awake: None,
         };
         let player = Rc::new(RefCell::new(player));
         crate::connect_viewer(&window, &player, platform.save_picture.clone());
@@ -1325,6 +1503,117 @@ mod tests {
         assert_eq!(level(&view), 3.0);
     }
 
+    /// The same sections with a lot of room and with little, from the size of the window.
+    async fn sections(w: &Main) {
+        use i_slint_backend_testing::ElementHandle;
+        // Not the words in them.
+        let count = |label: &str| {
+            let button = |e: &ElementHandle| {
+                e.accessible_role() == Some(i_slint_backend_testing::AccessibleRole::Button)
+            };
+            ElementHandle::find_by_accessible_label(w, label).filter(button).count()
+        };
+        let press = |label: &str| {
+            let found = ElementHandle::find_by_accessible_label(w, label).next();
+            found.unwrap().invoke_accessible_default_action();
+        };
+        let size = |width: f32, height: f32| {
+            w.window().set_size(slint::LogicalSize::new(width, height));
+        };
+        for (width, height, wide) in
+            [(1280., 720., true), (1024., 768., true), (400., 850., false), (850., 400., false)]
+        {
+            size(width, height);
+            // Only the rail goes to the devices.
+            until("the layout", || (count("Devices") == 1) == wide).await;
+            for label in ["Live", "Recordings", "Channels", "Settings", "Full screen"] {
+                assert_eq!(count(label), 1, "{label} at {width}x{height}");
+            }
+            press("Channels");
+            assert!(w.get_section() == Section::Channels);
+            press("Recordings");
+            assert!(w.get_section() == Section::Recordings && w.get_enlarged() < 0);
+            until("the cameras to choose", || count("Recordings of Cam 2") == 1).await;
+            press("Recordings of Cam 2");
+            assert_eq!(w.get_focused().name, "Cam 2");
+            until("its recordings", || count("Previous month") == 1).await;
+            // The settings of the app, and back to where it was.
+            press("Settings");
+            assert!(w.get_page() == Page::Settings);
+            assert!(w.invoke_back_key() && w.get_page() == Page::Viewer);
+            assert!(w.get_section() == Section::Recordings);
+            until("the section", || count("Live") == 1).await;
+            press("Live");
+            assert!(w.get_section() == Section::Live && w.get_enlarged() >= 0);
+            until("what acts on the camera", || count("Take a picture") == 1).await;
+            // Once more, for all the cameras.
+            until("the section again", || count("Live") == 1).await;
+            press("Live");
+            assert!(w.get_enlarged() < 0);
+        }
+        size(1280., 720.);
+        until("the layout", || count("Devices") == 1).await;
+    }
+
+    /// Reorders the cameras with the mouse, and puts them back.
+    async fn drags(w: &Main) {
+        use i_slint_backend_testing::ElementHandle;
+        use slint::platform::{PointerEventButton, WindowEvent};
+        let names = || w.get_tiles().iter().map(|t| t.name.to_string()).collect::<Vec<_>>();
+        let order = || w.get_channels().iter().map(|c| c.name.to_string()).collect::<Vec<_>>();
+        let button = PointerEventButton::Left;
+        let send = |event| w.window().dispatch_event(event);
+        let drag = |from: slint::LogicalPosition, to: slint::LogicalPosition| {
+            send(WindowEvent::PointerMoved { position: from });
+            send(WindowEvent::PointerPressed { position: from, button });
+            for part in [0.3, 0.7, 1.0] {
+                let x = from.x + (to.x - from.x) * part;
+                let y = from.y + (to.y - from.y) * part;
+                send(WindowEvent::PointerMoved { position: slint::LogicalPosition::new(x, y) });
+            }
+            send(WindowEvent::PointerReleased { position: to, button });
+        };
+        let middle = |label: &str| {
+            let found = ElementHandle::find_by_accessible_label(w, label).next().unwrap();
+            let (at, size) = (found.absolute_position(), found.size());
+            slint::LogicalPosition::new(at.x + size.width / 2.0, at.y + size.height / 2.0)
+        };
+        // In the list, by the handle at the left of the row.
+        let start = order();
+        let section = w.get_section();
+        w.set_section(Section::Channels);
+        until("the list", || {
+            ElementHandle::find_by_accessible_label(w, "Settings of Cam 0").next().is_some()
+        })
+        .await;
+        let panel = w.window().size().width as f32 - 360.0;
+        let handle = |name: &str, down: f32| {
+            let y = middle(&format!("Settings of {name}")).y + down;
+            slint::LogicalPosition::new(panel + 24.0, y)
+        };
+        drag(handle(&start[0], 0.0), handle(&start[2], 12.0));
+        let moved = [&start[1], &start[2], &start[0]];
+        assert_eq!(order().iter().take(3).collect::<Vec<_>>(), moved);
+        until("the new order", || {
+            middle(&format!("Settings of {}", start[0])).y
+                > middle(&format!("Settings of {}", start[2])).y
+        })
+        .await;
+        drag(handle(&start[0], 0.0), handle(&start[1], -12.0));
+        assert_eq!(order(), start);
+        w.set_section(Section::Live);
+        // On screen, the picture itself. It is not enlarged by that.
+        let start = names();
+        until("the pictures", || middle(&start[0]).x < middle(&start[1]).x).await;
+        drag(middle(&start[0]), middle(&start[1]));
+        assert_eq!(names()[..2], [start[1].clone(), start[0].clone()]);
+        assert!(w.get_enlarged() < 0);
+        until("the new places", || middle(&start[1]).x < middle(&start[0]).x).await;
+        drag(middle(&start[0]), middle(&start[1]));
+        assert_eq!(names(), start);
+        w.set_section(section);
+    }
+
     /// The keys work with the panel open, and after closing it.
     async fn keys(w: &Main) {
         use slint::platform::{Key, WindowEvent};
@@ -1336,11 +1625,11 @@ mod tests {
         };
         send(WindowEvent::WindowActiveChanged(true));
         for closing in [Key::F11, Key::Escape] {
-            w.set_arranging(true);
+            w.set_section(Section::Channels);
             // Moves the focus into the panel.
             press(Key::Tab);
             press(closing);
-            assert!(!w.get_arranging());
+            assert!(w.get_section() == Section::Live);
             // Lets the change handlers run.
             tokio::task::yield_now().await;
             until("keys", || {
@@ -1354,9 +1643,9 @@ mod tests {
             }
             assert!(!w.get_immersive());
         }
-        w.set_arranging(true);
+        w.set_section(Section::Channels);
         press(Key::F11);
-        assert!(w.get_immersive() && !w.get_arranging());
+        assert!(w.get_immersive() && w.get_section() == Section::Live);
         // The arrow goes back to all the cameras, still in full screen.
         let arrow = || {
             i_slint_backend_testing::ElementHandle::find_by_accessible_label(
@@ -1452,11 +1741,13 @@ mod tests {
     async fn details(w: &Main) {
         let value = || w.get_details().row_data(0)?.rows.row_data(0).map(|r| r.value);
         assert!(!w.get_weak_password());
-        w.set_arranging(true);
+        w.set_section(Section::Channels);
         w.invoke_open_details();
         until("device", || !w.get_reading_details()).await;
         assert_eq!(value().unwrap(), "1 d 1 h");
-        assert!(w.invoke_back_key() && !w.get_showing_details() && w.get_arranging());
+        assert!(
+            w.invoke_back_key() && !w.get_showing_details() && w.get_section() == Section::Channels
+        );
         // An answer that comes late must not show up in the place of another.
         w.invoke_configure(0);
         assert!(w.get_reading_details() && value().is_none());
@@ -1467,7 +1758,7 @@ mod tests {
         until("problem", || !w.get_reading_details()).await;
         assert!(value().is_none());
         assert_eq!(w.get_details_problem(), "The device takes too long to answer");
-        w.set_arranging(false);
+        w.set_section(Section::Live);
     }
 
     /// Changes the name of a camera in the device.
@@ -1478,7 +1769,7 @@ mod tests {
         let changes = w.global::<Changes>();
         let finished = || !changes.get_saving() && !w.get_reading_details();
         *NAME.lock().unwrap() = "Cam 4".into();
-        w.set_arranging(true);
+        w.set_section(Section::Channels);
         w.invoke_configure(4);
         until("the pencil", || find("Change Name").is_some()).await;
         press("Change Name");
@@ -1578,7 +1869,7 @@ mod tests {
         press("Back to the list");
         assert!(!raw.get_showing());
         w.set_showing_details(false);
-        w.set_arranging(false);
+        w.set_section(Section::Live);
         w.set_notice("".into());
     }
 
@@ -1595,7 +1886,7 @@ mod tests {
         until("the bell", || find("New events").is_some()).await;
         find("New events").unwrap().invoke_accessible_default_action();
         until("list", || find("Cam 4 Motion").is_some()).await;
-        until("seen", || w.get_showing_alarms() && !w.get_unseen_alarms()).await;
+        until("seen", || w.get_section() == Section::Events && !w.get_unseen_alarms()).await;
         assert_eq!(w.get_alarms().row_count(), 1, "the other camera is hidden");
         assert_eq!(w.get_alarm_problem(), "");
         find("Cam 4 Motion").unwrap().invoke_accessible_default_action();
@@ -1608,12 +1899,12 @@ mod tests {
         assert_eq!(recordings.get_track().row_count(), 2);
         assert!(recordings.get_now() < 0.0, "no day chosen in the calendar");
         // Or the camera as it is now.
-        w.set_showing_alarms(true);
+        w.set_section(Section::Events);
         until("the live button", || find("See the camera live").is_some()).await;
         find("See the camera live").unwrap().invoke_accessible_default_action();
         until("live", || !recordings.get_replaying()).await;
-        w.set_showing_alarms(true);
-        assert!(w.invoke_back_key() && !w.get_showing_alarms());
+        w.set_section(Section::Events);
+        assert!(w.invoke_back_key() && w.get_section() == Section::Live);
         w.invoke_select(-1);
         assert_eq!(w.get_tiles().row_data(0).unwrap().alarm, "Motion");
         w.invoke_step(false);
@@ -1626,11 +1917,15 @@ mod tests {
         let find = |label: &str| ElementHandle::find_by_accessible_label(w, label).next();
         let recordings = w.global::<crate::Recordings>();
         // By its place in the device.
-        w.invoke_open_alarm(4);
+        w.invoke_open_camera(4);
         assert!(w.get_enlarged() >= 0);
         until("the button", || find("Recordings").is_some()).await;
         find("Recordings").unwrap().invoke_accessible_default_action();
-        assert!(recordings.get_showing());
+        assert!(w.get_section() == Section::Recordings);
+        let today = chrono::Local::now().date_naive();
+        let today = chrono::Datelike::day(&today) as i32;
+        until("today", || recordings.get_day() == today).await;
+        until("the files of today", || !recordings.get_reading()).await;
         until("the marks", || recordings.get_recorded().row_count() > 0).await;
         assert!(recordings.get_recorded().row_data(1).unwrap(), "the 2nd");
         assert!(!recordings.get_recorded().row_data(0).unwrap());
@@ -1670,6 +1965,43 @@ mod tests {
         assert!(find("Next motion").is_some());
         recordings.invoke_motion(false);
         assert!(clock().ends_with(" 12:00:00"), "{}", clock());
+        // With nothing else on screen, the bar stays for as long as the pointer is over it.
+        w.set_immersive(true);
+        until("the bar", || find("Full screen").is_none() && find("Play").is_some()).await;
+        let play = find("Play").unwrap();
+        let (at, size) = (play.absolute_position(), play.size());
+        let position =
+            slint::LogicalPosition::new(at.x + size.width / 2.0, at.y + size.height / 2.0);
+        let button = slint::platform::PointerEventButton::Left;
+        let send = |event| w.window().dispatch_event(event);
+        send(slint::platform::WindowEvent::PointerMoved { position });
+        let (tx, rx) = tokio::sync::oneshot::channel();
+        slint::Timer::single_shot(Duration::from_millis(3300), move || {
+            let _ = tx.send(());
+        });
+        rx.await.unwrap();
+        for _ in 0..2 {
+            let before = recordings.get_paused();
+            send(slint::platform::WindowEvent::PointerPressed { position, button });
+            send(slint::platform::WindowEvent::PointerReleased { position, button });
+            assert_ne!(recordings.get_paused(), before);
+        }
+        // Away from it, what is over the picture fades out, and comes back with the pointer.
+        let aside = |x| slint::platform::WindowEvent::PointerMoved {
+            position: slint::LogicalPosition::new(x, position.y / 2.0),
+        };
+        send(aside(position.x));
+        assert!(find("Leave full screen").is_some());
+        let (tx, rx) = tokio::sync::oneshot::channel();
+        slint::Timer::single_shot(Duration::from_millis(3100), move || {
+            let _ = tx.send(());
+        });
+        rx.await.unwrap();
+        until("nothing over the picture", || find("Back to all cameras").is_none()).await;
+        send(aside(position.x + 5.0));
+        until("the buttons again", || find("Back to all cameras").is_some()).await;
+        w.set_immersive(false);
+        until("the sections", || find("Recordings").is_some()).await;
         // A clip: 30 seconds at first, then to what is shown.
         find("Download a clip").unwrap().invoke_accessible_default_action();
         assert!(recordings.get_cutting());
@@ -1696,7 +2028,7 @@ mod tests {
         // The calendar goes elsewhere, what plays does not.
         find("Previous month").unwrap().invoke_accessible_default_action();
         assert!(recordings.get_now() < 0.0 && recordings.get_track_now() > 0.0);
-        assert!(w.invoke_back_key() && !recordings.get_showing());
+        assert!(w.invoke_back_key() && w.get_section() == Section::Live);
         assert!(w.invoke_back_key() && !recordings.get_replaying(), "back to live");
         assert_eq!(recordings.get_playing(), -1);
         w.invoke_select(-1);
@@ -1704,7 +2036,7 @@ mod tests {
 
     async fn reads_codes(w: &Main) {
         assert!(w.get_can_scan());
-        w.invoke_add_device();
+        w.invoke_add();
         w.set_form(Form { name: "Gate".into(), ..w.get_form() });
         w.invoke_scan();
         assert_eq!(w.get_page(), Page::Scan);
@@ -1758,14 +2090,14 @@ mod tests {
         reads_codes(&w).await;
 
         // A wrong password keeps the form open, editing the device just saved.
-        w.invoke_add_device();
+        w.invoke_add();
         w.set_form(Form { host: "10.0.0.1:8000".into(), ..w.get_form() });
         type_password(&w, "wrong");
-        w.invoke_save_device(true);
+        w.invoke_save(true);
         until("rejection", || idle() && w.get_message() != "").await;
         assert!(w.get_page() == Page::Form);
         type_password(&w, "right");
-        w.invoke_save_device(true);
+        w.invoke_save(true);
         until("viewer", || w.get_page() == Page::Viewer).await;
         assert_eq!(w.get_form().password, "", "the password must not linger");
         w.invoke_back();
@@ -1784,7 +2116,7 @@ mod tests {
         assert!(w.invoke_back_key() && w.get_page() == Page::Devices);
 
         // The form for a new device lists those on the network, saved or not.
-        w.invoke_add_device();
+        w.invoke_add();
         assert!(w.get_searching());
         until("found", || w.get_found().row_count() == 2).await;
         let found: Vec<_> = w.get_found().iter().collect();
@@ -1803,28 +2135,58 @@ mod tests {
         // Another session: the vault has the password, and renaming keeps it.
         let w = start(rt, &file, &vault);
         let id = w.get_devices().row_data(0).unwrap().id;
-        w.invoke_edit_device(id.clone());
+        w.invoke_edit(id.clone());
         until("form", || w.get_page() == Page::Form).await;
         assert!(w.get_form().has_password && w.get_form().password.is_empty());
         w.set_form(Form { name: "Home".into(), ..w.get_form() });
-        w.invoke_save_device(false);
+        w.invoke_save(false);
         until("list", || w.get_page() == Page::Devices).await;
         assert_eq!(w.get_devices().row_data(0).unwrap().name, "Home");
+
+        // The last picture of the device, until they are not wanted or it is removed.
+        let previews = dir.join("previews");
+        let width = |w: &Main| w.get_devices().row_data(0).unwrap().picture.size().width;
+        assert_eq!(width(&w), 0);
+        let picture = include_bytes!("../../media/tests/data/red.mjpeg");
+        nvr_core::save_preview(&previews, &id, picture).unwrap();
+        let w = start(rt, &file, &vault);
+        until("the picture", || width(&w) > 0).await;
+        assert!(w.get_previews());
+        assert!(w.get_fades() && w.get_awake());
+        w.invoke_set_wants_fades(false);
+        w.invoke_set_wants_awake(false);
+        w.invoke_set_wants_previews(false);
+        assert!(!w.get_previews() && width(&w) == 0 && !previews.exists());
+        let w = start(rt, &file, &vault);
+        assert!(!w.get_previews());
+        assert!(!w.get_fades() && !w.get_awake());
+        w.invoke_set_wants_awake(true);
+        assert!(w.get_awake());
+        w.invoke_set_wants_fades(true);
+        assert!(w.get_fades());
+        w.invoke_set_wants_previews(true);
+        nvr_core::save_preview(&previews, &id, picture).unwrap();
         assert_eq!(vault.entries.lock().unwrap()[id.as_str()], "right");
-        w.invoke_open_device(id.clone());
+        w.invoke_open(id.clone());
         until("viewer", || w.get_page() == Page::Viewer).await;
         w.invoke_back();
 
         // Choosing, ordering and paging cameras, which is remembered.
         let names = |w: &Main| w.get_tiles().iter().map(|t| t.name.to_string()).collect::<Vec<_>>();
-        w.invoke_open_device(id.clone());
+        w.invoke_open(id.clone());
         until("viewer", || w.get_page() == Page::Viewer).await;
-        w.set_arranging(true);
+        w.set_section(Section::Channels);
+        assert_eq!(w.get_per_page(), 6, "until another size is chosen");
         w.invoke_toggle_channel(1);
         w.invoke_move_channel(5, false);
         w.invoke_set_per_page(4);
         assert_eq!(names(&w), ["Cam 0", "Cam 2", "Cam 3", "Cam 5"]);
-        assert!(w.invoke_back_key() && !w.get_arranging() && w.get_page() == Page::Viewer);
+        drags(&w).await;
+        assert_eq!(names(&w), ["Cam 0", "Cam 2", "Cam 3", "Cam 5"]);
+        assert!(
+            w.invoke_back_key() && w.get_section() == Section::Live && w.get_page() == Page::Viewer
+        );
+        sections(&w).await;
         keys(&w).await;
         assert_eq!((names(&w).len(), w.get_page_number()), (4, 0));
         w.invoke_step(true);
@@ -1837,6 +2199,14 @@ mod tests {
         w.invoke_step(false);
         assert_eq!((w.get_enlarged(), w.get_position(), w.get_page_number()), (3, 3, 0));
         assert_eq!(w.get_focused().name, "Cam 5");
+        // The others have pages of their own, and the enlarged one stays.
+        w.invoke_browse(true);
+        assert_eq!((names(&w), w.get_enlarged()), (vec!["Cam 4".to_owned()], 1));
+        assert_eq!((w.get_position(), w.get_focused().name.as_str()), (3, "Cam 5"));
+        w.invoke_browse(true);
+        assert_eq!(w.get_page_number(), 1, "that was the last page");
+        w.invoke_browse(false);
+        assert_eq!((names(&w).len(), w.get_enlarged(), w.get_page_number()), (4, 3, 0));
         motors(&w).await;
         zoom(&w);
         w.invoke_back();
@@ -1844,11 +2214,12 @@ mod tests {
         w.invoke_back();
 
         let w = start(rt, &file, &vault);
-        w.invoke_edit_device(id.clone());
+        w.invoke_edit(id.clone());
         until("form", || w.get_page() == Page::Form).await;
-        w.invoke_save_device(true);
+        w.invoke_save(true);
         until("viewer", || w.get_page() == Page::Viewer).await;
         assert_eq!(names(&w), ["Cam 0", "Cam 2", "Cam 3", "Cam 5"]);
+        assert_eq!(w.get_per_page(), 4);
         alarms(&w).await;
         details(&w).await;
         changes(&w, dir).await;
@@ -1868,20 +2239,22 @@ mod tests {
         assert_eq!((w.get_shown(), w.get_enlarged()), (1, 0));
         w.invoke_select(-1);
         assert_eq!(w.get_enlarged(), 0);
-        w.invoke_back();
-        assert!(w.get_page() == Page::Devices);
+        // To the list at once, whatever is open.
+        w.set_section(Section::Channels);
+        w.invoke_leave();
+        assert!(w.get_page() == Page::Devices && w.get_section() == Section::Live);
 
         // Without a vault the password is asked for, and lasts for the session.
         let broken = Arc::new(FakeVault { broken: true, ..Default::default() });
         let b = start(rt, &file, &broken);
-        b.invoke_open_device(id.clone());
+        b.invoke_open(id.clone());
         until("form", || b.get_page() == Page::Form).await;
         type_password(&b, "right");
         for _ in 0..2 {
             if b.get_page() == Page::Form {
-                b.invoke_save_device(true);
+                b.invoke_save(true);
             } else {
-                b.invoke_open_device(id.clone());
+                b.invoke_open(id.clone());
             }
             until("viewer", || b.get_page() == Page::Viewer).await;
             b.invoke_back();
@@ -1890,26 +2263,132 @@ mod tests {
         // Going back gives up a connection that hangs.
         vault.set(&id, "slow").unwrap();
         let w = start(rt, &file, &vault);
-        w.invoke_open_device(id.clone());
+        w.invoke_open(id.clone());
         until("busy", || w.get_busy()).await;
         w.invoke_back();
         assert!(!w.get_busy() && w.get_page() == Page::Devices);
 
-        w.invoke_edit_device(id.clone());
+        w.invoke_edit(id.clone());
         until("form", || w.get_page() == Page::Form).await;
-        w.invoke_remove_device();
+        w.invoke_remove();
         until("vault entry gone", || vault.entries.lock().unwrap().is_empty()).await;
         assert_eq!(w.get_devices().row_count(), 0);
+        assert_eq!(walk(&previews).len(), 0);
 
         // A file that cannot be read is reported and never overwritten.
         std::fs::write(&file, "{oops").unwrap();
         let w = start(rt, &file, &vault);
         assert_ne!(w.get_message(), "");
-        w.invoke_add_device();
+        w.invoke_add();
         w.set_form(Form { host: "10.0.0.2".into(), ..w.get_form() });
-        w.invoke_save_device(false);
+        w.invoke_save(false);
         until("error", || w.get_message() != "").await;
         assert_eq!(std::fs::read_to_string(&file).unwrap(), "{oops");
+    }
+
+    /// Channels of two devices as if they were of one, with the same screens.
+    async fn views(rt: &tokio::runtime::Runtime, dir: &Path) {
+        let file = dir.join("devices.json");
+        let vault = Arc::new(FakeVault::default());
+        let w = start(rt, &file, &vault);
+        for (name, password) in [("Home", "right"), ("Shop", "right")] {
+            w.invoke_add();
+            let host = format!("{name}.lan").into();
+            w.set_form(Form { name: name.into(), host, ..w.get_form() });
+            type_password(&w, password);
+            w.invoke_save(false);
+            until("the list", || w.get_page() == Page::Devices).await;
+        }
+        let id = |w: &Main, i| w.get_devices().row_data(i).unwrap().id;
+        let (home, shop) = (id(&w, 0), id(&w, 1));
+        let channels = |w: &Main| w.get_devices().row_data(0).unwrap().channels;
+        assert_eq!(channels(&w), 0, "nobody asked yet");
+
+        // The channels of devices never opened are asked for.
+        w.set_listing_views(true);
+        w.invoke_add();
+        assert!(w.get_page() == Page::Form && w.get_form().view);
+        let sources = || w.get_sources().iter().collect::<Vec<_>>();
+        until("the channels", || sources().len() == 14).await;
+        assert!(
+            sources()[0].heading && sources()[0].text == "Home" && sources()[0].note.is_empty()
+        );
+        // In the order they are chosen. The last one is not wanted after all.
+        for row in [8 + 5, 1 + 4, 1, 8, 8] {
+            w.invoke_choose_source(row);
+        }
+        let places = || sources().iter().map(|s| s.place).collect::<Vec<_>>();
+        assert_eq!(places(), [0, 3, 0, 0, 0, 2, 0, 0, 0, 0, 0, 0, 0, 1]);
+        w.set_form(Form { name: "Doors".into(), per_page: 4, ..w.get_form() });
+        w.invoke_save(true);
+        until("the view", || w.get_page() == Page::Viewer).await;
+        assert!(w.get_view() && w.get_device_name() == "Doors" && w.get_per_page() == 4);
+        let names = |w: &Main| w.get_tiles().iter().map(|t| t.name.to_string()).collect::<Vec<_>>();
+        assert_eq!(names(&w), ["Cam 5 · Shop", "Cam 4 · Home", "Cam 0 · Home"]);
+
+        // Events and recordings come from each one. Nobody asks for pictures in tests.
+        until("events", || w.get_alarms().row_count() > 0).await;
+        assert_eq!(w.get_alarms().row_count(), 1, "the other cameras are not here");
+        assert_eq!(w.get_alarms().row_data(0).unwrap().name, "Cam 4 · Home");
+        w.invoke_select(0);
+        until("what the camera told", || w.get_can_move()).await;
+        w.invoke_open_camera(1);
+        let find = |label: &str| {
+            i_slint_backend_testing::ElementHandle::find_by_accessible_label(&w, label).next()
+        };
+        until("the button", || find("Recordings").is_some()).await;
+        find("Recordings").unwrap().invoke_accessible_default_action();
+        let recordings = w.global::<crate::Recordings>();
+        until("the recorded days", || recordings.get_recorded().row_count() > 0).await;
+        w.set_section(Section::Channels);
+        // What is chosen for a camera is for its device.
+        w.invoke_configure(1);
+        w.invoke_set_model("Bullet".into());
+        w.invoke_move_channel(2, false);
+        let order = ["Cam 5 · Shop", "Cam 0 · Home", "Cam 4 · Home"];
+        assert_eq!(names(&w), order);
+        w.invoke_select(-1);
+        w.invoke_leave();
+        assert!(w.get_page() == Page::Devices && w.get_listing_views());
+        assert_eq!(channels(&w), 6);
+        let entry = w.get_views().row_data(0).unwrap();
+        assert_eq!((entry.name.as_str(), entry.note.as_str()), ("Doors", "Channels: 3"));
+        w.invoke_open(home.clone());
+        until("the device", || w.get_page() == Page::Viewer).await;
+        assert!(!w.get_view() && names(&w)[..2] == ["Cam 0", "Cam 1"]);
+        w.invoke_configure(4);
+        assert_eq!(w.get_setup().model, "Bullet");
+        w.invoke_leave();
+
+        // Without one of the devices, its place is vacant and the others stay where they are.
+        w.invoke_edit(shop);
+        until("the form", || w.get_page() == Page::Form).await;
+        w.invoke_remove();
+        until("the list", || w.get_page() == Page::Devices).await;
+        assert_eq!(w.get_views().row_data(0).unwrap().note, "Channels: 2 · vacant: 1");
+        let w = start(rt, &file, &vault);
+        let view = w.get_views().row_data(0).unwrap().id;
+        w.invoke_open(view.clone());
+        until("the view again", || w.get_page() == Page::Viewer).await;
+        assert_eq!(names(&w), ["Cam 5", order[1], order[2]]);
+        // The same button that tells about a device goes to the form, and back.
+        w.invoke_open_details();
+        assert!(w.get_page() == Page::Form && w.get_form().name == "Doors");
+        assert!(w.invoke_back_key() && w.get_page() == Page::Viewer);
+        w.invoke_open_details();
+        let sources = || w.get_sources().iter().collect::<Vec<_>>();
+        assert_eq!((sources()[0].text.as_str(), sources()[1].text.as_str()), ("Vacant", "Cam 5"));
+        assert_eq!((sources()[1].place, sources().len()), (1, 9));
+        // The next one takes the vacant place.
+        w.invoke_choose_source(2 + 3);
+        assert_eq!((sources().len(), sources()[1 + 2].place), (7, 1));
+        w.invoke_save(true);
+        until("the view once more", || names(&w) == ["Cam 2 · Home", order[1], order[2]]).await;
+        w.invoke_open_details();
+        w.invoke_remove();
+        assert!(w.get_page() == Page::Devices && w.get_views().row_count() == 0);
+        assert_eq!((w.get_devices().row_count(), id(&w, 0)), (1, home));
+        assert_eq!(vault.entries.lock().unwrap().len(), 1);
     }
 
     #[test]
@@ -1919,6 +2398,7 @@ mod tests {
         slint::spawn_local(async move {
             let rt = tokio::runtime::Runtime::new().unwrap();
             scenario(&rt, dir.path()).await;
+            views(&rt, &dir.path().join("views")).await;
             chooses_protocol(&rt).await;
             rt.shutdown_background();
             slint::quit_event_loop().unwrap();
@@ -1941,7 +2421,7 @@ mod tests {
         assert_eq!(ids, ["fake", "other"]);
         let labels: Vec<_> = w.get_driver_labels().iter().map(|s| s.to_string()).collect();
         assert_eq!(labels, ["fake", "other"]);
-        w.invoke_add_device();
+        w.invoke_add();
         assert_eq!(w.get_page(), Page::Form);
         assert_eq!(w.get_form().driver, "fake");
         w.invoke_choose_driver("other".into());
@@ -1952,7 +2432,7 @@ mod tests {
             password_edited: true,
             ..w.get_form()
         });
-        w.invoke_save_device(true);
+        w.invoke_save(true);
         until("viewer", || w.get_page() == Page::Viewer).await;
         let saved = std::fs::read_to_string(&file).unwrap();
         assert!(saved.contains("\"driver\": \"other\""), "{saved}");

@@ -375,11 +375,10 @@ impl Devices {
         let device = self.player.borrow().device();
         let recordings = window.global::<Recordings>();
         recordings.set_can(device.is_some_and(|d| d.recordings().is_some()));
-        recordings.set_showing(false);
         *self.recordings.borrow_mut() = RecordingState::default();
     }
 
-    /// For the enlarged camera, from this month.
+    /// For the enlarged camera, from today.
     fn open_recordings(self: &Rc<Self>) {
         let channel = self.player.borrow().enlarged_channel().map(|c| c.id);
         if let Some(window) = self.window.upgrade() {
@@ -416,9 +415,7 @@ impl Devices {
             self.sync_day(&window);
         }
         self.show_month();
-        if let Some(day) = played {
-            self.choose_day(day.day.into());
-        }
+        self.choose_day(played.map_or(today.day() as i32, |d| d.day.into()));
     }
 
     fn step_month(self: &Rc<Self>, forward: bool) {

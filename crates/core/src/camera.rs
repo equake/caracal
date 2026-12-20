@@ -42,9 +42,26 @@ pub struct Camera {
     pub own: Option<CameraSetup>,
     /// Whether the controls that move it are open.
     pub open: bool,
+    /// Width and height of its main stream, as last seen. Not a choice, but just as lasting:
+    /// the smaller stream is shown in the same proportion.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub shape: Option<(u32, u32)>,
+    /// Size of its smaller stream. Once it changes, it may be another camera.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub small: Option<(u32, u32)>,
 }
 
 impl Camera {
+    /// Takes the size of the smaller stream. If it is another one, forgets the shape, unless
+    /// that was `confirmed` since the stream last came. Returns whether anything changed.
+    pub fn note_small(&mut self, size: (u32, u32), confirmed: bool) -> bool {
+        let before = self.small.replace(size);
+        if before.is_some_and(|b| b != size) && !confirmed {
+            self.shape = None;
+        }
+        before != Some(size)
+    }
+
     /// `told` is the model according to the device.
     pub fn model<'a>(&'a self, told: Option<&'a str>) -> Option<&'a str> {
         self.model.as_deref().or(told).filter(|m| !m.is_empty())
@@ -86,6 +103,19 @@ impl Camera {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn another_camera_has_another_shape() {
+        let wide = Some((1920, 1080));
+        let mut camera = Camera { shape: wide, ..Default::default() };
+        assert!(camera.note_small((704, 480), false));
+        assert!(!camera.note_small((704, 480), false));
+        assert_eq!(camera.shape, wide, "still the same one");
+        assert!(camera.note_small((640, 480), true));
+        assert_eq!(camera.shape, wide, "seen in the new one");
+        assert!(camera.note_small((704, 576), false));
+        assert_eq!((camera.shape, camera.small), (None, Some((704, 576))));
+    }
 
     #[test]
     fn cameras_share_the_setup_of_their_model() {

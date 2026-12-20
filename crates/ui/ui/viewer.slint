@@ -1,11 +1,13 @@
 // The pictures of a connected device.
 
+import { Icons, OverVideo, Shape, Theme } from "theme.slint";
 import { Button, CheckBox, ComboBox, LineEdit, ListView, ScrollView } from "std-widgets.slint";
 import { Changes, DetailGroup, DetailList, Restart } from "details.slint";
 import { CopyPanel, Copies } from "copies.slint";
 import { OpenRaw, Raw, RawEditor } from "raw.slint";
+import { BottomBar, Dot, Rail, Section } from "nav.slint";
 import { PlaybackBar, RecordingList, Recordings } from "recordings.slint";
-import { Choice, ChoiceBox, IconButton, Message } from "common.slint";
+import { Choice, ChoiceBox, IconButton, LongChoice, Message, PerPage } from "common.slint";
 
 export struct Tile {
     name: string,
@@ -13,6 +15,19 @@ export struct Tile {
     // What is going on there, such as motion, or empty.
     alarm: string,
     video: image,
+    // Width over height of the main stream, or 0 if not known yet.
+    ratio: float,
+}
+
+global Proportion {
+    // Width over height to show a picture in. Many cameras squeeze the smaller stream, and
+    // most are 16:9, so that is how it starts. Square and tall ones stay as they are.
+    pure public function of(tile: Tile) -> float {
+        if (tile.ratio > 0) { return tile.ratio; }
+        if (tile.video.height <= 0) { return 16 / 9; }
+        let own = tile.video.width / tile.video.height;
+        own > 1.1 && own < 1.9 ? 16 / 9 : own
+    }
 }
 
 export struct AlarmEntry {
@@ -30,6 +45,9 @@ export struct ChannelEntry {
     // Position in the device's own list.
     index: int,
     name: string,
+    // The same in two parts. Without a device, unless in a view.
+    short: string,
+    device: string,
     shown: bool,
 }
 
@@ -67,7 +85,7 @@ component HoldButton inherits Rectangle {
     width: 48px;
     height: 48px;
     border-radius: 6px;
-    background: touch.pressed ? #3d8bfd : touch.has-hover ? #3d444b : transparent;
+    background: touch.pressed ? OverVideo.held : touch.has-hover ? OverVideo.hover : transparent;
     visible: root.shown;
     accessible-role: button;
     accessible-label: root.label;
@@ -92,7 +110,7 @@ component HoldButton inherits Rectangle {
         height: 24px;
         viewbox-width: 24;
         viewbox-height: 24;
-        stroke: white;
+        stroke: OverVideo.text;
         stroke-width: 2px;
         commands: root.icon;
     }
@@ -118,7 +136,7 @@ component LensRow inherits HorizontalLayout {
     Text {
         width: 48px;
         text: root.text;
-        color: #c3cbd2;
+        color: OverVideo.text-soft;
         font-size: 12px;
         horizontal-alignment: center;
         vertical-alignment: center;
@@ -146,7 +164,7 @@ component MotorPad inherits Rectangle {
     width: box.preferred-width;
     height: box.preferred-height;
     border-radius: 8px;
-    background: #000000a0;
+    background: OverVideo.shade;
     // The picture behind must not get what misses a button.
     TouchArea { scroll-event(event) => { accept } }
 
@@ -162,12 +180,12 @@ component MotorPad inherits Rectangle {
         }
         HorizontalLayout {
             alignment: center;
-            HoldButton { label: @tr("Move camera left"); icon: "M 15 6 L 8 12 L 15 18"; direction: left; begin(d) => { root.begin(d); } finish(d) => { root.finish(d); } }
+            HoldButton { label: @tr("Move camera left"); icon: Icons.left; direction: left; begin(d) => { root.begin(d); } finish(d) => { root.finish(d); } }
             Rectangle {
                 width: 48px;
                 height: 48px;
                 border-radius: 6px;
-                background: speed-touch.has-hover ? #3d444b : transparent;
+                background: speed-touch.has-hover ? OverVideo.hover : transparent;
                 accessible-role: button;
                 accessible-label: @tr("Speed {} of 3", root.speed + 1);
                 accessible-action-default => { speed-touch.clicked(); }
@@ -178,18 +196,18 @@ component MotorPad inherits Rectangle {
                     alignment: center;
                     Text {
                         text: (root.speed + 1) + "×";
-                        color: white;
+                        color: OverVideo.text;
                         horizontal-alignment: center;
                     }
                     Text {
                         text: @tr("speed");
-                        color: #c3cbd2;
+                        color: OverVideo.text-soft;
                         font-size: 10px;
                         horizontal-alignment: center;
                     }
                 }
             }
-            HoldButton { label: @tr("Move camera right"); icon: "M 9 6 L 16 12 L 9 18"; direction: right; begin(d) => { root.begin(d); } finish(d) => { root.finish(d); } }
+            HoldButton { label: @tr("Move camera right"); icon: Icons.right; direction: right; begin(d) => { root.begin(d); } finish(d) => { root.finish(d); } }
         }
         HorizontalLayout {
             alignment: center;
@@ -223,16 +241,16 @@ component MotorPad inherits Rectangle {
                 width: 48px;
                 height: 36px;
                 border-radius: 6px;
-                background: preset-touch.pressed ? #3d8bfd : preset-touch.has-hover ? #3d444b : #24282c;
+                background: preset-touch.pressed ? OverVideo.held : preset-touch.has-hover ? OverVideo.hover : OverVideo.button;
                 border-width: 1px;
-                border-color: black;
+                border-color: OverVideo.on-alarm;
                 accessible-role: button;
                 accessible-label: @tr("Go to position {}", self.preset);
                 accessible-action-default => { preset-touch.clicked(); }
                 preset-touch := TouchArea { clicked => { root.go-to(parent.preset); } }
                 Text {
                     text: parent.preset;
-                    color: white;
+                    color: OverVideo.text;
                 }
             }
         }
@@ -241,13 +259,17 @@ component MotorPad inherits Rectangle {
 
 component Caption inherits Rectangle {
     in property <string> text <=> label.text;
-    width: label.preferred-width + 10px;
+    // It takes no more than this.
+    in property <length> room: 10000px;
+    width: max(0px, min(root.room, label.preferred-width + 10px));
     height: label.preferred-height + 4px;
     border-radius: 3px;
-    background: #000000a0;
+    background: OverVideo.shade;
     label := Text {
-        color: white;
+        width: parent.width - 10px;
+        color: OverVideo.text;
         font-size: 12px;
+        overflow: elide;
     }
 }
 
@@ -258,17 +280,17 @@ component Status inherits Rectangle {
         width: min(root.width * 0.9, label.preferred-width + 12px);
         height: min(root.height, label.preferred-height + 8px);
         border-radius: 3px;
-        background: #000000a0;
+        background: OverVideo.shade;
         label := Text {
             width: parent.width - 12px;
             height: parent.height;
             text: root.text;
-            color: #c3cbd2;
+            color: OverVideo.text-soft;
             font-size: root.width < 240px ? 11px : 14px;
             overflow: elide;
             horizontal-alignment: center;
             vertical-alignment: center;
-            wrap: root.height < 36px ? no-wrap : word-wrap;
+            wrap: root.height < 56px ? no-wrap : word-wrap;
         }
     }
 }
@@ -279,37 +301,68 @@ component AlarmLabel inherits Rectangle {
     width: label.preferred-width + 10px;
     height: label.preferred-height + 4px;
     border-radius: 3px;
-    background: #f0a030;
+    background: OverVideo.alarm;
     label := Text {
         text: root.text;
-        color: black;
+        color: OverVideo.on-alarm;
         font-size: 12px;
+    }
+}
+
+// Rounds the corners of what it covers by painting over them, which costs nothing while the
+// video plays. Clipping to a round shape would draw each picture twice.
+component Corners inherits Rectangle {
+    in property <length> thickness: 4px;
+    Rectangle {
+        x: -root.thickness;
+        y: -root.thickness;
+        width: root.width + 2 * root.thickness;
+        height: root.height + 2 * root.thickness;
+        border-width: root.thickness;
+        border-radius: Theme.radius + root.thickness;
+        border-color: Theme.background;
     }
 }
 
 component TileView inherits Rectangle {
     in property <Tile> tile;
     in property <bool> selected;
-    callback clicked <=> touch.clicked;
+    in property <bool> rounded;
+    // Whether the mouse can take it elsewhere. Fingers have the list for that.
+    in property <bool> movable;
+    callback clicked;
     callback pointer-moved;
-    background: #101214;
-    clip: true;
+    // From its corner.
+    callback dragged(/* x */ length, /* y */ length);
+    callback dropped;
+    callback drag-cancelled;
+    // With a finger, to the side.
+    callback swiped(/* to the next */ bool);
+    property <bool> finger;
+    property <bool> pressed;
+    property <bool> carried;
+    property <length> from-x;
+    property <length> from-y;
+    background: OverVideo.background;
     accessible-role: button;
     accessible-label: root.tile.name;
-    accessible-action-default => { touch.clicked(); }
+    accessible-action-default => { root.clicked(); }
 
     Image {
-        x: 1px;
-        y: 1px;
-        width: parent.width - 2px;
-        height: parent.height - 2px;
+        property <length> room-x: parent.width - 2px;
+        property <length> room-y: parent.height - 2px;
+        property <float> ratio: Proportion.of(root.tile);
+        width: min(self.room-x, self.room-y * self.ratio);
+        height: min(self.room-y, self.room-x / self.ratio);
         source: root.tile.video;
-        image-fit: contain;
+        image-fit: fill;
     }
+    if root.rounded: Corners {}
     // Over the picture, so that the size of the video does not change with it.
     Rectangle {
+        border-radius: root.rounded ? Theme.radius : 0px;
         border-width: root.selected || root.tile.alarm != "" ? 2px : 1px;
-        border-color: root.tile.alarm != "" ? #f0a030 : root.selected ? #3d8bfd : #24282c;
+        border-color: root.tile.alarm != "" ? OverVideo.alarm : root.selected ? OverVideo.held : OverVideo.button;
     }
     if root.tile.status != "": Status {
         // Clear of the name.
@@ -320,6 +373,7 @@ component TileView inherits Rectangle {
     caption := Caption {
         x: 6px;
         y: 6px;
+        room: root.width - 12px;
         text: root.tile.name;
     }
     if root.tile.alarm != "": AlarmLabel {
@@ -328,7 +382,37 @@ component TileView inherits Rectangle {
         text: root.tile.alarm;
     }
     touch := TouchArea {
-        pointer-event(event) => { root.pointer-moved(); }
+        clicked => { if (!root.carried) { root.clicked(); } }
+        pointer-event(event) => {
+            root.pointer-moved();
+            if (event.kind == PointerEventKind.down) {
+                root.carried = false;
+                root.finger = event.touch-finger-id != 0;
+                root.pressed = root.movable && event.button == PointerEventButton.left && event.touch-finger-id == 0;
+                root.from-x = self.mouse-x;
+                root.from-y = self.mouse-y;
+            } else if (event.kind == PointerEventKind.move && root.pressed) {
+                if (abs(self.mouse-x - root.from-x) > 10px || abs(self.mouse-y - root.from-y) > 10px) {
+                    root.carried = true;
+                }
+                if (root.carried) { root.dragged(self.mouse-x, self.mouse-y); }
+            } else if (event.kind == PointerEventKind.up && root.finger) {
+                root.finger = false;
+                let across = self.mouse-x - root.from-x;
+                if (abs(across) > 50px && abs(across) > 2 * abs(self.mouse-y - root.from-y)) {
+                    // Not a tap.
+                    root.carried = true;
+                    root.swiped(across < 0px);
+                }
+            } else if (event.kind == PointerEventKind.up && root.pressed) {
+                root.pressed = false;
+                if (root.carried) { root.dropped(); }
+            } else if (event.kind == PointerEventKind.cancel) {
+                root.pressed = false;
+                root.finger = false;
+                root.drag-cancelled();
+            }
+        }
     }
 }
 
@@ -339,6 +423,8 @@ component ZoomView inherits Rectangle {
     in property <int> channel;
     // Moves the name out of the way of a button in the corner.
     in property <bool> button-room;
+    // How long that takes.
+    in property <duration> pace;
     callback pointer-moved;
     out property <float> zoom: 1;
     // The point of the picture, from 0 to 1, at the center of the view.
@@ -346,8 +432,7 @@ component ZoomView inherits Rectangle {
     property <float> cy: 0.5;
     property <float> max-zoom: 12;
 
-    property <float> ratio: root.tile.video.height > 0
-        ? root.tile.video.width / root.tile.video.height : 16 / 9;
+    property <float> ratio: Proportion.of(root.tile);
     // Size of the whole picture when it just fits.
     property <length> fit-width: max(1px, min(root.width, root.height * root.ratio));
     property <length> fit-height: root.fit-width / root.ratio;
@@ -379,7 +464,7 @@ component ZoomView inherits Rectangle {
     accessible-label: root.tile.name;
     accessible-value: root.zoom;
 
-    background: #101214;
+    background: OverVideo.background;
     clip: true;
     Image {
         property <float> center-x: root.limit(root.cx, root.width, self.width);
@@ -467,8 +552,10 @@ component ZoomView inherits Rectangle {
         }
     }
     caption := Caption {
-        x: root.button-room ? 56px : 6px;
-        y: root.button-room ? 8px + (40px - self.height) / 2 : 6px;
+        x: root.button-room ? (Shape.wide ? 64px : 68px) : 6px;
+        y: root.button-room ? 8px + ((Shape.wide ? 40px : 52px) - self.height) / 2 : 6px;
+        animate x, y { duration: root.pace; easing: ease-out; }
+        room: root.width - self.x - 6px;
         text: root.tile.name + (root.zoom > 1 ? "  " + round(root.zoom * 10) / 10 + "×" : "");
     }
     if root.tile.alarm != "": AlarmLabel {
@@ -478,63 +565,191 @@ component ZoomView inherits Rectangle {
     }
 }
 
+component StepButtons inherits HorizontalLayout {
+    in property <bool> enlarged;
+    // Beside an enlarged camera, which has the keys.
+    in property <bool> aside;
+    in property <int> position;
+    in property <int> count;
+    in property <bool> over-video;
+    callback step(/* forward */ bool);
+    spacing: 4px;
+    width: self.preferred-width;
+    IconButton {
+        label: root.enlarged ? @tr("Previous camera") : @tr("Previous page");
+        key: root.aside ? "" : "←";
+        icon: Icons.left;
+        over-video: root.over-video;
+        enabled: root.position > 0;
+        clicked => { root.step(false); }
+    }
+    Text {
+        text: (root.position + 1) + "/" + root.count;
+        color: root.over-video ? OverVideo.text : Theme.text;
+        vertical-alignment: center;
+    }
+    IconButton {
+        label: root.enlarged ? @tr("Next camera") : @tr("Next page");
+        key: root.aside ? "" : "→";
+        icon: Icons.right;
+        over-video: root.over-video;
+        enabled: root.position < root.count - 1;
+        clicked => { root.step(true); }
+    }
+}
+
 component Pictures inherits Rectangle {
     in property <[Tile]> tiles;
     in property <Tile> focused;
     in property <int> enlarged;
     in property <int> channel;
     in property <int> per-page;
-    in property <bool> immersive;
+    // Only the enlarged camera, without the others.
+    in property <bool> bare;
     in property <bool> button-room;
+    in property <duration> pace;
+    // Kept free below the enlarged camera, when the others are there.
+    in property <length> under;
     callback select(int);
     callback pointer-moved;
 
+    // To the place of another.
+    callback place(/* from */ int, /* to */ int);
+    in property <int> page-number;
+    in property <int> pages;
+    // To another page: of all the cameras, and of those beside the enlarged one.
+    callback step(/* forward */ bool);
+    callback browse(/* forward */ bool);
+
     property <bool> split: root.enlarged >= 0;
-    property <bool> strip: root.split && !root.immersive && root.tiles.length > 1;
+    property <bool> strip: root.split && !root.bare && root.tiles.length > 1;
     // The last page keeps the size of the others.
-    property <int> count: root.split || root.per-page == 0 ? root.tiles.length : root.per-page;
-    property <bool> portrait: root.height > root.width;
+    property <int> count: max(1, root.per-page == 0 ? root.tiles.length
+        : root.split ? min(root.per-page, root.beside) : root.per-page);
+    // At most how many are beside the enlarged one. The same as in player.rs.
+    property <int> beside: 6;
+    // For the buttons that change the page of those.
+    property <length> bar: root.strip && root.pages > 1 ? 44px : 0px;
+    property <bool> portrait: root.under > 0px || root.height > root.width;
+    property <length> gap: root.bare || root.tiles.length <= 1 ? 0px : 6px;
+    // How wide a 16:9 picture can be with so many columns.
+    pure function fit(columns: int) -> length {
+        min(root.width / columns,
+            (root.height / ceil(root.count / columns) - root.gap) * 16 / 9 + root.gap)
+    }
+    property <length> best: max(root.fit(1), max(root.fit(2), max(root.fit(3), max(root.fit(4),
+        max(root.fit(5), max(root.fit(6), max(root.fit(7), root.fit(8))))))));
+    property <int> best-columns: root.fit(1) == root.best ? 1 : root.fit(2) == root.best ? 2
+        : root.fit(3) == root.best ? 3 : root.fit(4) == root.best ? 4 : root.fit(5) == root.best ? 5
+        : root.fit(6) == root.best ? 6 : root.fit(7) == root.best ? 7 : 8;
+    // Whether pictures as wide as that all fit in the height.
+    pure function fits(columns: int) -> bool {
+        ceil(root.count / columns) * ((root.width / columns - root.gap) * 9 / 16 + root.gap) <= root.height
+    }
+    property <int> standing-columns: root.fits(1) ? 1 : root.fits(2) || !Shape.wide ? 2
+        : root.fits(3) ? 3 : root.fits(4) ? 4 : 5;
     // Landscape: small pictures in a column on the left. Portrait: below the large one.
-    property <int> columns: max(1, root.split ? (root.portrait ? 3 : 1)
-        : root.portrait ? round(sqrt(root.count) * 0.6) : ceil(sqrt(root.count)));
+    property <int> columns: root.split ? (root.portrait ? 3 : 1)
+        : root.portrait ? root.standing-columns : root.best-columns;
     property <int> rows: max(1, ceil(root.count / root.columns));
     property <length> side: root.strip && !root.portrait
-        ? min(root.width * 0.2, root.height / root.rows * 16 / 9) : 0px;
-    property <length> top: root.strip && root.portrait
+        ? min(root.width * 0.2, (root.height - root.bar) / root.rows * 16 / 9) : 0px;
+    out property <length> top: (root.strip || root.under > 0px) && root.portrait
         ? min(root.width * 9 / 16, root.height * 0.6) : 0px;
-    property <length> cell-width: (root.side > 0px ? root.side : root.width) / root.columns;
-    property <length> cell-height: root.portrait
-        ? min((root.height - root.top) / root.rows, root.cell-width * 9 / 16)
-        : root.height / root.rows;
+    // Standing, the pictures take the whole width, and scroll if they do not fit.
+    property <length> cell-width: !root.split ? (root.portrait ? root.width / root.columns : root.best)
+        : (root.side > 0px ? root.side : root.width) / root.columns;
+    property <length> cell-height: (root.cell-width - root.gap) * 9 / 16 + root.gap;
+    // Lying down, the pictures are in the middle of the room there is.
+    property <length> left: root.split ? 0px : (root.width - root.cell-width * root.columns) / 2;
+    property <length> above: root.split || root.portrait ? 0px
+        : (root.height - root.cell-height * root.rows) / 2;
+    // Where the user was, for when no camera is enlarged any more.
+    property <length> scrolled;
+    changed split => {
+        if (root.split) {
+            root.scrolled = area.content-y;
+            area.content-y = 0px;
+        } else {
+            area.content-y = min(0px, max(root.scrolled, area.visible-height - area.content-height));
+        }
+    }
 
-    for tile[i] in !root.split || root.strip ? root.tiles : []: TileView {
-        x: mod(i, root.columns) * root.cell-width;
-        y: root.top + floor(i / root.columns) * root.cell-height;
-        width: root.cell-width;
-        height: root.cell-height;
-        tile: tile;
-        selected: i == root.enlarged;
-        clicked => { root.select(i == root.enlarged ? -1 : i); }
-        pointer-moved => { root.pointer-moved(); }
+    // The picture being taken elsewhere, over which other, and where the pointer is.
+    property <int> carried: -1;
+    property <int> over: -1;
+    property <length> pointer-x;
+    property <length> pointer-y;
+    function carry(i: int, x: length, y: length) {
+        root.carried = i;
+        root.pointer-x = root.left + mod(i, root.columns) * root.cell-width + root.gap / 2 + x;
+        root.pointer-y = root.above + floor(i / root.columns) * root.cell-height + root.gap / 2 + y;
+        let column = floor((root.pointer-x - root.left) / root.cell-width);
+        let row = floor((root.pointer-y - root.above) / root.cell-height);
+        let to = row * root.columns + column;
+        root.over = column >= 0 && column < root.columns && row >= 0 && to < root.tiles.length ? to : -1;
+    }
+
+    area := ScrollView {
+        x: 0;
+        y: root.split && root.portrait ? root.top + root.under : 0px;
+        width: root.split && !root.portrait ? root.side : root.width;
+        height: root.height - self.y - root.bar;
+        visible: !root.split || root.strip;
+        content-width: self.width;
+        content-height: root.portrait ? max(self.height, ceil(root.tiles.length / root.columns) * root.cell-height)
+            : self.height;
+        for tile[i] in !root.split || root.strip ? root.tiles : []: TileView {
+            x: root.left + mod(i, root.columns) * root.cell-width + root.gap / 2;
+            y: root.above + floor(i / root.columns) * root.cell-height + root.gap / 2;
+            width: root.cell-width - root.gap;
+            height: root.cell-height - root.gap;
+            rounded: root.gap > 0px;
+            tile: tile;
+            selected: i == root.enlarged || (root.carried >= 0 && i == root.over && i != root.carried);
+            opacity: i == root.carried ? 0.4 : 1;
+            movable: !root.split;
+            clicked => { root.select(i == root.enlarged ? -1 : i); }
+            pointer-moved => { root.pointer-moved(); }
+            dragged(x, y) => { root.carry(i, x, y); }
+            dropped => {
+                let to = root.over;
+                root.carried = -1;
+                if (to >= 0 && to != i) { root.place(i, to); }
+            }
+            drag-cancelled => { root.carried = -1; }
+            swiped(forward) => {
+                if (root.split) { root.browse(forward); } else { root.step(forward); }
+            }
+        }
+        if root.carried >= 0 && root.carried < root.tiles.length: Caption {
+            x: root.pointer-x + 12px;
+            y: root.pointer-y + 12px;
+            text: root.tiles[root.carried].name;
+        }
+    }
+    if root.bar > 0px: StepButtons {
+        x: (area.width - self.width) / 2;
+        y: min(root.height - root.bar, area.y + root.rows * root.cell-height) + (root.bar - self.height) / 2;
+        height: self.preferred-height;
+        aside: true;
+        position: root.page-number;
+        count: root.pages;
+        step(forward) => { root.browse(forward); }
     }
     if root.split: ZoomView {
-        x: root.side;
-        y: 0;
-        width: root.width - root.side;
-        height: root.top > 0px ? root.top : root.height;
+        property <length> room: root.side > 0px ? root.gap / 2 : 0px;
+        x: root.side + self.room;
+        y: self.room;
+        width: root.width - root.side - 2 * self.room;
+        height: (root.top > 0px ? root.top : root.height) - 2 * self.room;
         tile: root.focused;
         channel: root.channel;
         button-room: root.button-room;
+        pace: root.pace;
         pointer-moved => { root.pointer-moved(); }
+        if self.room > 0px: Corners {}
     }
-}
-
-// Calls attention.
-component Dot inherits Rectangle {
-    width: 9px;
-    height: 9px;
-    border-radius: 4.5px;
-    background: #f0a030;
 }
 
 // About the device itself.
@@ -545,7 +760,7 @@ component DeviceDetails inherits Rectangle {
     in property <string> details-problem;
     in property <bool> weak-password;
     callback close;
-    background: #181b1e;
+    background: Theme.surface;
     ScrollView {
         VerticalLayout {
             padding: 10px;
@@ -555,7 +770,7 @@ component DeviceDetails inherits Rectangle {
                 spacing: 6px;
                 IconButton {
                     label: @tr("Back to the list");
-                    icon: "M 20 12 L 5 12 M 11 5 L 4 12 L 11 19";
+                    icon: Icons.back;
                     clicked => {
                         if Raw.showing {
                             Raw.showing = false;
@@ -566,7 +781,7 @@ component DeviceDetails inherits Rectangle {
                 }
                 Text {
                     text: Raw.showing ? @tr("Advanced settings") : root.device-name;
-                    color: white;
+                    color: Theme.text;
                     font-size: 16px;
                     vertical-alignment: center;
                     overflow: elide;
@@ -575,7 +790,7 @@ component DeviceDetails inherits Rectangle {
             }
             if root.weak-password && !Raw.showing: Text {
                 text: @tr("The password of this device is empty or easy to guess. Anyone on the network can see the cameras and change the settings.");
-                color: #f0a030;
+                color: Theme.warning;
                 wrap: word-wrap;
             }
             if Raw.showing: RawEditor { }
@@ -593,6 +808,9 @@ component DeviceDetails inherits Rectangle {
 
 // Chooses which cameras are shown and in what order.
 component Arrange inherits Rectangle {
+    // Whether a view is open, and not a device.
+    in property <bool> view;
+    property <string> about: root.view ? @tr("Choose the channels…") : @tr("About the device");
     in property <[ChannelEntry]> channels;
     in property <int> per-page;
     in property <string> message;
@@ -602,9 +820,13 @@ component Arrange inherits Rectangle {
     callback toggle(int);
     callback configure(int);
     callback move(int, /* later */ bool);
+    callback place(int, /* beside */ int, /* after it */ bool);
     callback set-per-page(int);
-    property <[int]> sizes: [0, 4, 9, 16];
-    background: #181b1e;
+    property <length> row-height: 44px;
+    // The row being taken elsewhere, and between which rows it would go.
+    property <int> carried: -1;
+    property <int> gap;
+    background: Theme.surface;
 
     VerticalLayout {
         padding: 10px;
@@ -612,68 +834,127 @@ component Arrange inherits Rectangle {
         if root.has-details: Rectangle {
             height: 40px;
             border-radius: 4px;
-            background: about.has-hover ? #3d444b : #24282c;
+            background: about.has-hover ? Theme.pressed : Theme.raised;
             accessible-role: button;
-            accessible-label: @tr("About the device");
+            accessible-label: root.about;
             accessible-action-default => { about.clicked(); }
             about := TouchArea { clicked => { root.open-details(); } }
             Text {
                 x: 12px;
-                text: @tr("About the device");
-                color: white;
+                text: root.about;
+                color: Theme.text;
             }
             if root.weak-password: Dot { x: parent.width - 24px; }
         }
-        if root.channels.length > 1: HorizontalLayout {
-            spacing: 10px;
-            Text {
-                text: @tr("Cameras per page");
-                color: white;
-                vertical-alignment: center;
-                horizontal-stretch: 1;
-            }
-            ComboBox {
-                model: [@tr("All"), "4", "9", "16"];
-                current-index: root.per-page == 4 ? 1 : root.per-page == 9 ? 2
-                    : root.per-page == 16 ? 3 : 0;
-                selected => { root.set-per-page(root.sizes[self.current-index]); }
-            }
+        if root.channels.length > 1: PerPage {
+            value: root.per-page;
+            chosen(n) => { root.set-per-page(n); }
         }
         if root.message != "": Message { text: root.message; }
-        ScrollView {
+        Rectangle {
             vertical-stretch: 1;
-            VerticalLayout {
-                alignment: start;
-                for channel[i] in root.channels: VerticalLayout {
-                    HorizontalLayout {
-                        height: 44px;
-                        padding-top: 6px;
-                        padding-bottom: 6px;
-                        spacing: 4px;
-                        CheckBox {
-                            text: channel.name;
-                            checked: channel.shown;
-                            horizontal-stretch: 1;
-                            toggled => { root.toggle(channel.index); }
-                        }
-                        IconButton {
-                            label: @tr("Settings of {}", channel.name);
-                            icon: "M 3 6 L 13 6 M 17 6 L 21 6 M 15 4 A 2 2 0 0 1 15 8 A 2 2 0 0 1 15 4 M 3 12 L 6 12 M 10 12 L 21 12 M 8 10 A 2 2 0 0 1 8 14 A 2 2 0 0 1 8 10 M 3 18 L 13 18 M 17 18 L 21 18 M 15 16 A 2 2 0 0 1 15 20 A 2 2 0 0 1 15 16";
-                            clicked => { root.configure(channel.index); }
-                        }
-                        IconButton {
-                            label: @tr("Move up");
-                            icon: "M 6 15 L 12 9 L 18 15";
-                            enabled: i > 0;
-                            clicked => { root.move(channel.index, false); }
-                        }
-                        IconButton {
-                            label: @tr("Move down");
-                            icon: "M 6 9 L 12 15 L 18 9";
-                            enabled: i < root.channels.length - 1;
-                            clicked => { root.move(channel.index, true); }
+            min-height: 100px;
+            list := ScrollView {
+                VerticalLayout {
+                    alignment: start;
+                    for channel[i] in root.channels: Rectangle {
+                        height: root.row-height;
+                        border-radius: Theme.small-radius;
+                        background: i == root.carried ? Theme.selection : transparent;
+                        HorizontalLayout {
+                            padding-top: Shape.wide ? 6px : 0px;
+                            padding-bottom: self.padding-top;
+                            spacing: 4px;
+                            Rectangle {
+                                width: root.channels.length > 1 ? 28px : 0px;
+                                if root.channels.length > 1: Path {
+                                    width: 24px;
+                                    height: 24px;
+                                    viewbox-width: 24;
+                                    viewbox-height: 24;
+                                    stroke: Theme.text-soft;
+                                    stroke-width: 3px;
+                                    stroke-line-cap: round;
+                                    commands: Icons.grip;
+                                }
+                            }
+                            LongChoice {
+                                text: channel.short;
+                                note: channel.device;
+                                one-line: true;
+                                value: channel.shown;
+                                horizontal-stretch: 1;
+                                chosen => { root.toggle(channel.index); }
+                            }
+                            IconButton {
+                                label: @tr("Settings of {}", channel.name);
+                                icon: Icons.sliders;
+                                clicked => { root.configure(channel.index); }
+                            }
+                            IconButton {
+                                label: @tr("Move up");
+                                icon: Icons.up;
+                                enabled: i > 0;
+                                clicked => { root.move(channel.index, false); }
+                            }
+                            IconButton {
+                                label: @tr("Move down");
+                                icon: Icons.down;
+                                enabled: i < root.channels.length - 1;
+                                clicked => { root.move(channel.index, true); }
+                            }
                         }
                     }
+                }
+            }
+            if root.carried >= 0: Rectangle {
+                y: clamp(list.content-y + root.gap * root.row-height - 1.5px, 0px, parent.height - 3px);
+                height: 3px;
+                border-radius: 1.5px;
+                background: Theme.accent;
+            }
+            // Outside of what scrolls, which would take the gesture.
+            handles := TouchArea {
+                x: 0;
+                width: 30px;
+                enabled: root.channels.length > 1;
+                mouse-cursor: root.carried >= 0 ? grabbing : grab;
+                function aim() {
+                    root.gap = clamp(round((self.mouse-y - list.content-y) / root.row-height), 0, root.channels.length);
+                }
+                pointer-event(event) => {
+                    if (event.kind == PointerEventKind.down) {
+                        let row = floor((self.mouse-y - list.content-y) / root.row-height);
+                        if (row < root.channels.length) {
+                            root.carried = row;
+                            self.aim();
+                        }
+                    } else if (event.kind == PointerEventKind.up && root.carried >= 0) {
+                        let from = root.carried;
+                        root.carried = -1;
+                        if (root.gap < from) {
+                            root.place(root.channels[from].index, root.channels[root.gap].index, false);
+                        } else if (root.gap > from + 1) {
+                            root.place(root.channels[from].index, root.channels[root.gap - 1].index, true);
+                        }
+                    } else if (event.kind == PointerEventKind.cancel) {
+                        root.carried = -1;
+                    }
+                }
+                moved => { if (root.carried >= 0) { self.aim(); } }
+                scroll-event(event) => {
+                    list.content-y = clamp(list.content-y + event.delta-y, min(0px, list.visible-height - list.content-height), 0px);
+                    accept
+                }
+            }
+            // Goes on past the edges.
+            Timer {
+                interval: 16ms;
+                running: root.carried >= 0 && (handles.mouse-y < 20px || handles.mouse-y > handles.height - 20px);
+                triggered => {
+                    let by = handles.mouse-y < 20px ? 6px : -6px;
+                    list.content-y = clamp(list.content-y + by, min(0px, list.visible-height - list.content-height), 0px);
+                    handles.aim();
                 }
             }
         }
@@ -698,7 +979,7 @@ component MotorSettings inherits VerticalLayout {
     }
 
     spacing: 12px;
-    Text { text: @tr("Camera model"); color: white; }
+    Text { text: @tr("Camera model"); color: Theme.text; }
     if root.models.length > 1: ChoiceBox {
         model: root.models;
         value: root.setup.model-index;
@@ -741,7 +1022,7 @@ component MotorSettings inherits VerticalLayout {
         text: root.setup.model == "" ? @tr("Without a model, these settings are only for this camera.")
             : root.setup.own ? @tr("These settings are only for this camera.")
             : @tr("These settings are for every camera of this model.");
-        color: #9aa4ad;
+        color: Theme.text-soft;
         font-size: 12px;
         wrap: word-wrap;
     }
@@ -750,7 +1031,7 @@ component MotorSettings inherits VerticalLayout {
         value: root.setup.own;
         toggled => { root.set-own(self.checked); }
     }
-    Rectangle { height: 1px; background: #3d444b; }
+    Rectangle { height: 1px; background: Theme.pressed; }
     Choice {
         text: @tr("Moves (PTZ)");
         value: root.setup.moves;
@@ -781,7 +1062,7 @@ component MotorSettings inherits VerticalLayout {
                 root.change(root.edited);
             }
         }
-        Text { text: @tr("Diagonal movement"); color: white; }
+        Text { text: @tr("Diagonal movement"); color: Theme.text; }
         ChoiceBox {
             model: root.diagonals;
             value: root.setup.diagonals;
@@ -810,7 +1091,7 @@ component CameraSettings inherits Rectangle {
     callback set-model(string);
     callback set-own(bool);
     callback close;
-    background: #181b1e;
+    background: Theme.surface;
 
     ScrollView {
         VerticalLayout {
@@ -821,12 +1102,12 @@ component CameraSettings inherits Rectangle {
                 spacing: 6px;
                 IconButton {
                     label: @tr("Back to the list");
-                    icon: "M 20 12 L 5 12 M 11 5 L 4 12 L 11 19";
+                    icon: Icons.back;
                     clicked => { root.close(); }
                 }
                 Text {
                     text: root.setup.name;
-                    color: white;
+                    color: Theme.text;
                     font-size: 16px;
                     vertical-alignment: center;
                     overflow: elide;
@@ -841,7 +1122,7 @@ component CameraSettings inherits Rectangle {
                 set-model(name) => { root.set-model(name); }
                 set-own(own) => { root.set-own(own); }
             }
-            if root.has-motors && root.has-details: Rectangle { height: 1px; background: #3d444b; }
+            if root.has-motors && root.has-details: Rectangle { height: 1px; background: Theme.pressed; }
             if root.has-details: DetailList {
                 groups: root.details;
                 reading: root.reading-details;
@@ -858,16 +1139,16 @@ component AlarmList inherits Rectangle {
     // The camera, live, or what was recorded then.
     callback open(/* channel */ int);
     callback play(/* id */ int);
-    background: #181b1e;
+    background: Theme.surface;
 
     VerticalLayout {
         padding: 10px;
         spacing: 8px;
-        Text { text: @tr("Events"); color: white; font-size: 16px; }
+        Text { text: @tr("Events"); color: Theme.text; font-size: 16px; }
         if root.problem != "": Message { text: @tr("Not receiving events: {}", root.problem); }
         if root.alarms.length == 0 && root.problem == "": Text {
             text: @tr("Nothing yet. Events show up here while the device is open, such as motion, if it is set to detect them.");
-            color: #9aa4ad;
+            color: Theme.text-soft;
             wrap: word-wrap;
         }
         ListView {
@@ -875,7 +1156,7 @@ component AlarmList inherits Rectangle {
             for alarm in root.alarms: Rectangle {
                 height: 52px;
                 border-radius: 4px;
-                background: touch.has-hover && touch.enabled ? #24282c : transparent;
+                background: touch.has-hover && touch.enabled ? Theme.raised : transparent;
                 accessible-role: button;
                 accessible-label: alarm.name + " " + alarm.what;
                 accessible-action-default => { touch.clicked(); }
@@ -889,13 +1170,13 @@ component AlarmList inherits Rectangle {
                     x: 0;
                     width: 3px;
                     height: 36px;
-                    background: alarm.active ? #f0a030 : #3d444b;
+                    background: alarm.active ? Theme.warning : Theme.pressed;
                 }
                 if Recordings.can && alarm.channel >= 0: IconButton {
                     x: parent.width - self.width;
                     height: parent.height;
                     label: @tr("See the camera live");
-                    icon: "M 4 12 A 8 8 0 0 1 20 12 M 8 12 A 4 4 0 0 1 16 12 M 12 12 L 12 20";
+                    icon: Icons.live;
                     clicked => { root.open(alarm.channel); }
                 }
                 VerticalLayout {
@@ -904,12 +1185,12 @@ component AlarmList inherits Rectangle {
                     alignment: center;
                     Text {
                         text: alarm.name + "  ·  " + alarm.what;
-                        color: white;
+                        color: Theme.text;
                         overflow: elide;
                     }
                     Text {
                         text: alarm.when;
-                        color: alarm.active ? #f0a030 : #9aa4ad;
+                        color: alarm.active ? Theme.warning : Theme.text-soft;
                         font-size: 12px;
                         overflow: elide;
                     }
@@ -919,73 +1200,124 @@ component AlarmList inherits Rectangle {
     }
 }
 
-component StepButtons inherits HorizontalLayout {
-    in property <bool> enlarged;
-    in property <int> position;
-    in property <int> count;
-    callback step(/* forward */ bool);
-    width: self.preferred-width;
-    IconButton {
-        label: root.enlarged ? @tr("Previous camera") : @tr("Previous page");
-        icon: "M 15 5 L 8 12 L 15 19";
-        enabled: root.position > 0;
-        clicked => { root.step(false); }
-    }
-    Text {
-        text: (root.position + 1) + "/" + root.count;
-        color: white;
-        vertical-alignment: center;
-    }
-    IconButton {
-        label: root.enlarged ? @tr("Next camera") : @tr("Next page");
-        icon: "M 9 5 L 16 12 L 9 19";
-        enabled: root.position < root.count - 1;
-        clicked => { root.step(true); }
-    }
-}
-
 // For the enlarged camera.
 component CameraButtons inherits HorizontalLayout {
     in property <bool> sound;
     in property <bool> has-sound;
     in property <bool> can-move;
     in property <bool> moving;
+    in property <bool> over-video;
     callback set-moving(bool);
     callback set-sound(bool);
     callback take-picture;
-    callback show-recordings;
     spacing: 4px;
     width: self.preferred-width;
-    if Recordings.can: IconButton {
-        label: @tr("Recordings");
-        icon: "M 12 3 A 9 9 0 1 1 11.99 3 M 12 7 L 12 12 L 15.5 14";
-        checked: Recordings.showing;
-        clicked => { root.show-recordings(); }
-    }
     // What was recorded cannot be moved.
     if root.can-move && !Recordings.replaying: IconButton {
         label: @tr("Move the camera");
-        icon: "M 12 3 L 12 21 M 3 12 L 21 12 M 9 6 L 12 3 L 15 6 M 9 18 L 12 21 L 15 18 M 6 9 L 3 12 L 6 15 M 18 9 L 21 12 L 18 15";
+        icon: Icons.move;
+        over-video: root.over-video;
         checked: root.moving;
         clicked => { root.set-moving(!root.moving); }
     }
     IconButton {
         label: !root.has-sound ? @tr("This camera sends no sound") : root.sound ? @tr("Mute") : @tr("Listen");
-        icon: "M 3 9 L 7 9 L 12 5 L 12 19 L 7 15 L 3 15 Z " + (root.sound && root.has-sound
+        key: root.has-sound ? "M" : "";
+        icon: Icons.speaker + (root.sound && root.has-sound
             ? "M 15 9 A 4 4 0 0 1 15 15 M 17.5 6.5 A 7.5 7.5 0 0 1 17.5 17.5"
             : "M 16 9.5 L 21 14.5 M 21 9.5 L 16 14.5");
+        over-video: root.over-video;
         enabled: root.has-sound;
         clicked => { root.set-sound(!root.sound); }
     }
     IconButton {
         label: @tr("Take a picture");
-        icon: "M 3 8 L 7 8 L 9 5 L 15 5 L 17 8 L 21 8 L 21 19 L 3 19 Z M 12 9.5 A 3.5 3.5 0 0 1 12 16.5 A 3.5 3.5 0 0 1 12 9.5";
+        key: "S";
+        icon: Icons.photo;
+        over-video: root.over-video;
         clicked => { root.take-picture(); }
+    }
+}
+
+// Both, in a row of their own on a phone.
+component CameraRow inherits Rectangle {
+    in property <int> position;
+    in property <int> count;
+    in property <bool> sound;
+    in property <bool> has-sound;
+    in property <bool> can-move;
+    in property <bool> moving;
+    callback step(/* forward */ bool);
+    callback set-moving(bool);
+    callback set-sound(bool);
+    callback take-picture;
+    background: Theme.background;
+    height: row.preferred-height;
+    row := HorizontalLayout {
+        padding: 2px;
+        alignment: space-between;
+        StepButtons {
+            enlarged: true;
+            position: root.position;
+            count: root.count;
+            step(forward) => { root.step(forward); }
+        }
+        CameraButtons {
+            sound: root.sound;
+            has-sound: root.has-sound;
+            can-move: root.can-move;
+            moving: root.moving;
+            set-moving(on) => { root.set-moving(on); }
+            set-sound(on) => { root.set-sound(on); }
+            take-picture => { root.take-picture(); }
+        }
+    }
+}
+
+// The cameras whose recordings can be seen.
+component CameraPicker inherits Rectangle {
+    in property <[ChannelEntry]> channels;
+    callback pick(int);
+    background: Theme.surface;
+    VerticalLayout {
+        padding: 10px;
+        spacing: 8px;
+        Text { text: @tr("Recordings"); color: Theme.text; font-size: 16px; }
+        Text {
+            text: @tr("Choose a camera.");
+            color: Theme.text-soft;
+            wrap: word-wrap;
+        }
+        ScrollView {
+            vertical-stretch: 1;
+            VerticalLayout {
+                alignment: start;
+                for channel in root.channels: Rectangle {
+                    height: channel.shown ? 44px : 0px;
+                    visible: channel.shown;
+                    border-radius: Theme.small-radius;
+                    background: touch.has-hover ? Theme.raised : transparent;
+                    accessible-role: button;
+                    accessible-label: @tr("Recordings of {}", channel.name);
+                    accessible-action-default => { touch.clicked(); }
+                    touch := TouchArea { clicked => { root.pick(channel.index); } }
+                    Text {
+                        x: 10px;
+                        width: parent.width - 20px;
+                        text: channel.name;
+                        color: Theme.text;
+                        overflow: elide;
+                    }
+                }
+            }
+        }
     }
 }
 
 export component Viewer inherits Rectangle {
     in property <string> device-name;
+    // Whether it is a view, and not a device.
+    in property <bool> view;
     in property <[Tile]> tiles;
     in property <Tile> focused;
     // Position among the tiles, or -1 for none.
@@ -997,8 +1329,9 @@ export component Viewer inherits Rectangle {
     in property <int> pages;
     in property <int> per-page;
     in property <bool> immersive;
+    in property <bool> fades;
     in property <[ChannelEntry]> channels;
-    in-out property <bool> arranging;
+    in-out property <Section> section;
     in property <string> message;
     in property <bool> sound;
     in property <bool> has-sound;
@@ -1035,261 +1368,399 @@ export component Viewer inherits Rectangle {
     callback set-sound(bool);
     callback take-picture;
     callback back;
+    // To the list of devices, from anywhere.
+    callback leave;
+    callback open-settings;
     callback select(int);
     callback step(/* forward */ bool);
+    callback browse(/* forward */ bool);
     callback set-immersive(bool);
     // Events, if the device tells about them.
     in property <bool> has-alarms;
     in property <[AlarmEntry]> alarms;
     in property <string> alarm-problem;
     in property <bool> unseen-alarms;
-    in-out property <bool> showing-alarms;
-    callback open-alarm(/* channel */ int);
-    // Something takes the place of the pictures, or part of it.
-    property <bool> panel: root.arranging || root.showing-alarms || (Recordings.showing && root.enlarged >= 0);
-    function show-recordings() {
-        root.arranging = false;
-        root.showing-alarms = false;
-        Recordings.showing = !Recordings.showing;
-        if (Recordings.showing) { Recordings.open(); }
-    }
+    callback open-camera(/* channel */ int);
+    callback toggle-channel(int);
+    callback move-channel(int, /* later */ bool);
+    callback place-channel(int, /* beside */ int, /* after it */ bool);
+    callback place-tile(/* from */ int, /* to the place of */ int);
+    callback set-per-page(int);
+
+    property <bool> wide: Shape.wide;
+    property <bool> panel: root.section != Section.live;
+    // On a phone, a section takes the place of the pictures.
+    property <bool> covered: root.panel && !root.wide;
+    // A phone lying down has no height to spare for the bars.
+    property <bool> quiet: !root.wide && !root.immersive && root.height < 480px
+        && root.enlarged >= 0 && !root.panel;
+    // Nothing but the picture. The rest shows up for a moment when it is touched.
+    property <bool> bare: root.immersive || root.quiet;
+    // On a phone standing, what acts on the camera is between it and the others.
+    property <bool> stacked: !root.wide && !root.bare && root.enlarged >= 0
+        && root.height > root.width * 1.2;
+    background: root.bare ? black : transparent;
+    // Where the bar with the sections comes over the picture.
+    property <length> foot: root.quiet ? 56px : 0px;
+    property <length> panel-width: root.wide ? 360px : root.width;
+
     // Of the camera now enlarged.
-    changed position => { if (Recordings.showing) { Recordings.open(); } }
-    changed enlarged => { if (root.enlarged < 0) { Recordings.showing = false; } }
+    property <int> recorded: root.section == Section.recordings && root.enlarged >= 0 ? root.position : -1;
+    changed recorded => { if (root.recorded >= 0) { Recordings.open(); } }
     // On a phone, the picture takes the place of the list once a file plays.
     property <int> playing-file: Recordings.playing;
     changed playing-file => {
-        if (root.width <= 700px && Recordings.playing >= 0) { Recordings.showing = false; }
+        if (!root.wide && Recordings.playing >= 0 && root.section == Section.recordings) {
+            root.section = Section.live;
+        }
     }
-    property <length> panel-width: root.width > 700px ? 360px : root.width;
-    // Little room on a phone, where some buttons can wait for the list.
-    property <bool> roomy: root.enlarged < 0 || root.shown == 1 || root.width > 500px;
-    callback toggle-channel(int);
-    callback move-channel(int, /* later */ bool);
-    callback set-per-page(int);
+    // What plays was recorded, though its list is closed.
+    property <Section> current: root.section == Section.live && Recordings.replaying
+        ? Section.recordings : root.section;
+    function go(to: Section) {
+        if (to == Section.live) {
+            if (Recordings.replaying) {
+                Recordings.live();
+            } else if (root.section == Section.live) {
+                root.select(-1);
+            }
+            root.section = Section.live;
+        } else if (root.section == to && root.wide) {
+            root.section = Section.live;
+        } else {
+            root.section = to;
+        }
+    }
 
     property <int> step-count: root.enlarged >= 0 ? root.shown : root.pages;
     property <int> step-position: root.enlarged >= 0 ? root.position : root.page-number;
-    // In immersive mode, the buttons show up for a moment when the pointer is used.
+    // The buttons over the picture show up for a moment when the pointer is used.
     property <bool> hint;
-    // Back to all the cameras, without leaving full screen.
-    property <bool> back-button: root.immersive && root.hint && root.enlarged >= 0 && root.shown > 1;
+    // Away from an enlarged camera, where there is no bar with it.
+    property <bool> can-leave: root.enlarged >= 0
+        && (root.quiet || (root.immersive && root.shown > 1));
+    property <bool> back-button: root.hint && root.can-leave;
+    // Quick to come, slower to go.
+    property <duration> pace: !root.fades ? 0ms : root.hint ? 150ms : 300ms;
+    property <float> fade: root.hint ? 1 : 0;
+    animate fade { duration: root.pace; easing: ease-out; }
+    property <bool> over-bar;
     function show-hint() {
         root.hint = true;
         hide.restart();
     }
     changed immersive => { if (root.immersive) { root.show-hint(); } }
+    changed position => { root.show-hint(); }
+    changed enlarged => { root.show-hint(); }
+    changed quiet => { root.show-hint(); }
+    changed bare => { Shape.bare = root.bare; }
+    init => {
+        Shape.bare = root.bare;
+        root.show-hint();
+    }
     hide := Timer {
         interval: 3s;
-        running: root.immersive && root.hint;
-        triggered => { root.hint = false; }
+        running: root.hint;
+        // Not from under the pointer.
+        triggered => {
+            if (!over.has-hover && !(root.over-bar && Recordings.replaying)) { root.hint = false; }
+        }
     }
 
-    VerticalLayout {
-        if !root.immersive: HorizontalLayout {
-            height: 40px;
-            padding: 4px;
-            spacing: 4px;
-            IconButton {
-                label: @tr("Back");
-                icon: "M 20 12 L 5 12 M 11 5 L 4 12 L 11 19";
-                clicked => { root.back(); }
-            }
-            Text {
-                text: root.device-name;
-                color: white;
-                vertical-alignment: center;
-                overflow: elide;
-                horizontal-stretch: 1;
-            }
-            if root.step-count > 1 && !root.panel: StepButtons {
-                enlarged: root.enlarged >= 0;
-                position: root.step-position;
-                count: root.step-count;
-                step(forward) => { root.step(forward); }
-            }
-            if root.enlarged >= 0 && !root.panel: CameraButtons {
-                sound: root.sound;
-                has-sound: root.has-sound;
-                can-move: root.can-move;
-                moving: root.moving;
-                set-moving(on) => { root.set-moving(on); }
-                set-sound(on) => { root.set-sound(on); }
-                take-picture => { root.take-picture(); }
-                show-recordings => { root.show-recordings(); }
-            }
-            if root.has-alarms && root.roomy: IconButton {
-                label: root.unseen-alarms ? @tr("New events") : @tr("Events");
-                icon: "M 5 17 L 19 17 L 17 14 L 17 10 A 5 5 0 0 0 7 10 L 7 14 Z M 10 20 L 14 20";
-                checked: root.showing-alarms;
-                clicked => {
-                    root.arranging = false;
-                    Recordings.showing = false;
-                    root.showing-alarms = !root.showing-alarms;
-                }
-                if root.unseen-alarms: Dot { x: 25px; y: 4px; }
-            }
-            if root.channels.length > 0 && root.roomy: IconButton {
-                label: @tr("Choose cameras");
-                icon: "M 9 6 L 21 6 M 9 12 L 21 12 M 9 18 L 21 18 M 3 6 L 5 6 M 3 12 L 5 12 M 3 18 L 5 18";
-                checked: root.arranging;
-                clicked => {
-                    root.showing-alarms = false;
-                    Recordings.showing = false;
-                    root.arranging = !root.arranging;
-                }
-                if root.weak-password && root.has-details: Dot { x: 28px; y: 2px; }
-            }
-            IconButton {
-                label: @tr("Full screen");
-                icon: "M 4 9 L 4 4 L 9 4 M 15 4 L 20 4 L 20 9 M 20 15 L 20 20 L 15 20 M 9 20 L 4 20 L 4 15";
-                clicked => {
-                    root.arranging = false;
-                    root.showing-alarms = false;
-                    Recordings.showing = false;
-                    root.set-immersive(true);
-                }
-            }
+    HorizontalLayout {
+        if root.wide && !root.immersive: Rail {
+            view: root.view;
+            current: root.current;
+            has-events: root.has-alarms;
+            new-events: root.unseen-alarms;
+            has-channels: root.channels.length > 0;
+            channel-dot: root.weak-password && root.has-details;
+            go(to) => { root.go(to); }
+            devices => { root.leave(); }
+            settings => { root.open-settings(); }
         }
-        HorizontalLayout {
-            vertical-stretch: 1;
-            VerticalLayout {
-              horizontal-stretch: 1;
-              visible: !root.panel || root.width > 700px;
-              pictures := Pictures {
+        VerticalLayout {
+            horizontal-stretch: 1;
+            if !root.bare: HorizontalLayout {
+                padding: 4px;
+                padding-left: root.wide ? 12px : 4px;
+                spacing: 4px;
+                if !root.wide || (root.enlarged >= 0 && root.shown > 1): IconButton {
+                    label: root.wide ? @tr("Back to all cameras") : @tr("Back");
+                    key: root.wide ? "Esc" : "";
+                    icon: Icons.back;
+                    clicked => { if (root.wide) { root.select(-1); } else { root.back(); } }
+                }
+                Text {
+                    text: root.device-name;
+                    color: Theme.text;
+                    font-size: 15px;
+                    vertical-alignment: center;
+                    overflow: elide;
+                    horizontal-stretch: 1;
+                }
+                if root.step-count > 1 && root.enlarged < 0 && !root.covered: StepButtons {
+                    position: root.step-position;
+                    count: root.step-count;
+                    step(forward) => { root.step(forward); }
+                }
+                if !root.wide: IconButton {
+                    label: @tr("Settings");
+                    icon: Icons.sliders;
+                    clicked => { root.open-settings(); }
+                }
+                IconButton {
+                    label: @tr("Full screen");
+                    key: "F11";
+                    icon: Icons.full;
+                    clicked => {
+                        root.section = Section.live;
+                        root.set-immersive(true);
+                    }
+                }
+            }
+            HorizontalLayout {
                 vertical-stretch: 1;
-                tiles: root.tiles;
-                focused: root.focused;
-                enlarged: root.enlarged;
-                channel: root.position;
-                per-page: root.per-page;
-                immersive: root.immersive;
-                button-room: root.back-button;
-                select(i) => { root.select(i); }
-                pointer-moved => { if (root.immersive) { root.show-hint(); } }
-              }
-              // Hidden things still take room in a layout.
-              if Recordings.replaying && root.enlarged >= 0 && (!root.immersive || root.hint) && (!root.panel || root.width > 700px): PlaybackBar {
-                  wide: root.width - (root.panel ? root.panel-width : 0px) >= 640px;
-              }
-            }
-            if Recordings.showing && root.enlarged >= 0: RecordingList {
-                width: root.panel-width;
-            }
-            if root.showing-alarms: AlarmList {
-                width: root.panel-width;
-                alarms: root.alarms;
-                problem: root.alarm-problem;
-                open(channel) => {
-                    if (root.width <= 700px) { root.showing-alarms = false; }
-                    root.open-alarm(channel);
+                VerticalLayout {
+                    horizontal-stretch: 1;
+                    visible: !root.covered;
+                    Rectangle {
+                        vertical-stretch: 1;
+                        min-width: 0px;
+                        pictures := Pictures {
+                            tiles: root.tiles;
+                            focused: root.focused;
+                            enlarged: root.enlarged;
+                            channel: root.position;
+                            // A single page has the size of what is in it.
+                            per-page: root.pages > 1 ? root.per-page : 0;
+                            bare: root.bare;
+                            button-room: root.back-button;
+                            pace: root.pace;
+                            under: root.stacked ? between.preferred-height : 0px;
+                            select(i) => { root.select(i); }
+                            place(from, to) => { root.place-tile(from, to); }
+                            page-number: root.page-number;
+                            pages: root.pages;
+                            step(forward) => { root.step(forward); }
+                            browse(forward) => { root.browse(forward); }
+                            pointer-moved => { root.show-hint(); }
+                        }
+                        between := VerticalLayout {
+                            y: pictures.top;
+                            height: self.preferred-height;
+                            if root.stacked: CameraRow {
+                                position: root.step-position;
+                                count: root.step-count;
+                                sound: root.sound;
+                                has-sound: root.has-sound;
+                                can-move: root.can-move;
+                                moving: root.moving;
+                                step(forward) => { root.step(forward); }
+                                set-moving(on) => { root.set-moving(on); }
+                                set-sound(on) => { root.set-sound(on); }
+                                take-picture => { root.take-picture(); }
+                            }
+                            if root.stacked && Recordings.replaying: PlaybackBar {}
+                        }
+                        if root.moving && root.can-move && root.enlarged >= 0 && !root.covered && !Recordings.replaying: MotorPad {
+                            x: parent.width - self.width - 12px;
+                            y: parent.height - self.height - 12px - root.foot;
+                            zooms: root.has-zoom;
+                            focuses: root.has-focus;
+                            diagonals: root.has-diagonals;
+                            presets: root.presets;
+                            speed <=> root.speed;
+                            begin(d) => { root.start-move(d); }
+                            finish(d) => { root.stop-move(d); }
+                            go-to(n) => { root.go-to(n); }
+                        }
+                        // Over the picture, which keeps its size as this comes and goes.
+                        if root.bare && Recordings.replaying && root.enlarged >= 0 && !root.covered: TouchArea {
+                            visible: root.fade > 0;
+                            opacity: root.fade;
+                            x: 8px;
+                            y: parent.height - self.height - 8px - root.foot;
+                            width: parent.width - 16px;
+                            height: floating.preferred-height;
+                            init => { root.over-bar = false; }
+                            changed has-hover => {
+                                root.over-bar = self.has-hover;
+                                root.show-hint();
+                            }
+                            floating := PlaybackBar { wide: parent.width >= 640px; }
+                        }
+                        if root.shown == 0: Status { text: @tr("No cameras to show."); }
+                        if root.can-leave && root.fade > 0: Rectangle {
+                            opacity: root.fade;
+                            x: 8px;
+                            y: 8px;
+                            width: away.width + 8px;
+                            height: away.height + 8px;
+                            border-radius: Theme.radius;
+                            background: OverVideo.shade;
+                            away := IconButton {
+                                label: root.shown > 1 ? @tr("Back to all cameras") : @tr("Back");
+                                icon: Icons.back;
+                                over-video: true;
+                                clicked => {
+                                    root.show-hint();
+                                    if (root.shown > 1) { root.select(-1); } else { root.back(); }
+                                }
+                            }
+                        }
+                        Rectangle {
+                            opacity: root.fade;
+                            visible: root.fade > 0 && (root.bare || (root.wide && root.enlarged >= 0));
+                            x: parent.width - self.width - 8px;
+                            y: 8px;
+                            width: buttons.preferred-width;
+                            height: buttons.preferred-height;
+                            border-radius: Theme.radius;
+                            background: OverVideo.shade;
+                            over := TouchArea {
+                                buttons := HorizontalLayout {
+                                    padding: 4px;
+                                    spacing: 4px;
+                                    if root.step-count > 1 && (root.bare || (root.wide && root.enlarged >= 0)): StepButtons {
+                                        over-video: true;
+                                        enlarged: root.enlarged >= 0;
+                                        position: root.step-position;
+                                        count: root.step-count;
+                                        step(forward) => {
+                                            root.show-hint();
+                                            root.step(forward);
+                                        }
+                                    }
+                                    // The bar with the sections is not there.
+                                    if root.immersive && root.enlarged >= 0 && Recordings.can: IconButton {
+                                        label: @tr("Recordings");
+                                        icon: Icons.clock;
+                                        over-video: true;
+                                        checked: root.section == Section.recordings;
+                                        clicked => {
+                                            root.section = root.section == Section.recordings
+                                                ? Section.live : Section.recordings;
+                                        }
+                                    }
+                                    if root.enlarged >= 0 && (root.bare || root.wide): CameraButtons {
+                                        over-video: true;
+                                        sound: root.sound;
+                                        has-sound: root.has-sound;
+                                        can-move: root.can-move;
+                                        moving: root.moving;
+                                        set-moving(on) => { root.set-moving(on); }
+                                        set-sound(on) => { root.show-hint(); root.set-sound(on); }
+                                        take-picture => { root.show-hint(); root.take-picture(); }
+                                    }
+                                    if root.bare: IconButton {
+                                        label: root.immersive ? @tr("Leave full screen") : @tr("Full screen");
+                                        key: "F11";
+                                        icon: root.immersive ? Icons.leave-full : Icons.full;
+                                        over-video: true;
+                                        clicked => { root.set-immersive(!root.immersive); }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    if !root.wide && !root.bare && !root.stacked && root.enlarged >= 0 && !root.covered: CameraRow {
+                        position: root.step-position;
+                        count: root.step-count;
+                        sound: root.sound;
+                        has-sound: root.has-sound;
+                        can-move: root.can-move;
+                        moving: root.moving;
+                        step(forward) => { root.step(forward); }
+                        set-moving(on) => { root.set-moving(on); }
+                        set-sound(on) => { root.set-sound(on); }
+                        take-picture => { root.take-picture(); }
+                    }
+                    // Hidden things still take room in a layout.
+                    if Recordings.replaying && root.enlarged >= 0 && !root.stacked && !root.covered && !root.bare: PlaybackBar {
+                        wide: root.width - (root.wide && !root.immersive ? 88px : 0px) - (root.panel ? root.panel-width : 0px) >= 640px;
+                    }
                 }
-                play(id) => {
-                    if (root.width <= 700px) { root.showing-alarms = false; }
-                    Recordings.play-event(id);
+                if root.section == Section.recordings && root.enlarged >= 0: RecordingList {
+                    width: root.panel-width;
+                }
+                if root.section == Section.recordings && root.enlarged < 0: CameraPicker {
+                    width: root.panel-width;
+                    channels: root.channels;
+                    pick(channel) => { root.open-camera(channel); }
+                }
+                if root.section == Section.events: AlarmList {
+                    width: root.panel-width;
+                    alarms: root.alarms;
+                    problem: root.alarm-problem;
+                    open(channel) => {
+                        if (!root.wide) { root.section = Section.live; }
+                        root.open-camera(channel);
+                    }
+                    play(id) => {
+                        if (!root.wide) { root.section = Section.live; }
+                        Recordings.play-event(id);
+                    }
+                }
+                if root.section == Section.channels && root.configuring: CameraSettings {
+                    width: root.panel-width;
+                    setup: root.setup;
+                    models: root.models;
+                    message: root.message;
+                    has-motors: root.has-motors;
+                    has-details: root.has-details;
+                    details: root.details;
+                    reading-details: root.reading-details;
+                    details-problem: root.details-problem;
+                    change(setup) => { root.change-setup(setup); }
+                    set-model(name) => { root.set-model(name); }
+                    set-own(own) => { root.set-own(own); }
+                    close => { root.configuring = false; }
+                }
+                if root.section == Section.channels && root.showing-details: DeviceDetails {
+                    width: root.panel-width;
+                    device-name: root.device-name;
+                    details: root.details;
+                    reading-details: root.reading-details;
+                    details-problem: root.details-problem;
+                    weak-password: root.weak-password;
+                    close => { root.showing-details = false; }
+                }
+                if root.section == Section.channels && !root.configuring && !root.showing-details: Arrange {
+                    view: root.view;
+                    width: root.panel-width;
+                    channels: root.channels;
+                    per-page: root.per-page;
+                    message: root.message;
+                    has-details: root.has-details;
+                    weak-password: root.weak-password;
+                    open-details => { root.open-details(); }
+                    configure(i) => { root.configure(i); }
+                    toggle(i) => { root.toggle-channel(i); }
+                    move(i, later) => { root.move-channel(i, later); }
+                    place(i, beside, after) => { root.place-channel(i, beside, after); }
+                    set-per-page(n) => { root.set-per-page(n); }
                 }
             }
-            if root.arranging && root.configuring: CameraSettings {
-                width: root.panel-width;
-                setup: root.setup;
-                models: root.models;
-                message: root.message;
-                has-motors: root.has-motors;
-                has-details: root.has-details;
-                details: root.details;
-                reading-details: root.reading-details;
-                details-problem: root.details-problem;
-                change(setup) => { root.change-setup(setup); }
-                set-model(name) => { root.set-model(name); }
-                set-own(own) => { root.set-own(own); }
-                close => { root.configuring = false; }
-            }
-            if root.arranging && root.showing-details: DeviceDetails {
-                width: root.panel-width;
-                device-name: root.device-name;
-                details: root.details;
-                reading-details: root.reading-details;
-                details-problem: root.details-problem;
-                weak-password: root.weak-password;
-                close => { root.showing-details = false; }
-            }
-            if root.arranging && !root.configuring && !root.showing-details: Arrange {
-                width: root.panel-width;
-                channels: root.channels;
-                per-page: root.per-page;
-                message: root.message;
-                has-details: root.has-details;
-                weak-password: root.weak-password;
-                open-details => { root.open-details(); }
-                configure(i) => { root.configure(i); }
-                toggle(i) => { root.toggle-channel(i); }
-                move(i, later) => { root.move-channel(i, later); }
-                set-per-page(n) => { root.set-per-page(n); }
+            if !root.wide && !root.bare: BottomBar {
+                current: root.current;
+                has-events: root.has-alarms;
+                new-events: root.unseen-alarms;
+                has-channels: root.channels.length > 0;
+                channel-dot: root.weak-password && root.has-details;
+                go(to) => { root.go(to); }
             }
         }
     }
-    if root.moving && root.can-move && root.enlarged >= 0 && !root.panel && !Recordings.replaying: MotorPad {
-        x: root.width - self.width - 12px;
-        y: root.height - self.height - 12px;
-        zooms: root.has-zoom;
-        focuses: root.has-focus;
-        diagonals: root.has-diagonals;
-        presets: root.presets;
-        speed <=> root.speed;
-        begin(d) => { root.start-move(d); }
-        finish(d) => { root.stop-move(d); }
-        go-to(n) => { root.go-to(n); }
-    }
-    if root.shown == 0: Status { text: @tr("No cameras to show."); }
-    if root.back-button: Rectangle {
-        x: 8px;
-        y: 8px;
-        width: 48px;
-        height: 40px;
-        border-radius: 6px;
-        background: #000000a0;
-        IconButton {
-            label: @tr("Back to all cameras");
-            icon: "M 20 12 L 5 12 M 11 5 L 4 12 L 11 19";
-            clicked => {
-                root.show-hint();
-                root.select(-1);
-            }
-        }
-    }
-    if root.immersive && root.hint: Rectangle {
-        x: parent.width - self.width - 8px;
-        y: 8px;
-        width: buttons.preferred-width + 8px;
-        height: 40px;
-        border-radius: 6px;
-        background: #000000a0;
-        buttons := HorizontalLayout {
-            padding: 4px;
-            if root.step-count > 1: StepButtons {
-                enlarged: root.enlarged >= 0;
-                position: root.step-position;
-                count: root.step-count;
-                step(forward) => {
-                    root.show-hint();
-                    root.step(forward);
-                }
-            }
-            if root.enlarged >= 0: CameraButtons {
-                sound: root.sound;
-                has-sound: root.has-sound;
-                can-move: root.can-move;
-                moving: root.moving;
-                set-moving(on) => { root.set-moving(on); }
-                set-sound(on) => { root.show-hint(); root.set-sound(on); }
-                take-picture => { root.show-hint(); root.take-picture(); }
-                show-recordings => { root.show-recordings(); }
-            }
-            IconButton {
-                label: @tr("Leave full screen");
-                icon: "M 4 9 L 9 9 L 9 4 M 15 4 L 15 9 L 20 9 M 20 15 L 15 15 L 15 20 M 9 20 L 9 15 L 4 15";
-                clicked => { root.set-immersive(false); }
-            }
-        }
+    // Over the picture, which keeps its size as this comes and goes.
+    if root.quiet && root.fade > 0: BottomBar {
+        opacity: root.fade;
+        y: parent.height - self.height;
+        current: root.current;
+        has-events: root.has-alarms;
+        new-events: root.unseen-alarms;
+        has-channels: root.channels.length > 0;
+        channel-dot: root.weak-password && root.has-details;
+        go(to) => { root.go(to); }
     }
 }

@@ -7,6 +7,7 @@ mod mp4;
 
 pub use decoder::{Decoder, FEW_HW_DECODERS, HwDevice};
 pub use frame::{Chroma, Frame, Plane};
+pub use jpeg::{Rgb, read_jpeg};
 pub use mp4::Mp4;
 
 #[derive(Debug, thiserror::Error)]

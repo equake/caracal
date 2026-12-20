@@ -1,7 +1,7 @@
 //! The live pictures of the connected device.
 
 use std::cell::RefCell;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -22,8 +22,8 @@ use tokio::runtime::Handle;
 
 use crate::video::{Converter, Surface};
 use crate::{
-    AlarmEntry, Changes, ChannelEntry, Direction, Main, SavePicture, Setup, Texts, Tile, details,
-    language, week,
+    AlarmEntry, Changes, ChannelEntry, Direction, Main, SavePicture, Section, Setup, Texts, Tile,
+    details, language, week,
 };
 
 /// Asked of the system each time: `Window::is_minimized` is not told, on some, when the
@@ -45,6 +45,10 @@ fn minimized(window: &Main) -> Option<bool> {
 /// Of movements, as the user sees them.
 const SPEEDS: [u8; 3] = [2, 5, 8];
 const JPEG_QUALITY: u8 = 92;
+/// At most how many cameras are beside the enlarged one. The same as in viewer.slint.
+const BESIDE: usize = 6;
+/// For the first camera to deliver the picture of the device, before others do.
+const PREVIEW_WAIT: std::time::Duration = std::time::Duration::from_secs(5);
 /// A window not painted for so long, though asked to, cannot be seen: some systems tell
 /// nobody that it was minimized.
 const UNSEEN: std::time::Duration = std::time::Duration::from_secs(3);
@@ -79,6 +83,12 @@ pub struct Player {
     tiles: Rc<VecModel<Tile>>,
     /// The low resolution stream of each tile, while it is needed.
     grid: Vec<Option<Watched>>,
+    /// Who wants a picture of this device, and since when.
+    preview: Option<(std::time::Instant, Grab)>,
+    /// The channels of the pictures above.
+    paged: Vec<usize>,
+    /// The ids of the channels whose main stream came after the smaller one last did.
+    confirmed: HashSet<u16>,
     /// Position in `shown` of the enlarged channel.
     enlarged: Option<usize>,
     main: Option<Watched>,
@@ -153,6 +163,9 @@ impl Player {
             first: 0,
             tiles,
             grid: vec![],
+            paged: vec![],
+            confirmed: HashSet::new(),
+            preview: None,
             enlarged: None,
             main: None,
             immersive: false,
@@ -186,6 +199,9 @@ impl Player {
         }
         window.set_has_details(device.details().is_some());
         self.device = Some(device);
+        self.paged.clear();
+        self.confirmed.clear();
+        self.preview = None;
         self.renamed.clear();
         self.page = 0;
         self.set_layout(window, layout);
@@ -194,12 +210,20 @@ impl Player {
         }
     }
 
+    /// The same device, with more to tell about its channels.
+    pub fn refresh(&mut self, window: &Main, device: Arc<dyn Device>) {
+        self.device = Some(device);
+        self.show_names(window);
+        self.sync_motor(window);
+    }
+
     /// Disconnects from the device.
     pub fn close(&mut self, window: &Main) {
         self.device = None;
+        self.preview = None;
         self.alarms = None;
         self.forget_details(window);
-        window.set_showing_alarms(false);
+        window.set_section(Section::Live);
         self.immersive = false;
         self.set_layout(window, Layout::default());
     }
@@ -310,7 +334,8 @@ impl Player {
         self.list_channels(window);
         for (i, channel) in self.shown[self.first..].iter().enumerate() {
             if let Some(tile) = self.tiles.row_data(i) {
-                self.tiles.set_row_data(i, Tile { name: self.name(*channel).into(), ..tile });
+                let (name, ratio) = (self.name(*channel).into(), self.ratio(*channel));
+                self.tiles.set_row_data(i, Tile { name, ratio, ..tile });
             }
         }
         if let Some(slot) = self.enlarged {
@@ -421,15 +446,59 @@ impl Player {
         CameraSetup { moves: Some(able && setup.moves.or(channel.moves).unwrap_or(false)), ..setup }
     }
 
+    /// Width over height of the main stream of a channel, or 0 if it was never seen.
+    fn ratio(&self, i: usize) -> f32 {
+        let shape = self.channel(i).and_then(|c| self.layout.cameras.get(&c.id.0)?.shape);
+        shape.map_or(0.0, ratio)
+    }
+
+    /// Keeps the shape of the main stream of the enlarged channel, for the smaller one.
+    /// Returns whether there is something to save.
+    fn learn_shape(&mut self) -> bool {
+        let shape = self.main.as_ref().and_then(|m| m.shape);
+        let Some(shape) = shape.filter(|_| self.replay.is_none()) else { return false };
+        let Some(id) = self.enlarged_channel().map(|c| c.id.0) else { return false };
+        self.confirmed.insert(id);
+        let known = self.layout.cameras.get(&id).and_then(|c| c.shape);
+        if known == Some(shape) {
+            return false;
+        }
+        log::debug!("the picture of channel {id} is {}x{}", shape.0, shape.1);
+        self.layout.cameras.entry(id).or_default().shape = Some(shape);
+        true
+    }
+
+    /// Takes the size of the smaller stream of a picture of this page, which tells if the
+    /// camera was replaced. Returns whether there is something to save.
+    fn note_small(&mut self, i: usize, size: (u32, u32)) -> bool {
+        let Some(id) = self.channel(self.paged[i]).map(|c| c.id.0) else { return false };
+        let confirmed = self.confirmed.remove(&id);
+        let camera = self.layout.cameras.entry(id).or_default();
+        let shape = camera.shape;
+        let changed = camera.note_small(size, confirmed);
+        if camera.shape != shape {
+            log::info!("channel {id} seems to have another camera");
+            if let Some(tile) = self.tiles.row_data(i) {
+                self.tiles.set_row_data(i, Tile { ratio: 0.0, ..tile });
+            }
+        }
+        changed
+    }
+
     fn list_channels(&self, window: &Main) {
-        let entry = |(i, shown): (usize, bool)| ChannelEntry {
-            index: i as i32,
-            name: self.name(i).into(),
-            shown,
+        let entry = |(i, shown): (usize, bool)| {
+            let (short, device) = self.names(i);
+            ChannelEntry {
+                index: i as i32,
+                name: self.name(i).into(),
+                short: short.into(),
+                device: device.into(),
+                shown,
+            }
         };
         let all = self.layout.arrange(&self.channel_ids());
         window.set_channels(ModelRc::new(VecModel::from_iter(all.into_iter().map(entry))));
-        window.set_per_page(self.layout.per_page.into());
+        window.set_per_page(self.layout.page_size().into());
         window.set_has_motors(self.device.as_ref().is_some_and(|d| d.ptz().is_some()));
     }
 
@@ -551,7 +620,7 @@ impl Player {
         }
 
         let newest = all.first().map_or(0, |a| a.id);
-        if window.get_showing_alarms() {
+        if window.get_section() == Section::Events {
             self.seen_alarm = self.seen_alarm.max(newest);
         }
         window.set_unseen_alarms(newest > self.seen_alarm);
@@ -657,9 +726,34 @@ impl Player {
         }));
     }
 
+    /// Gives a frame of the first camera or, if that takes long, of any other.
+    pub fn want_preview(&mut self, grab: impl FnOnce(Frame) + 'static) {
+        self.preview = Some((std::time::Instant::now(), Box::new(grab)));
+    }
+
+    /// Asks for the frame after one that came, as whoever is still connecting may never.
+    fn give_preview(&mut self) {
+        let Some((since, _)) = &self.preview else { return };
+        let late = since.elapsed() > PREVIEW_WAIT;
+        let single = self.single() && self.replay.is_none();
+        let first = if late { self.grid.len() } else { 1 };
+        let ready = |w: &&mut Watched| !w.surface.is_empty() && w.grab.is_none();
+        let grid = self.grid.iter_mut().take(first).flatten();
+        let Some(watched) = grid.chain(self.main.iter_mut().filter(|_| single)).find(ready) else {
+            return;
+        };
+        watched.grab = self.preview.take().map(|(_, grab)| grab);
+    }
+
     /// Enlarges a tile, or goes back to all of them.
     pub fn select(&mut self, window: &Main, tile: Option<usize>) {
         self.enlarge(window, tile.map(|i| self.first + i));
+    }
+
+    /// The id of the channel of a picture of this page.
+    pub fn tile_id(&self, tile: i32) -> Option<u16> {
+        let slot = self.first + usize::try_from(tile).ok()?;
+        self.channel(*self.shown.get(slot)?).map(|c| c.id.0)
     }
 
     /// To the next or previous page, or channel if one is enlarged.
@@ -685,19 +779,46 @@ impl Player {
                 self.show_replaying(window);
             }
         }
+        let before = self.enlarged;
         self.enlarged = slot.filter(|s| *s < self.shown.len());
         self.sync_motor(window);
         if let Some(slot) = self.enlarged {
-            let per_page = usize::from(self.layout.per_page);
-            let page = slot.checked_div(per_page).unwrap_or(0);
-            if page != self.page {
-                self.show_page(window, page);
-            }
+            self.turn_to(window, slot);
+        } else if let Some(slot) = before {
+            self.turn_to(window, slot);
         }
         // It starts with the small picture, until the main stream delivers.
         let tile = self.enlarged_tile().and_then(|i| self.tiles.row_data(i));
         window.set_focused(tile.unwrap_or_default());
         self.sync(window);
+    }
+
+    /// To another page of the cameras beside the enlarged one, which stays.
+    pub fn browse(&mut self, window: &Main, forward: bool) {
+        let page = if forward { self.page + 1 } else { self.page.saturating_sub(1) };
+        if self.enlarged.is_none() || page == self.page {
+            return;
+        }
+        self.show_page(window, page);
+        if let Some(i) = self.enlarged_tile() {
+            // Its small picture comes from the large one.
+            self.tiles.set_row_data(i, window.get_focused());
+        }
+    }
+
+    fn page_size(&self) -> usize {
+        let chosen = usize::from(self.layout.page_size());
+        if self.enlarged.is_some() { chosen.min(BESIDE) } else { chosen }
+    }
+
+    /// Shows the page with this channel, unless it is the one on screen.
+    fn turn_to(&mut self, window: &Main, slot: usize) {
+        let size = self.page_size();
+        let number = slot / size;
+        let (range, ..) = page(self.shown.len(), size, number);
+        if (self.page, self.first, self.paged.len()) != (number, range.start, range.len()) {
+            self.show_page(window, number);
+        }
     }
 
     /// Position of the enlarged channel in the current page.
@@ -706,29 +827,55 @@ impl Player {
     }
 
     fn show_page(&mut self, window: &Main, number: usize) {
-        let per_page = usize::from(self.layout.per_page);
-        let (range, number, pages) = page(self.shown.len(), per_page, number);
+        let (range, number, pages) = page(self.shown.len(), self.page_size(), number);
         self.page = number;
         self.first = range.start;
-        let tile =
-            |channel: &usize| Tile { name: self.name(*channel).into(), ..Default::default() };
-        self.tiles.set_vec(self.shown[range.clone()].iter().map(tile).collect::<Vec<_>>());
-        self.grid = range.map(|_| None).collect();
+        // Those that only changed places go on as they are.
+        let channels = self.shown[range].to_vec();
+        let before = std::mem::replace(&mut self.paged, channels);
+        let mut kept: HashMap<usize, _> =
+            before.into_iter().zip(self.tiles.iter().zip(self.grid.drain(..))).collect();
+        let tile = |channel: &usize| Tile {
+            name: self.name(*channel).into(),
+            ratio: self.ratio(*channel),
+            ..Default::default()
+        };
+        let (tiles, grid): (Vec<Tile>, Vec<_>) = self
+            .paged
+            .iter()
+            .map(|c| kept.remove(c).filter(|(_, w)| w.is_some()).unwrap_or_else(|| (tile(c), None)))
+            .unzip();
+        self.tiles.set_vec(tiles);
+        self.grid = grid;
         window.set_page_number(number as i32);
         window.set_pages(pages as i32);
         self.sync_alarms(window);
         self.sync(window);
     }
 
-    fn name(&self, channel: usize) -> &str {
-        let channels = self.device.as_ref().map(|d| &d.info().channels[..]).unwrap_or_default();
-        channels.get(channel).map_or("", |c| self.renamed.get(&c.id).unwrap_or(&c.name))
+    /// In a view, also which device it is of, as many call their cameras the same.
+    fn name(&self, channel: usize) -> String {
+        match self.names(channel) {
+            (name, "") => name.into(),
+            (name, device) => format!("{name} · {device}"),
+        }
+    }
+
+    /// Of the channel and, in a view, of its device.
+    fn names(&self, channel: usize) -> (&str, &str) {
+        let (Some(device), Some(channel)) = (&self.device, self.channel(channel)) else {
+            return ("", "");
+        };
+        let name = self.renamed.get(&channel.id).unwrap_or(&channel.name);
+        (name, device.owner(channel.id).unwrap_or_default())
     }
 
     /// Starts and stops streams so that only what is on screen is received.
     fn sync(&mut self, window: &Main) {
         let enlarged = self.enlarged_tile();
-        window.set_enlarged(enlarged.map_or(-1, |i| i as i32));
+        // After the last one, when it is in another page.
+        let elsewhere = self.enlarged.map(|_| self.tiles.row_count());
+        window.set_enlarged(enlarged.or(elsewhere).map_or(-1, |i| i as i32));
         window.set_position(self.enlarged.map_or(0, |slot| slot as i32));
         window.set_shown(self.shown.len() as i32);
         self.dirty.store(true, Ordering::Release);
@@ -778,6 +925,7 @@ impl Player {
         Some(Watched {
             view,
             surface: Surface::default(),
+            shape: None,
             status: String::new(),
             grab: None,
             heard: false,
@@ -797,6 +945,7 @@ impl Player {
         Some(Watched {
             view,
             surface: Surface::default(),
+            shape: None,
             status: String::new(),
             grab: None,
             heard: false,
@@ -931,22 +1080,37 @@ impl Player {
     pub fn draw(&mut self, window: &Main) {
         self.painted = std::time::Instant::now();
         let enlarged = self.enlarged_tile();
+        let known = self.enlarged.map_or(0.0, |slot| self.ratio(self.shown[slot]));
         let Some(gpu) = &self.gpu else { return };
         let settled = self.main.as_ref().is_some_and(Watched::settled);
         let delivered = self.main.as_ref().is_some_and(|m| !m.surface.is_empty());
         let texts = window.global::<Texts>();
+        let mut small = vec![];
         gpu.batch(|encoder| {
             for (i, watched) in self.grid.iter_mut().enumerate() {
                 let (Some(watched), Some(mut tile)) = (watched, self.tiles.row_data(i)) else {
                     continue;
                 };
+                let before = watched.surface.size();
                 if watched.refresh(gpu, encoder, &mut tile, &texts) {
                     self.tiles.set_row_data(i, tile);
                 }
+                let size = watched.surface.size();
+                small.extend(size.filter(|_| size != before).map(|size| (i, size)));
             }
             if let Some(main) = &mut self.main {
                 let mut tile = window.get_focused();
+                let small = Some(tile.video.size()).filter(|s| s.width > 0);
+                let before = main.surface.size();
                 if main.refresh(gpu, encoder, &mut tile, &texts) {
+                    let size = main.surface.size();
+                    if size != before {
+                        main.shape =
+                            size.and_then(|s| shape(s, small.map(|s| (s.width, s.height))));
+                        // With nothing better to go by, as it comes.
+                        let own = size.filter(|_| known == 0.0 && small.is_none());
+                        tile.ratio = main.shape.or(own).map_or(known, ratio);
+                    }
                     // The small picture of this channel, if any, shows the same, if live.
                     let live = self.replay.is_none();
                     if let Some(i) = enlarged.filter(|_| !main.surface.is_empty() && live) {
@@ -956,6 +1120,16 @@ impl Player {
                 }
             }
         });
+        let mut changed = false;
+        for (i, size) in small {
+            changed |= self.note_small(i, size);
+        }
+        changed |= self.learn_shape();
+        if changed {
+            // Saved later, as this is in the middle of a paint.
+            drop(window.as_weak().upgrade_in_event_loop(|w| w.invoke_shape_learned()));
+        }
+        self.give_preview();
         self.show_replay(window);
         let Some(main) = &self.main else { return };
         if main.settled() != settled || main.surface.is_empty() == delivered {
@@ -1042,12 +1216,33 @@ fn alarm_time(alarm: &Alarm, now: chrono::DateTime<chrono::Local>, going: &str) 
     }
 }
 
+/// Width and height to show a picture of the main stream in. `None` if it may be the smaller
+/// stream, which is all that some devices send through the cloud: `small` is the size of
+/// that one, if known.
+fn shape((width, height): (u32, u32), small: Option<(u32, u32)>) -> Option<(u32, u32)> {
+    if width.max(height) < 1280 && height < 720 && small.is_none_or(|s| s == (width, height)) {
+        return None;
+    }
+    // Analog recorders save space with half of the width, as in 960x1080 and 1280x1944. No
+    // camera has these shapes, not even on its side.
+    let half = width * 9 == height * 8 || matches!((width, height), (1280 | 1296, 1944));
+    Some((if half { width * 2 } else { width }, height))
+}
+
+fn ratio((width, height): (u32, u32)) -> f32 {
+    width as f32 / height.max(1) as f32
+}
+
+type Grab = Box<dyn FnOnce(Frame)>;
+
 struct Watched {
     view: LiveView,
     surface: Surface,
+    /// To show it in, if it is the main stream for sure.
+    shape: Option<(u32, u32)>,
     status: String,
     /// What to do with the next frame, besides showing it.
-    grab: Option<Box<dyn FnOnce(Frame)>>,
+    grab: Option<Grab>,
     /// Whether its sound goes to the speaker.
     heard: bool,
 }
@@ -1143,6 +1338,19 @@ mod tests {
         assert_eq!(alarm_time(&alarm, tomorrow, "now"), "2026-12-17 09:05:03  ·  3 h 2 min");
         alarm.end = Some(alarm.start);
         assert_eq!(alarm_time(&alarm, start, "now"), "09:05:03  ·  1 s");
+    }
+
+    #[test]
+    fn shapes() {
+        let alone = |size| shape(size, None);
+        assert_eq!(alone((1920, 1080)), Some((1920, 1080)));
+        assert_eq!(alone((1080, 1920)), Some((1080, 1920)), "on its side");
+        assert_eq!(alone((2592, 1944)), Some((2592, 1944)), "not as wide");
+        assert_eq!(alone((960, 1080)), Some((1920, 1080)));
+        assert_eq!(alone((1296, 1944)), Some((2592, 1944)));
+        // The smaller stream, or an old camera.
+        assert_eq!((alone((704, 576)), shape((704, 576), Some((704, 576)))), (None, None));
+        assert_eq!(shape((704, 576), Some((352, 288))), Some((704, 576)));
     }
 
     #[test]

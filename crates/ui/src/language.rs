@@ -44,6 +44,7 @@ pub fn problem(texts: &Texts, problem: impl Into<Problem>) -> SharedString {
         Problem::Forbidden => texts.invoke_error_forbidden(),
         Problem::NoCamera => texts.invoke_error_no_camera(),
         Problem::CameraOffline => texts.invoke_error_camera_offline(),
+        Problem::Vacant => texts.invoke_error_vacant(),
         Problem::NotInCloud => texts.invoke_error_not_in_cloud(),
         Problem::Outdated => texts.invoke_error_outdated(),
         Problem::Ignored => texts.invoke_error_ignored(),

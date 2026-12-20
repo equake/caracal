@@ -39,6 +39,9 @@ pub enum Error {
     /// The recorder has a camera for the channel, but cannot reach it.
     #[error("The recorder cannot reach the camera")]
     CameraOffline,
+    /// The place of a channel whose device was removed.
+    #[error("The device of this channel was removed")]
+    Vacant,
     /// The cloud does not know it, or it is not connected to it.
     #[error("The device is not connected to the cloud")]
     NotInCloud,
@@ -250,6 +253,11 @@ pub trait Events: Send + Sync {
 
 pub trait Device: Send + Sync {
     fn info(&self) -> &DeviceInfo;
+
+    /// The name of the device that a channel is really of, if this one only passes it on.
+    fn owner(&self, _channel: ChannelId) -> Option<&str> {
+        None
+    }
 
     fn live(&self) -> Option<&dyn Live> {
         None

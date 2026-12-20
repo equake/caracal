@@ -15,6 +15,14 @@ export global Texts {
     public pure function error-forbidden() -> string { @tr("This user is not allowed to do it.") }
     public pure function error-no-camera() -> string { @tr("No camera") }
     public pure function error-camera-offline() -> string { @tr("Offline") }
+    public pure function error-vacant() -> string { @tr("Vacant: its device was removed") }
+    public pure function vacant() -> string { @tr("Vacant") }
+    public pure function view-name(n: int) -> string { @tr("View {}", n) }
+    public pure function channel-count(n: int) -> string { @tr("Channels: {}", n) }
+    public pure function channel-count-vacant(n: int, vacant: int) -> string { @tr("Channels: {} · vacant: {}", n, vacant) }
+    public pure function passwords-needed(names: string) -> string { @tr("The password is missing for: {}. Open the device once to enter it.", names) }
+    public pure function through-cloud() -> string { @tr("Through the cloud") }
+    public pure function or-through-cloud(address: string) -> string { @tr("{} · or through the cloud", address) }
     public pure function error-not-in-cloud() -> string { @tr("The device is not connected to the cloud, or the cloud number is wrong.") }
     public pure function error-outdated() -> string { @tr("It was changed somewhere else in the meantime. Nothing was done.") }
     public pure function error-ignored() -> string { @tr("The device said it was done, but now has something else.") }

@@ -48,7 +48,7 @@ pub fn copies(dir: &Path, device: &str) -> Vec<(String, PathBuf)> {
 const COPIES: &str = "whole copies";
 
 /// Some characters are not allowed everywhere, and others would lead to other folders.
-fn file_name(text: &str) -> String {
+pub(crate) fn file_name(text: &str) -> String {
     let allowed = |c: char| c.is_alphanumeric() || matches!(c, ' ' | '-' | '_' | '.');
     let name: String = text.chars().map(|c| if allowed(c) { c } else { '-' }).collect();
     if name.trim_matches(['.', ' ']).is_empty() { "unnamed".into() } else { name }

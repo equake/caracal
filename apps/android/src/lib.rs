@@ -2,9 +2,9 @@
 #![cfg(target_os = "android")]
 
 mod camera;
-mod full_screen;
 mod gallery;
 mod multicast;
+mod screen;
 
 use std::sync::Arc;
 
@@ -57,7 +57,11 @@ fn run(app: AndroidApp) -> Result<(), Box<dyn std::error::Error>> {
             }),
         },
         camera: Some(Arc::new(camera::PhoneCamera(app.clone()))),
-        full_screen: Some(Box::new(move |on| full_screen::set(&app, on))),
+        full_screen: Some(Box::new({
+            let app = app.clone();
+            move |on| screen::set_full(&app, on)
+        })),
+        keep_awake: Some(Box::new(move |on| screen::keep_awake(&app, on))),
     };
     nvr_ui::run(platform, None)?;
     Ok(())

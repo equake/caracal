@@ -6,7 +6,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 use serde::{Deserialize, Serialize};
 
-use crate::{Layout, Models, private};
+use crate::{Layout, Models, SavedView, Source, private};
 
 const VERSION: u32 = 1;
 
@@ -41,17 +41,46 @@ pub struct SavedDevice {
     pub use_cloud: bool,
     #[serde(default, skip_serializing_if = "Layout::is_default")]
     pub layout: Layout,
+    /// As the device told the last time, to choose from without connecting.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub channels: Vec<SavedChannel>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SavedChannel {
+    pub id: u16,
+    pub name: String,
 }
 
 #[derive(Clone, Serialize, Deserialize)]
 struct File {
     version: u32,
     devices: Vec<SavedDevice>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    views: Vec<SavedView>,
     #[serde(default, skip_serializing_if = "Models::is_empty")]
     models: Models,
     /// `None` for the system's.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     language: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    appearance: Option<Appearance>,
+    /// Told only when they are not wanted.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    no_previews: bool,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    no_fades: bool,
+    /// The screen turns off by itself, also while the app is in use.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    lets_sleep: bool,
+}
+
+/// `None` where it is used stands for the system's.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Appearance {
+    Light,
+    Dark,
 }
 
 pub struct Registry {
@@ -69,8 +98,13 @@ impl Registry {
             Err(e) if e.kind() == ErrorKind::NotFound => File {
                 version: VERSION,
                 devices: vec![],
+                views: vec![],
                 models: Models::default(),
                 language: None,
+                appearance: None,
+                no_previews: false,
+                no_fades: false,
+                lets_sleep: false,
             },
             Err(e) => return Err(e),
         };
@@ -81,13 +115,77 @@ impl Registry {
         &self.file.devices
     }
 
+    pub fn device(&self, id: &str) -> Option<&SavedDevice> {
+        self.file.devices.iter().find(|d| d.id == id)
+    }
+
+    pub fn views(&self) -> &[SavedView] {
+        &self.file.views
+    }
+
+    pub fn view(&self, id: &str) -> Option<&SavedView> {
+        self.file.views.iter().find(|v| v.id == id)
+    }
+
     /// What each model of camera can do.
     pub fn models(&self) -> &Models {
         &self.file.models
     }
 
-    pub fn save_models(&mut self, models: Models) -> io::Result<()> {
-        self.write(File { models, ..self.file.clone() })
+    /// The layout of a device or of a view. The choices for each camera always come from
+    /// its device, so they are the same everywhere.
+    pub fn layout(&self, id: &str) -> Layout {
+        let Some(view) = self.view(id) else {
+            return self.device(id).map(|d| d.layout.clone()).unwrap_or_default();
+        };
+        let camera = |source: &Source| {
+            self.device(&source.device)?.layout.cameras.get(&source.channel).cloned()
+        };
+        let cameras = view.slots.iter().filter_map(|s| Some((s.id, camera(s.source.as_ref()?)?)));
+        Layout { cameras: cameras.collect(), ..view.layout.clone() }
+    }
+
+    /// Saves the layout of a device or of a view, and what the models can do. An unknown id
+    /// is for a device that is not in the list.
+    pub fn save_layout(&mut self, id: &str, layout: Layout, models: Models) -> io::Result<()> {
+        let mut file = File { models, ..self.file.clone() };
+        if let Some(view) = file.views.iter_mut().find(|v| v.id == id) {
+            let mut cameras = layout.cameras;
+            view.layout = Layout { cameras: Default::default(), ..layout };
+            for slot in &view.slots {
+                let (Some(camera), Some(source)) = (cameras.remove(&slot.id), &slot.source) else {
+                    continue;
+                };
+                if let Some(device) = file.devices.iter_mut().find(|d| d.id == source.device) {
+                    device.layout.cameras.insert(source.channel, camera);
+                }
+            }
+        } else if let Some(device) = file.devices.iter_mut().find(|d| d.id == id) {
+            device.layout = layout;
+        }
+        let same = file.models == self.file.models
+            && file.devices == self.file.devices
+            && file.views == self.file.views;
+        if same { Ok(()) } else { self.write(file) }
+    }
+
+    /// Keeps what a device told when it connected.
+    pub fn learn(&mut self, id: &str, info: &nvr_device::DeviceInfo) -> io::Result<()> {
+        let Some(old) = self.device(id) else { return Ok(()) };
+        let channel = |c: &nvr_device::Channel| SavedChannel { id: c.id.0, name: c.name.clone() };
+        let new = SavedDevice {
+            channels: info.channels.iter().map(channel).collect(),
+            cloud: old.cloud.clone().or_else(|| info.cloud_id.clone()),
+            ..old.clone()
+        };
+        if new == *old { Ok(()) } else { self.save(new).map(drop) }
+    }
+
+    /// The name of a channel, as last told.
+    pub fn channel_name(&self, source: &Source) -> String {
+        let device = self.device(&source.device);
+        let channel = device.and_then(|d| d.channels.iter().find(|c| c.id == source.channel));
+        channel.map_or_else(|| format!("CH{}", source.channel + 1), |c| c.name.clone())
     }
 
     /// The one the user chose, or `None` for the system's.
@@ -99,11 +197,46 @@ impl Registry {
         self.write(File { language, ..self.file.clone() })
     }
 
+    pub fn appearance(&self) -> Option<Appearance> {
+        self.file.appearance
+    }
+
+    pub fn save_appearance(&mut self, appearance: Option<Appearance>) -> io::Result<()> {
+        self.write(File { appearance, ..self.file.clone() })
+    }
+
+    /// Whether to keep the last picture of each device.
+    pub fn previews(&self) -> bool {
+        !self.file.no_previews
+    }
+
+    pub fn save_previews(&mut self, wanted: bool) -> io::Result<()> {
+        self.write(File { no_previews: !wanted, ..self.file.clone() })
+    }
+
+    /// Whether the buttons over a picture come and go little by little.
+    pub fn fades(&self) -> bool {
+        !self.file.no_fades
+    }
+
+    /// Whether to keep the screen on while the app is in use.
+    pub fn awake(&self) -> bool {
+        !self.file.lets_sleep
+    }
+
+    pub fn save_awake(&mut self, wanted: bool) -> io::Result<()> {
+        self.write(File { lets_sleep: !wanted, ..self.file.clone() })
+    }
+
+    pub fn save_fades(&mut self, wanted: bool) -> io::Result<()> {
+        self.write(File { no_fades: !wanted, ..self.file.clone() })
+    }
+
     /// Adds the device, or replaces the one with the same id. Returns the id.
     pub fn save(&mut self, mut device: SavedDevice) -> io::Result<String> {
         let mut devices = self.file.devices.clone();
         if device.id.is_empty() {
-            device.id = new_id(&devices);
+            device.id = self.new_id();
         }
         let id = device.id.clone();
         match devices.iter_mut().find(|d| d.id == id) {
@@ -119,9 +252,39 @@ impl Registry {
         device.cloud.clone().filter(|c| device.use_cloud && !c.is_empty())
     }
 
+    /// Adds the view, or replaces the one with the same id. Returns the id.
+    pub fn save_view(&mut self, mut view: SavedView) -> io::Result<String> {
+        let mut views = self.file.views.clone();
+        if view.id.is_empty() {
+            view.id = self.new_id();
+        }
+        let id = view.id.clone();
+        match views.iter_mut().find(|v| v.id == id) {
+            Some(old) => *old = view,
+            None => views.push(view),
+        }
+        self.write(File { views, ..self.file.clone() })?;
+        Ok(id)
+    }
+
+    /// A device or a view. The channels of a device leave their places in views vacant.
     pub fn remove(&mut self, id: &str) -> io::Result<()> {
-        let devices = self.file.devices.iter().filter(|d| d.id != id).cloned().collect();
-        self.write(File { devices, ..self.file.clone() })
+        let mut file = self.file.clone();
+        file.devices.retain(|d| d.id != id);
+        file.views.retain(|v| v.id != id);
+        for slot in file.views.iter_mut().flat_map(|v| &mut v.slots) {
+            if let Some(source) = slot.source.take_if(|s| s.device == id) {
+                slot.was = self.channel_name(&source);
+            }
+        }
+        self.write(file)
+    }
+
+    /// Not used by any device or view.
+    fn new_id(&self) -> String {
+        let now = SystemTime::now().duration_since(UNIX_EPOCH).unwrap_or_default().as_nanos();
+        let free = |id: &String| self.device(id).is_none() && self.view(id).is_none();
+        (now..).map(|n| format!("{n:x}")).find(free).unwrap()
     }
 
     /// Replaces the file in one step, so a crash leaves the old or the new one.
@@ -154,11 +317,6 @@ fn parse(data: &[u8]) -> io::Result<File> {
     Ok(file)
 }
 
-fn new_id(devices: &[SavedDevice]) -> String {
-    let now = SystemTime::now().duration_since(UNIX_EPOCH).unwrap_or_default().as_nanos();
-    (now..).map(|n| format!("{n:x}")).find(|id| devices.iter().all(|d| d.id != *id)).unwrap()
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -179,8 +337,16 @@ mod tests {
         reg.save(SavedDevice { id: a.clone(), port: Some(8000), layout, ..device("a2") }).unwrap();
 
         let models = Models::from([("Dome".to_owned(), Default::default())]);
-        reg.save_models(models.clone()).unwrap();
+        reg.save_layout("", Layout::default(), models.clone()).unwrap();
         reg.save_language(Some("pt".into())).unwrap();
+        assert_eq!(reg.appearance(), None);
+        reg.save_appearance(Some(Appearance::Light)).unwrap();
+        assert!(reg.previews());
+        reg.save_previews(false).unwrap();
+        assert!(reg.fades());
+        reg.save_fades(false).unwrap();
+        assert!(reg.awake());
+        reg.save_awake(false).unwrap();
 
         let mut reg = Registry::open(&path).unwrap();
         assert_eq!(reg.models(), &models);
@@ -189,9 +355,58 @@ mod tests {
         assert_eq!((reg.devices()[0].layout.per_page, reg.devices()[1].layout.per_page), (4, 0));
         reg.remove(&a).unwrap();
         assert_eq!(reg.language(), Some("pt"));
+        assert_eq!(reg.appearance(), Some(Appearance::Light));
+        assert!(!reg.previews() && !reg.fades() && !reg.awake());
         let reg = Registry::open(&path).unwrap();
         assert_eq!(reg.models(), &models);
         assert_eq!(reg.devices().iter().map(|d| &d.id).collect::<Vec<_>>(), [&b]);
+    }
+
+    #[test]
+    fn views_refer_to_devices() {
+        use crate::Camera;
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("devices.json");
+        let mut reg = Registry::open(&path).unwrap();
+        let (a, b) = (reg.save(device("a")).unwrap(), reg.save(device("b")).unwrap());
+        let channel = |i, name: &str| nvr_device::Channel {
+            id: nvr_device::ChannelId(i),
+            name: name.into(),
+            model: None,
+            moves: None,
+            presets: vec![],
+        };
+        let channels = vec![channel(0, "Gate"), channel(1, "Yard")];
+        let cloud_id = Some("0123456789".to_owned());
+        reg.learn(&a, &nvr_device::DeviceInfo { model: "".into(), channels, cloud_id }).unwrap();
+        assert_eq!(reg.device(&a).unwrap().cloud.as_deref(), Some("0123456789"));
+
+        let source = |device: &String, channel| Source { device: device.clone(), channel };
+        let mut view = SavedView { name: "Both".into(), ..Default::default() };
+        view.toggle(source(&b, 3));
+        view.toggle(source(&a, 1));
+        let id = reg.save_view(view).unwrap();
+        assert!(reg.device(&id).is_none());
+        // What is chosen for a camera in the view is for its device.
+        let mut layout = reg.layout(&id);
+        layout.per_page = 9;
+        let camera = Camera { open: true, shape: Some((1920, 1080)), ..Default::default() };
+        layout.cameras.insert(1, camera);
+        reg.save_layout(&id, layout.clone(), Models::default()).unwrap();
+        let mut reg = Registry::open(&path).unwrap();
+        assert_eq!(reg.layout(&id), layout);
+        assert!(
+            reg.layout(&a).cameras[&1].open && reg.view(&id).unwrap().layout.cameras.is_empty()
+        );
+        assert_eq!(reg.layout(&a).per_page, 0);
+
+        reg.remove(&a).unwrap();
+        let slots = &reg.view(&id).unwrap().slots;
+        assert_eq!((&slots[1].source, slots[1].was.as_str()), (&None, "Yard"));
+        assert_eq!(slots[0].source, Some(source(&b, 3)));
+        assert_eq!(reg.channel_name(&source(&b, 3)), "CH4");
+        reg.remove(&id).unwrap();
+        assert_eq!((reg.views().len(), reg.devices().len()), (0, 1));
     }
 
     #[test]

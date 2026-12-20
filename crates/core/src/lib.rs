@@ -8,11 +8,14 @@ mod download;
 mod layout;
 mod live;
 mod password;
+mod previews;
 mod private;
 mod problem;
 mod ptz;
 mod registry;
 mod replay;
+mod view;
+mod virtual_device;
 
 pub use alarms::{Alarm, Alarms};
 pub use backup::{copies, keep, save_copy};
@@ -21,10 +24,13 @@ pub use download::{Clip, Download, Progress};
 pub use layout::{Layout, page};
 pub use live::{LiveView, State};
 pub use password::weak_password;
+pub use previews::{preview, remove_preview, remove_previews, save_preview};
 pub use problem::Problem;
 pub use ptz::Mover;
-pub use registry::{Registry, SavedDevice, Secrets};
+pub use registry::{Appearance, Registry, SavedChannel, SavedDevice, Secrets};
 pub use replay::{SPEEDS, seconds, time_at};
+pub use view::{SavedView, Slot, Source};
+pub use virtual_device::{Member, Place, VirtualDevice};
 
 /// A wait made up to half longer, by chance: when a device comes back, every channel
 /// that lost it would otherwise ask it at the same moment.
