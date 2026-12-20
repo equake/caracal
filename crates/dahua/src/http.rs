@@ -37,7 +37,7 @@ pub struct Response {
 
 impl Response {
     pub fn header(&self, name: &str) -> Option<&str> {
-        self.headers.iter().find(|(k, _)| k.eq_ignore_ascii_case(name)).map(|(_, v)| v.as_str())
+        header(&self.headers, name)
     }
 
     pub fn headers(&self, name: &str) -> impl Iterator<Item = &str> {
@@ -69,7 +69,7 @@ pub struct HttpStream {
 
 impl HttpStream {
     pub fn header(&self, name: &str) -> Option<&str> {
-        self.headers.iter().find(|(k, _)| k.eq_ignore_ascii_case(name)).map(|(_, v)| v.as_str())
+        header(&self.headers, name)
     }
 
     /// Reads the body, unframing `Transfer-Encoding: chunked` when present.
@@ -175,7 +175,7 @@ impl HttpClient {
 
     /// Keeps the `Set-Cookie` values some newer firmwares expect on later requests
     /// (`WebClientSessionID`, for example).
-    fn store_cookies(&self, headers: &[(String, String)], tls: bool) {
+    fn store_cookies(&self, headers: &[(String, String)]) {
         let mut jar = lock(&self.cookies);
         for (key, value) in headers {
             if !key.eq_ignore_ascii_case("set-cookie") {
@@ -198,7 +198,6 @@ impl HttpClient {
                 jar.push(Cookie { name: name.to_owned(), value, secure });
             }
         }
-        let _ = tls;
     }
 
     fn cookie_header(&self, tls: bool) -> Option<String> {
@@ -226,59 +225,57 @@ impl HttpClient {
         headers: &[(&str, &str)],
         body: Option<&[u8]>,
     ) -> Result<Response> {
+        let (mut conn, head) = self.exchange(method, path, headers, body).await?;
+        // 403 is a permission refusal, not a wrong password (401 is).
+        let body = in_time(read_body(&mut conn, head.status, &head.headers)).await?;
+        let Head { status, reason, headers } = head;
+        Ok(Response { status, reason, headers, body })
+    }
+
+    /// Sends a request, again with a login or elsewhere if the device asks for that. The
+    /// body of the answer is still to be read.
+    async fn exchange(
+        &self,
+        method: &str,
+        path: &str,
+        headers: &[(&str, &str)],
+        body: Option<&[u8]>,
+    ) -> Result<(Conn, Head)> {
         let mut tries = Tries::default();
-        let mut method = method.to_owned();
-        let mut path = path.to_owned();
-        let mut body = body;
+        let (mut method, mut path, mut body) = (method, path.to_owned(), body);
         let mut redirects = 0;
         loop {
-            let (mut conn, sent) = self.open(&method, &path, headers, body).await?;
-            let (head, response_body) = in_time(async {
-                let head = read_head(&mut conn).await?;
-                let body = match head.status {
-                    401 => Vec::new(),
-                    status => read_body(&mut conn, status, &head.headers).await?,
-                };
-                Ok((head, body))
-            })
-            .await?;
-            let current = self.current_target();
-            self.store_cookies(&head.headers, current.tls);
+            let (mut conn, sent) = self.open(method, &path, headers, body).await?;
+            let head = in_time(read_head(&mut conn)).await?;
+            self.store_cookies(&head.headers);
             if head.status == 401 {
                 self.retry(&mut tries, sent, &head)?;
                 continue;
             }
-            if let Some(location) = redirect_location(&head)
-                && is_redirect(head.status)
-            {
-                if redirects >= 4 {
-                    return Err(Error::Protocol("too many HTTP redirects".into()));
-                }
-                let current = self.current_target();
-                let Some((target, next_path)) = resolve_redirect(&current, location) else {
-                    return Err(Error::Protocol(format!("bad redirect location: {location:?}")));
-                };
-                log::debug!(
-                    "HTTP redirect {} -> {}://{}:{}{}",
-                    head.status,
-                    if target.tls { "https" } else { "http" },
-                    target.host,
-                    target.port,
-                    next_path
-                );
-                self.set_target(target);
-                path = next_path;
-                if (301..=303).contains(&head.status) && method != "GET" {
-                    method = "GET".into();
-                    body = None;
-                }
-                tries = Tries::default();
-                redirects += 1;
-                continue;
+            let Some(location) = redirect_location(&head) else { return Ok((conn, head)) };
+            if redirects >= 4 {
+                return Err(Error::Protocol("too many HTTP redirects".into()));
             }
-            // 403 is a permission refusal, not a wrong password (401 is).
-            let Head { status, reason, headers } = head;
-            return Ok(Response { status, reason, headers, body: response_body });
+            let Some((target, next_path)) = resolve_redirect(&self.current_target(), location)
+            else {
+                return Err(Error::Protocol(format!("bad redirect location: {location:?}")));
+            };
+            log::debug!(
+                "HTTP redirect {} -> {}://{}:{}{}",
+                head.status,
+                if target.tls { "https" } else { "http" },
+                target.host,
+                target.port,
+                next_path
+            );
+            self.set_target(target);
+            path = next_path;
+            if (301..=303).contains(&head.status) && method != "GET" {
+                method = "GET";
+                body = None;
+            }
+            tries = Tries::default();
+            redirects += 1;
         }
     }
 
@@ -300,57 +297,22 @@ impl HttpClient {
 
     /// Authenticates a streaming GET and returns the open response body.
     pub async fn stream(&self, path: &str) -> Result<HttpStream> {
-        let mut tries = Tries::default();
-        let mut path = path.to_owned();
-        let mut redirects = 0;
-        loop {
-            let (mut conn, sent) = self.open("GET", &path, &[], None).await?;
-            let head = in_time(read_head(&mut conn)).await?;
-            let current = self.current_target();
-            self.store_cookies(&head.headers, current.tls);
-            if head.status == 401 {
-                self.retry(&mut tries, sent, &head)?;
-                continue;
-            }
-            if let Some(location) = redirect_location(&head)
-                && is_redirect(head.status)
-            {
-                if redirects >= 4 {
-                    return Err(Error::Protocol("too many HTTP redirects".into()));
-                }
-                let Some((target, next_path)) = resolve_redirect(&current, location) else {
-                    return Err(Error::Protocol(format!("bad redirect location: {location:?}")));
-                };
-                self.set_target(target);
-                path = next_path;
-                tries = Tries::default();
-                redirects += 1;
-                continue;
-            }
-            if head.status == 403 {
-                return Err(Error::Forbidden);
-            }
-            if !(200..300).contains(&head.status) {
-                if head.status == 400 || head.status == 404 || head.status == 415 {
-                    return Err(Error::Unsupported);
-                }
-                return Err(Error::Status { code: head.status, body: head.reason });
-            }
-            let chunked = head
-                .headers
-                .iter()
-                .filter(|(k, _)| k.eq_ignore_ascii_case("transfer-encoding"))
-                .any(|(_, v)| v.to_ascii_lowercase().split(',').any(|p| p.trim() == "chunked"));
-            return Ok(HttpStream {
-                conn,
-                status: head.status,
-                headers: head.headers,
-                chunked,
-                chunk_remaining: 0,
-                chunk_crlf: false,
-                chunk_done: false,
-            });
+        let (conn, head) = self.exchange("GET", path, &[], None).await?;
+        match head.status {
+            200..300 => {}
+            403 => return Err(Error::Forbidden),
+            400 | 404 | 415 => return Err(Error::Unsupported),
+            code => return Err(Error::Status { code, body: head.reason }),
         }
+        Ok(HttpStream {
+            conn,
+            status: head.status,
+            chunked: is_chunked(&head.headers),
+            headers: head.headers,
+            chunk_remaining: 0,
+            chunk_crlf: false,
+            chunk_done: false,
+        })
     }
 
     fn current_target(&self) -> Target {
@@ -607,8 +569,17 @@ struct Head {
 
 impl Head {
     fn header(&self, name: &str) -> Option<&str> {
-        self.headers.iter().find(|(k, _)| k.eq_ignore_ascii_case(name)).map(|(_, v)| v.as_str())
+        header(&self.headers, name)
     }
+}
+
+fn header<'a>(headers: &'a [(String, String)], name: &str) -> Option<&'a str> {
+    headers.iter().find(|(k, _)| k.eq_ignore_ascii_case(name)).map(|(_, v)| v.as_str())
+}
+
+fn is_chunked(headers: &[(String, String)]) -> bool {
+    let coded = header(headers, "transfer-encoding").unwrap_or_default();
+    coded.split(',').any(|c| c.trim().eq_ignore_ascii_case("chunked"))
 }
 
 fn is_redirect(status: u16) -> bool {
@@ -696,15 +667,10 @@ async fn read_body(conn: &mut Conn, status: u16, headers: &[(String, String)]) -
     if status == 204 || status == 304 || (100..200).contains(&status) {
         return Ok(Vec::new());
     }
-    let header = |name: &str| {
-        headers.iter().find(|(k, _)| k.eq_ignore_ascii_case(name)).map(|(_, v)| v.as_str())
-    };
-    if let Some(encoding) = header("transfer-encoding")
-        && encoding.to_ascii_lowercase().split(',').any(|p| p.trim() == "chunked")
-    {
-        return read_chunked(conn, header("trailer").is_some()).await;
+    if is_chunked(headers) {
+        return read_chunked(conn).await;
     }
-    if let Some(length) = header("content-length") {
+    if let Some(length) = header(headers, "content-length") {
         let length: usize = length
             .trim()
             .parse()
@@ -726,7 +692,7 @@ async fn read_body(conn: &mut Conn, status: u16, headers: &[(String, String)]) -
     Ok(std::mem::take(&mut conn.buf))
 }
 
-async fn read_chunked(conn: &mut Conn, _trailer: bool) -> Result<Vec<u8>> {
+async fn read_chunked(conn: &mut Conn) -> Result<Vec<u8>> {
     let mut out = Vec::new();
     loop {
         let line = conn.read_line(1024).await?;

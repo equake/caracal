@@ -1,17 +1,17 @@
-//! RTSP live media over TCP interleaved transport: DESCRIBE/SETUP/PLAY, SDP, RTP
-//! depacketizers for H.264/H.265 and G.711 audio.
+//! RTSP live media over TCP interleaved transport: DESCRIBE/SETUP/PLAY and SDP.
 
 use std::collections::{HashMap, VecDeque};
 use std::io;
 use std::time::Duration;
 
 use base64::Engine as _;
-use bytes::Bytes;
+use bytes::{Buf, Bytes, BytesMut};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpStream;
 use tokio::time::{Instant, timeout};
 
 use crate::auth::{AuthState, Credentials, Tries};
+use crate::rtp::{AudioDepacketizer, Depacketizer};
 use crate::time::DateTime;
 use crate::{Error, Result};
 
@@ -19,6 +19,8 @@ pub const DEFAULT_PORT: u16 = 554;
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
 const REPLY_TIMEOUT: Duration = Duration::from_secs(15);
 const MEDIA_TIMEOUT: Duration = Duration::from_secs(12);
+/// Room for each read, at least.
+const READ: usize = 32 * 1024;
 const MAX_HEAD: usize = 64 * 1024;
 const MAX_INTERLEAVED: usize = 16 * 1024 * 1024;
 
@@ -157,7 +159,7 @@ async fn connect_inner(
         .map_err(|_| Error::Timeout("connecting to RTSP"))??;
     tcp.set_nodelay(true)?;
     let mut session = RtspSession {
-        conn: Conn { tcp, buf: Vec::new() },
+        conn: Conn { tcp, buf: BytesMut::new() },
         base_url,
         credentials,
         auth: AuthState::default(),
@@ -186,10 +188,7 @@ async fn connect_inner(
     session.take_session_header(&video_setup)?;
     let video_channels = parse_interleaved(video_setup.header("transport")).unwrap_or((0, 1));
     session.video = Some(VideoTrack {
-        depacketizer: match sdp.video.codec {
-            VideoCodec::H264 => Depacketizer::H264(H264Depacketizer::new(&sdp.video.params)),
-            VideoCodec::H265 => Depacketizer::H265(H265Depacketizer::new(&sdp.video.params)),
-        },
+        depacketizer: Depacketizer::new(sdp.video.codec, &sdp.video.params),
         channel: video_channels.0,
     });
 
@@ -314,7 +313,7 @@ impl RtspSession {
         if let Some(track) = &mut self.video
             && track.channel == channel
         {
-            let packets = track.depacketizer.push(&data)?;
+            let packets = track.depacketizer.push(&data);
             for packet in packets {
                 let packet = self.apply_playback_timing(packet);
                 self.ready.push_back(packet);
@@ -508,17 +507,15 @@ impl RtspSession {
 
 struct Conn {
     tcp: TcpStream,
-    buf: Vec<u8>,
+    buf: BytesMut,
 }
 
 impl Conn {
     async fn fill(&mut self) -> Result<bool> {
-        let mut chunk = [0u8; 8192];
-        let n = self.tcp.read(&mut chunk).await?;
-        if n == 0 {
+        self.buf.reserve(READ);
+        if self.tcp.read_buf(&mut self.buf).await? == 0 {
             return Ok(false);
         }
-        self.buf.extend_from_slice(&chunk[..n]);
         if self.buf.len() > MAX_INTERLEAVED {
             return Err(Error::Protocol("RTSP stream buffer too large".into()));
         }
@@ -538,7 +535,7 @@ impl Conn {
         loop {
             if let Some(pos) = self.buf.windows(2).position(|w| w == b"\r\n") {
                 let line = String::from_utf8_lossy(&self.buf[..pos]).into_owned();
-                self.buf.drain(..pos + 2);
+                self.buf.advance(pos + 2);
                 return Ok(Some(line));
             }
             if self.buf.len() > max {
@@ -578,8 +575,8 @@ impl Conn {
                     "short interleaved frame body",
                 )));
             }
-            let data = self.buf[4..4 + len].to_vec();
-            self.buf.drain(..4 + len);
+            self.buf.advance(4);
+            let data = self.buf.split_to(len).freeze();
             return Ok(Some(Incoming::Interleaved { channel, data }));
         }
         let Some(start_line) = self.read_line(MAX_HEAD).await? else { return Ok(None) };
@@ -607,8 +604,7 @@ impl Conn {
                 "short RTSP message body",
             )));
         }
-        let body = self.buf[..content_length].to_vec();
-        self.buf.drain(..content_length);
+        let body = self.buf.split_to(content_length).freeze();
         let is_response = start_line.starts_with("RTSP/");
         let status = if is_response {
             start_line.split_whitespace().nth(1).and_then(|s| s.parse().ok())
@@ -620,14 +616,14 @@ impl Conn {
 }
 
 enum Incoming {
-    Interleaved { channel: u8, data: Vec<u8> },
+    Interleaved { channel: u8, data: Bytes },
     Message(RtspMessage),
 }
 
 struct RtspMessage {
     status: Option<u16>,
     headers: Vec<(String, String)>,
-    body: Vec<u8>,
+    body: Bytes,
 }
 
 impl RtspMessage {
@@ -1059,663 +1055,9 @@ fn decode_base64(text: &str) -> Option<Vec<u8>> {
         .ok()
 }
 
-// --- RTP depacketization ----------------------------------------------------
-
-struct Rtp<'a> {
-    marker: bool,
-    _payload_type: u8,
-    seq: u16,
-    timestamp: u32,
-    recorded_at: Option<RecordedTime>,
-    payload: &'a [u8],
-}
-
-fn parse_rtp(packet: &[u8]) -> Option<Rtp<'_>> {
-    if packet.len() < 12 || packet[0] >> 6 != 2 {
-        return None;
-    }
-    let csrc = usize::from(packet[0] & 0x0f) * 4;
-    let mut offset = 12 + csrc;
-    let mut recorded_at = None;
-    if packet[0] & 0x10 != 0 {
-        let header_end = offset.checked_add(4)?;
-        if header_end > packet.len() {
-            return None;
-        }
-        let profile = u16::from_be_bytes([packet[offset], packet[offset + 1]]);
-        let words = u16::from_be_bytes([packet[offset + 2], packet[offset + 3]]) as usize;
-        let data = header_end;
-        let extension_end = data.checked_add(words.checked_mul(4)?)?;
-        if extension_end > packet.len() {
-            return None;
-        }
-        if profile == 0xABAC && words >= 3 {
-            let extension = &packet[data..data + 12];
-            let seconds = u32::from_be_bytes(extension[0..4].try_into().ok()?);
-            let fraction = u32::from_be_bytes(extension[4..8].try_into().ok()?);
-            let (unix_seconds, nanosecond) = ntp_to_unix(seconds, fraction);
-            let flags = extension[8];
-            recorded_at = Some(RecordedTime {
-                unix_seconds,
-                nanosecond,
-                clean: flags & 0x80 != 0,
-                end: flags & 0x40 != 0,
-                discontinuity: flags & 0x20 != 0,
-                terminal: flags & 0x10 != 0,
-            });
-        }
-        offset = extension_end;
-    }
-    if offset > packet.len() {
-        return None;
-    }
-    let marker = packet[1] & 0x80 != 0;
-    let payload_type = packet[1] & 0x7f;
-    let seq = u16::from_be_bytes([packet[2], packet[3]]);
-    let timestamp = u32::from_be_bytes([packet[4], packet[5], packet[6], packet[7]]);
-    let mut end = packet.len();
-    if packet[0] & 0x20 != 0 {
-        let padding = *packet.last()? as usize;
-        if padding == 0 || padding > end - offset {
-            return None;
-        }
-        end -= padding;
-    }
-    Some(Rtp {
-        marker,
-        _payload_type: payload_type,
-        seq,
-        timestamp,
-        recorded_at,
-        payload: &packet[offset..end],
-    })
-}
-
-fn ntp_to_unix(seconds: u32, fraction: u32) -> (i64, u32) {
-    let unix_seconds = i64::from(seconds) - 2_208_988_800;
-    let nanosecond = ((u64::from(fraction) * 1_000_000_000) >> 32) as u32;
-    (unix_seconds, nanosecond)
-}
-
-fn start_code(out: &mut Vec<u8>) {
-    out.extend_from_slice(&[0, 0, 0, 1]);
-}
-
-#[derive(Default)]
-struct AccessUnit {
-    nals: Vec<Vec<u8>>,
-    keyframe: bool,
-    has_vps: bool,
-    has_sps: bool,
-    has_pps: bool,
-    rtp_timestamp: u32,
-    recorded_at: Option<RecordedTime>,
-}
-
-impl AccessUnit {
-    fn clear(&mut self) {
-        self.nals.clear();
-        self.keyframe = false;
-        self.has_vps = false;
-        self.has_sps = false;
-        self.has_pps = false;
-        self.rtp_timestamp = 0;
-        self.recorded_at = None;
-    }
-
-    fn start(&mut self, rtp_timestamp: u32, recorded_at: Option<RecordedTime>) {
-        self.rtp_timestamp = rtp_timestamp;
-        self.recorded_at = recorded_at;
-    }
-
-    fn add_h264(&mut self, nal: Vec<u8>) {
-        if let Some(first) = nal.first().copied() {
-            match first & 0x1f {
-                5 => self.keyframe = true,
-                7 => self.has_sps = true,
-                8 => self.has_pps = true,
-                _ => {}
-            }
-        }
-        self.nals.push(nal);
-    }
-
-    fn add_h265(&mut self, nal: Vec<u8>) {
-        if nal.len() >= 2 {
-            match (nal[0] >> 1) & 0x3f {
-                16..=21 => self.keyframe = true,
-                32 => self.has_vps = true,
-                33 => self.has_sps = true,
-                34 => self.has_pps = true,
-                _ => {}
-            }
-        }
-        self.nals.push(nal);
-    }
-
-    fn finish_h264(&mut self, params: &ParameterSets) -> Option<Packet> {
-        if self.nals.is_empty() {
-            self.clear();
-            return None;
-        }
-        let keyframe = self.keyframe;
-        let rtp_timestamp = self.rtp_timestamp;
-        let recorded_at = self.recorded_at;
-        let mut out = Vec::new();
-        if keyframe {
-            if !self.has_sps
-                && let Some(sps) = &params.sps
-            {
-                start_code(&mut out);
-                out.extend_from_slice(sps);
-            }
-            if !self.has_pps
-                && let Some(pps) = &params.pps
-            {
-                start_code(&mut out);
-                out.extend_from_slice(pps);
-            }
-        }
-        for nal in self.nals.drain(..) {
-            start_code(&mut out);
-            out.extend_from_slice(&nal);
-        }
-        self.clear();
-        Some(Packet::Video {
-            codec: VideoCodec::H264,
-            keyframe,
-            rtp_timestamp,
-            recorded_at,
-            data: Bytes::from(out),
-        })
-    }
-
-    fn finish_h265(&mut self, params: &ParameterSets) -> Option<Packet> {
-        if self.nals.is_empty() {
-            self.clear();
-            return None;
-        }
-        let keyframe = self.keyframe;
-        let rtp_timestamp = self.rtp_timestamp;
-        let recorded_at = self.recorded_at;
-        let mut out = Vec::new();
-        if keyframe {
-            for (has, set) in [
-                (self.has_vps, params.vps.as_ref()),
-                (self.has_sps, params.sps.as_ref()),
-                (self.has_pps, params.pps.as_ref()),
-            ] {
-                if !has && let Some(set) = set {
-                    start_code(&mut out);
-                    out.extend_from_slice(set);
-                }
-            }
-        }
-        for nal in self.nals.drain(..) {
-            start_code(&mut out);
-            out.extend_from_slice(&nal);
-        }
-        self.clear();
-        Some(Packet::Video {
-            codec: VideoCodec::H265,
-            keyframe,
-            rtp_timestamp,
-            recorded_at,
-            data: Bytes::from(out),
-        })
-    }
-}
-
-enum Depacketizer {
-    H264(H264Depacketizer),
-    H265(H265Depacketizer),
-}
-
-impl Depacketizer {
-    fn push(&mut self, rtp_packet: &[u8]) -> Result<Vec<Packet>> {
-        let Some(rtp) = parse_rtp(rtp_packet) else {
-            return Ok(Vec::new());
-        };
-        match self {
-            Self::H264(d) => Ok(d.push(&rtp)),
-            Self::H265(d) => Ok(d.push(&rtp)),
-        }
-    }
-}
-
-struct H264Depacketizer {
-    params: ParameterSets,
-    au: AccessUnit,
-    current_ts: Option<u32>,
-    last_seq: Option<u16>,
-    fu: Option<(u8, Vec<u8>)>,
-    drop_until_key: bool,
-}
-
-impl H264Depacketizer {
-    fn new(params: &ParameterSets) -> Self {
-        Self {
-            params: params.clone(),
-            au: AccessUnit::default(),
-            current_ts: None,
-            last_seq: None,
-            fu: None,
-            drop_until_key: false,
-        }
-    }
-
-    fn on_loss(&mut self) {
-        self.au.clear();
-        self.fu = None;
-        self.current_ts = None;
-        self.drop_until_key = true;
-    }
-
-    fn add_nal(&mut self, nal: Vec<u8>) {
-        match nal.first().copied().map(|b| b & 0x1f) {
-            Some(7) => self.params.sps = Some(nal.clone()),
-            Some(8) => self.params.pps = Some(nal.clone()),
-            _ => {}
-        }
-        self.au.add_h264(nal);
-    }
-
-    fn push(&mut self, rtp: &Rtp<'_>) -> Vec<Packet> {
-        let mut out = Vec::new();
-        if let Some(last) = self.last_seq
-            && last.wrapping_add(1) != rtp.seq
-        {
-            self.on_loss();
-        }
-        self.last_seq = Some(rtp.seq);
-        let starts_au = self.current_ts != Some(rtp.timestamp);
-        if self.current_ts.is_some_and(|ts| ts != rtp.timestamp) {
-            if let Some(packet) = self.au.finish_h264(&self.params) {
-                out.push(packet);
-            }
-            self.fu = None;
-        }
-        if starts_au || (self.au.nals.is_empty() && self.fu.is_none()) {
-            self.au.start(rtp.timestamp, rtp.recorded_at);
-        } else if rtp.recorded_at.is_some() {
-            self.au.recorded_at = rtp.recorded_at;
-        }
-        self.current_ts = Some(rtp.timestamp);
-        let payload = rtp.payload;
-        if payload.is_empty() {
-            if rtp.marker
-                && let Some(packet) = self.au.finish_h264(&self.params)
-            {
-                out.push(packet);
-            }
-            return out;
-        }
-        let nal_type = payload[0] & 0x1f;
-        let is_key_start = match nal_type {
-            5 => true,
-            24 => {
-                // STAP-A: look for an IDR inside.
-                let mut i = 1;
-                let mut key = false;
-                while i + 2 <= payload.len() {
-                    let len = u16::from_be_bytes([payload[i], payload[i + 1]]) as usize;
-                    i += 2;
-                    if i + len > payload.len() {
-                        break;
-                    }
-                    if len > 0 && payload[i] & 0x1f == 5 {
-                        key = true;
-                    }
-                    i += len;
-                }
-                key
-            }
-            28 => payload.len() >= 2 && (payload[1] & 0x80 != 0) && (payload[1] & 0x1f == 5),
-            _ => false,
-        };
-        if self.drop_until_key {
-            if is_key_start {
-                self.drop_until_key = false;
-            } else {
-                if rtp.marker {
-                    self.au.clear();
-                }
-                return out;
-            }
-        }
-        match nal_type {
-            1..=23 => {
-                self.add_nal(payload.to_vec());
-            }
-            24 => {
-                let mut i = 1;
-                while i + 2 <= payload.len() {
-                    let len = u16::from_be_bytes([payload[i], payload[i + 1]]) as usize;
-                    i += 2;
-                    if len == 0 || i + len > payload.len() {
-                        log::debug!("malformed STAP-A");
-                        break;
-                    }
-                    self.add_nal(payload[i..i + len].to_vec());
-                    i += len;
-                }
-            }
-            28 => {
-                if payload.len() < 2 {
-                    log::debug!("short FU-A");
-                } else {
-                    let fu_header = payload[1];
-                    let start = fu_header & 0x80 != 0;
-                    let end = fu_header & 0x40 != 0;
-                    let inner_type = fu_header & 0x1f;
-                    if start {
-                        let replaces_fu = self.fu.is_some();
-                        if replaces_fu {
-                            // A new FU before the previous ended means a loss.
-                            self.au.clear();
-                            self.drop_until_key = true;
-                            if inner_type != 5 {
-                                self.fu = None;
-                                if rtp.marker {
-                                    self.au.clear();
-                                }
-                                return out;
-                            }
-                            self.drop_until_key = false;
-                            self.au.start(rtp.timestamp, rtp.recorded_at);
-                        }
-                        let header = (payload[0] & 0xe0) | inner_type;
-                        let mut nal = Vec::with_capacity(1 + payload.len().saturating_sub(2));
-                        nal.push(header);
-                        if end {
-                            nal.extend_from_slice(&payload[2..]);
-                            self.fu = None;
-                            self.add_nal(nal);
-                        } else {
-                            nal.extend_from_slice(&payload[2..]);
-                            self.fu = Some((inner_type, nal));
-                        }
-                    } else if let Some((expected, mut nal)) = self.fu.take() {
-                        if expected != inner_type {
-                            self.on_loss();
-                        } else {
-                            nal.extend_from_slice(&payload[2..]);
-                            if end {
-                                self.add_nal(nal);
-                            } else {
-                                self.fu = Some((expected, nal));
-                            }
-                        }
-                    }
-                }
-            }
-            // STAP-B, MTAP and FU-B are not required for the common Dahua profile.
-            25..=27 | 29 => {
-                log::debug!("unsupported H.264 RTP packetization type {nal_type}");
-                self.au.clear();
-                self.drop_until_key = true;
-            }
-            _ => {}
-        }
-        if rtp.marker
-            && let Some(packet) = self.au.finish_h264(&self.params)
-        {
-            out.push(packet);
-        }
-        out
-    }
-}
-
-struct H265Depacketizer {
-    params: ParameterSets,
-    au: AccessUnit,
-    current_ts: Option<u32>,
-    last_seq: Option<u16>,
-    fu: Option<(u8, Vec<u8>)>,
-    drop_until_key: bool,
-}
-
-impl H265Depacketizer {
-    fn new(params: &ParameterSets) -> Self {
-        Self {
-            params: params.clone(),
-            au: AccessUnit::default(),
-            current_ts: None,
-            last_seq: None,
-            fu: None,
-            drop_until_key: false,
-        }
-    }
-
-    fn on_loss(&mut self) {
-        self.au.clear();
-        self.fu = None;
-        self.current_ts = None;
-        self.drop_until_key = true;
-    }
-
-    fn add_nal(&mut self, nal: Vec<u8>) {
-        if nal.len() >= 2 {
-            match (nal[0] >> 1) & 0x3f {
-                32 => self.params.vps = Some(nal.clone()),
-                33 => self.params.sps = Some(nal.clone()),
-                34 => self.params.pps = Some(nal.clone()),
-                _ => {}
-            }
-        }
-        self.au.add_h265(nal);
-    }
-
-    fn push(&mut self, rtp: &Rtp<'_>) -> Vec<Packet> {
-        let mut out = Vec::new();
-        if let Some(last) = self.last_seq
-            && last.wrapping_add(1) != rtp.seq
-        {
-            self.on_loss();
-        }
-        self.last_seq = Some(rtp.seq);
-        let starts_au = self.current_ts != Some(rtp.timestamp);
-        if self.current_ts.is_some_and(|ts| ts != rtp.timestamp) {
-            if let Some(packet) = self.au.finish_h265(&self.params) {
-                out.push(packet);
-            }
-            self.fu = None;
-        }
-        if starts_au || (self.au.nals.is_empty() && self.fu.is_none()) {
-            self.au.start(rtp.timestamp, rtp.recorded_at);
-        } else if rtp.recorded_at.is_some() {
-            self.au.recorded_at = rtp.recorded_at;
-        }
-        self.current_ts = Some(rtp.timestamp);
-        let payload = rtp.payload;
-        if payload.len() < 2 {
-            if rtp.marker
-                && let Some(packet) = self.au.finish_h265(&self.params)
-            {
-                out.push(packet);
-            }
-            return out;
-        }
-        let nal_type = (payload[0] >> 1) & 0x3f;
-        let is_key_start = match nal_type {
-            16..=21 => true,
-            48 => {
-                let mut i = 2;
-                let mut key = false;
-                while i + 2 <= payload.len() {
-                    let len = u16::from_be_bytes([payload[i], payload[i + 1]]) as usize;
-                    i += 2;
-                    if i + len > payload.len() {
-                        break;
-                    }
-                    if len >= 2 {
-                        let ty = (payload[i] >> 1) & 0x3f;
-                        if (16..=21).contains(&ty) {
-                            key = true;
-                        }
-                    }
-                    i += len;
-                }
-                key
-            }
-            49 => {
-                payload.len() >= 3
-                    && (payload[2] & 0x80 != 0)
-                    && (16..=21).contains(&(payload[2] & 0x3f))
-            }
-            _ => false,
-        };
-        if self.drop_until_key {
-            if is_key_start {
-                self.drop_until_key = false;
-            } else {
-                if rtp.marker {
-                    self.au.clear();
-                }
-                return out;
-            }
-        }
-        match nal_type {
-            0..=47 => self.add_nal(payload.to_vec()),
-            48 => {
-                let mut i = 2;
-                while i + 2 <= payload.len() {
-                    let len = u16::from_be_bytes([payload[i], payload[i + 1]]) as usize;
-                    i += 2;
-                    if len < 2 || i + len > payload.len() {
-                        log::debug!("malformed HEVC aggregation packet");
-                        break;
-                    }
-                    self.add_nal(payload[i..i + len].to_vec());
-                    i += len;
-                }
-            }
-            49 => {
-                if payload.len() < 3 {
-                    log::debug!("short FU");
-                } else {
-                    let fu_header = payload[2];
-                    let start = fu_header & 0x80 != 0;
-                    let end = fu_header & 0x40 != 0;
-                    let inner_type = fu_header & 0x3f;
-                    if start {
-                        let replaces_fu = self.fu.is_some();
-                        if replaces_fu {
-                            self.au.clear();
-                            self.drop_until_key = true;
-                            if !(16..=21).contains(&inner_type) {
-                                self.fu = None;
-                                if rtp.marker {
-                                    self.au.clear();
-                                }
-                                return out;
-                            }
-                            self.drop_until_key = false;
-                            self.au.start(rtp.timestamp, rtp.recorded_at);
-                        }
-                        let first = (payload[0] & 0x81) | (inner_type << 1);
-                        let second = payload[1];
-                        let mut nal = Vec::with_capacity(2 + payload.len().saturating_sub(3));
-                        nal.push(first);
-                        nal.push(second);
-                        nal.extend_from_slice(&payload[3..]);
-                        if end {
-                            self.fu = None;
-                            self.add_nal(nal);
-                        } else {
-                            self.fu = Some((inner_type, nal));
-                        }
-                    } else if let Some((expected, mut nal)) = self.fu.take() {
-                        if expected != inner_type {
-                            self.on_loss();
-                        } else {
-                            nal.extend_from_slice(&payload[3..]);
-                            if end {
-                                self.add_nal(nal);
-                            } else {
-                                self.fu = Some((expected, nal));
-                            }
-                        }
-                    }
-                }
-            }
-            _ => {}
-        }
-        if rtp.marker
-            && let Some(packet) = self.au.finish_h265(&self.params)
-        {
-            out.push(packet);
-        }
-        out
-    }
-}
-
-struct AudioDepacketizer {
-    codec: AudioCodec,
-    sample_rate: u32,
-}
-
-impl AudioDepacketizer {
-    fn push(&mut self, rtp_packet: &[u8]) -> Option<Packet> {
-        let rtp = parse_rtp(rtp_packet)?;
-        if rtp.payload.is_empty() {
-            return None;
-        }
-        Some(Packet::Audio {
-            codec: self.codec,
-            sample_rate: self.sample_rate,
-            data: Bytes::copy_from_slice(rtp.payload),
-        })
-    }
-}
-
-/// A base64 SDP parameter set as Annex-B, for tests and callers.
-pub fn annex_b(nal: &[u8]) -> Vec<u8> {
-    let mut out = Vec::with_capacity(nal.len() + 4);
-    start_code(&mut out);
-    out.extend_from_slice(nal);
-    out
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    fn rtp(seq: u16, ts: u32, marker: bool, payload: &[u8]) -> Vec<u8> {
-        let mut out = vec![0x80, if marker { 0x80 } else { 0 } | 96];
-        out.extend_from_slice(&seq.to_be_bytes());
-        out.extend_from_slice(&ts.to_be_bytes());
-        out.extend_from_slice(&[0, 0, 0, 1]);
-        out.extend_from_slice(payload);
-        out
-    }
-
-    fn rtp_extension(
-        seq: u16,
-        ts: u32,
-        marker: bool,
-        payload: &[u8],
-        profile: u16,
-        extension: &[u8],
-    ) -> Vec<u8> {
-        assert_eq!(extension.len() % 4, 0);
-        let mut out = rtp(seq, ts, marker, &[]);
-        out[0] |= 0x10;
-        out.extend_from_slice(&profile.to_be_bytes());
-        out.extend_from_slice(&((extension.len() / 4) as u16).to_be_bytes());
-        out.extend_from_slice(extension);
-        out.extend_from_slice(payload);
-        out
-    }
-
-    fn abac_extension(seconds: u32, fraction: u32, flags: u8) -> [u8; 12] {
-        let mut extension = [0u8; 12];
-        extension[0..4].copy_from_slice(&seconds.to_be_bytes());
-        extension[4..8].copy_from_slice(&fraction.to_be_bytes());
-        extension[8] = flags;
-        extension[9] = 7; // Cseq; the remaining bytes are padding.
-        extension
-    }
 
     fn reply(headers: &[(&str, &str)]) -> RtspMessage {
         RtspMessage {
@@ -1724,7 +1066,7 @@ mod tests {
                 .iter()
                 .map(|(key, value)| ((*key).to_owned(), (*value).to_owned()))
                 .collect(),
-            body: Vec::new(),
+            body: Bytes::new(),
         }
     }
 
@@ -1808,46 +1150,6 @@ a=control:trackID=1\n";
     }
 
     #[test]
-    fn converts_ntp_epoch_and_fraction_with_integers() {
-        assert_eq!(ntp_to_unix(2_208_988_800, 0), (0, 0));
-        assert_eq!(ntp_to_unix(2_208_988_800, 0x8000_0000), (0, 500_000_000));
-        assert_eq!(ntp_to_unix(2_208_988_800, u32::MAX), (0, 999_999_999));
-        assert_eq!(ntp_to_unix(2_208_988_799, 0), (-1, 0));
-    }
-
-    #[test]
-    fn parses_abac_with_csrc_and_padding_and_skips_unknown_extensions() {
-        let extension = abac_extension(2_208_988_801, 0x8000_0000, 0xf0);
-        let payload = [0x65, 1, 2];
-        let mut packet = rtp_extension(9, 1234, true, &payload, 0xABAC, &extension);
-        let tail = packet.split_off(12);
-        packet.extend_from_slice(&[1, 2, 3, 4]); // One CSRC entry.
-        packet.extend_from_slice(&tail);
-        packet[0] = 0xb1; // V=2, padding, extension and one CSRC.
-        packet.extend_from_slice(&[0, 0, 3]);
-
-        let parsed = parse_rtp(&packet).unwrap();
-        assert_eq!((parsed.seq, parsed.timestamp), (9, 1234));
-        assert_eq!(parsed.payload, payload);
-        assert_eq!(
-            parsed.recorded_at,
-            Some(RecordedTime {
-                unix_seconds: 1,
-                nanosecond: 500_000_000,
-                clean: true,
-                end: true,
-                discontinuity: true,
-                terminal: true,
-            })
-        );
-
-        let unknown = rtp_extension(10, 1235, true, &payload, 0x1234, &[0xaa; 12]);
-        let parsed = parse_rtp(&unknown).unwrap();
-        assert_eq!(parsed.payload, payload);
-        assert_eq!(parsed.recorded_at, None);
-    }
-
-    #[test]
     fn play_range_and_rtp_info_derive_recorded_time() {
         let reply = reply(&[
             ("Range", "clock=19700101T000000.250Z-19700101T000010Z"),
@@ -1906,198 +1208,5 @@ a=control:trackID=1\n";
         ]));
         assert_eq!(npt.resolve(1000, true, None), None);
         assert_eq!(PlaybackTiming::default().resolve(1000, true, None), None);
-    }
-
-    #[test]
-    fn h264_single_nal_and_parameter_injection() {
-        let sps = vec![0x67, 0x42, 0x00, 0x1f];
-        let pps = vec![0x68, 0xce, 0x3c, 0x80];
-        let params =
-            ParameterSets { sps: Some(sps.clone()), pps: Some(pps.clone()), ..Default::default() };
-        let mut d = H264Depacketizer::new(&params);
-        let idr = vec![0x65, 0x88, 0x84];
-        let packets = d.push(&parse_rtp(&rtp(1, 100, true, &idr)).unwrap());
-        assert_eq!(packets.len(), 1);
-        let Packet::Video { codec, keyframe, data, .. } = &packets[0] else { panic!() };
-        assert_eq!((*codec, *keyframe), (VideoCodec::H264, true));
-        let expected: Vec<u8> = [annex_b(&sps), annex_b(&pps), annex_b(&idr)].concat();
-        assert_eq!(data.as_ref(), expected.as_slice());
-    }
-
-    #[test]
-    fn h264_single_and_fu_a_keep_replay_metadata() {
-        let extension = abac_extension(2_208_988_802, 0x4000_0000, 0x90);
-        let expected = RecordedTime {
-            unix_seconds: 2,
-            nanosecond: 250_000_000,
-            clean: true,
-            end: false,
-            discontinuity: false,
-            terminal: true,
-        };
-        let mut single = H264Depacketizer::new(&ParameterSets::default());
-        let packet = rtp_extension(1, 100, true, &[0x65, 1], 0xABAC, &extension);
-        let packets = single.push(&parse_rtp(&packet).unwrap());
-        let Packet::Video { rtp_timestamp, recorded_at, .. } = &packets[0] else { panic!() };
-        assert_eq!(*rtp_timestamp, 100);
-        assert_eq!(*recorded_at, Some(expected));
-
-        let mut fragmented = H264Depacketizer::new(&ParameterSets::default());
-        let start = rtp_extension(2, 200, false, &[0x7c, 0x80 | 5, 0xaa], 0xABAC, &extension);
-        assert!(fragmented.push(&parse_rtp(&start).unwrap()).is_empty());
-        let end = rtp(3, 200, true, &[0x7c, 0x40 | 5, 0xbb]);
-        let packets = fragmented.push(&parse_rtp(&end).unwrap());
-        let Packet::Video { rtp_timestamp, recorded_at, data, .. } = &packets[0] else { panic!() };
-        assert_eq!(*rtp_timestamp, 200);
-        assert_eq!(*recorded_at, Some(expected));
-        assert_eq!(data.as_ref(), [0, 0, 0, 1, 0x65, 0xaa, 0xbb]);
-    }
-
-    #[test]
-    fn h264_stap_a_and_fu_a() {
-        let params = ParameterSets::default();
-        let mut d = H264Depacketizer::new(&params);
-        let sps = [0x67, 1, 2];
-        let pps = [0x68, 3];
-        let idr = [0x65, 4, 5];
-        let mut stap = vec![24];
-        for nal in [&sps[..], &pps[..], &idr[..]] {
-            stap.extend_from_slice(&(nal.len() as u16).to_be_bytes());
-            stap.extend_from_slice(nal);
-        }
-        let packets = d.push(&parse_rtp(&rtp(1, 50, true, &stap)).unwrap());
-        assert_eq!(packets.len(), 1);
-        assert!(matches!(&packets[0], Packet::Video { keyframe: true, .. }));
-
-        // FU-A split into two packets.
-        let mut d = H264Depacketizer::new(&ParameterSets::default());
-        let start = [0x7c, 0x80 | 5, 0xaa, 0xbb];
-        let end = [0x7c, 0x40 | 5, 0xcc];
-        assert!(d.push(&parse_rtp(&rtp(1, 70, false, &start)).unwrap()).is_empty());
-        let packets = d.push(&parse_rtp(&rtp(2, 70, true, &end)).unwrap());
-        assert_eq!(packets.len(), 1);
-        let Packet::Video { keyframe, data, .. } = &packets[0] else { panic!() };
-        assert!(keyframe);
-        assert_eq!(data.as_ref(), [0, 0, 0, 1, 0x65, 0xaa, 0xbb, 0xcc]);
-    }
-
-    #[test]
-    fn h264_drops_after_sequence_gap_until_keyframe() {
-        let mut d = H264Depacketizer::new(&ParameterSets::default());
-        let p1 = rtp(1, 10, false, &[0x41, 1]);
-        let p2 = rtp(3, 10, false, &[0x41, 2]);
-        let p3 = rtp(4, 10, true, &[0x41, 3]);
-        assert!(d.push(&parse_rtp(&p1).unwrap()).is_empty());
-        assert!(d.push(&parse_rtp(&p2).unwrap()).is_empty());
-        assert!(d.push(&parse_rtp(&p3).unwrap()).is_empty(), "corrupt frame dropped");
-        let key = rtp(5, 20, true, &[0x65, 9]);
-        let packets = d.push(&parse_rtp(&key).unwrap());
-        assert_eq!(packets.len(), 1);
-        assert!(matches!(&packets[0], Packet::Video { keyframe: true, .. }));
-    }
-
-    #[test]
-    fn h265_single_ap_fu_and_params() {
-        let params = ParameterSets::default();
-        let mut d = H265Depacketizer::new(&params);
-        // IDR_W_RADL: type 19 => first byte (19 << 1) = 0x26.
-        let idr = [0x26, 0x01, 0x02];
-        let packets = d.push(&parse_rtp(&rtp(1, 1, true, &idr)).unwrap());
-        assert_eq!(packets.len(), 1);
-        let Packet::Video { codec, keyframe, data, .. } = &packets[0] else { panic!() };
-        assert_eq!((*codec, *keyframe), (VideoCodec::H265, true));
-        assert_eq!(data.as_ref(), [0, 0, 0, 1, 0x26, 0x01, 0x02]);
-
-        // FU: type 19, start/end.
-        let mut d = H265Depacketizer::new(&ParameterSets::default());
-        let start = [49 << 1, 0x01, 0x80 | 19, 0xaa];
-        let end = [49 << 1, 0x01, 0x40 | 19, 0xbb];
-        assert!(d.push(&parse_rtp(&rtp(1, 2, false, &start)).unwrap()).is_empty());
-        let packets = d.push(&parse_rtp(&rtp(2, 2, true, &end)).unwrap());
-        assert_eq!(packets.len(), 1);
-        let Packet::Video { keyframe, data, .. } = &packets[0] else { panic!() };
-        assert!(keyframe);
-        assert_eq!(data.as_ref(), [0, 0, 0, 1, 0x26, 0x01, 0xaa, 0xbb]);
-
-        // AP with VPS, SPS, PPS and IDR.
-        let mut d = H265Depacketizer::new(&ParameterSets::default());
-        let nals: [Vec<u8>; 4] =
-            [vec![32 << 1, 1], vec![33 << 1, 2], vec![34 << 1, 3], vec![19 << 1, 4]];
-        let mut ap = vec![48 << 1, 1];
-        for nal in &nals {
-            ap.extend_from_slice(&(nal.len() as u16).to_be_bytes());
-            ap.extend_from_slice(nal);
-        }
-        let packets = d.push(&parse_rtp(&rtp(1, 3, true, &ap)).unwrap());
-        assert_eq!(packets.len(), 1);
-        assert!(matches!(&packets[0], Packet::Video { keyframe: true, .. }));
-        assert!(d.params.vps.is_some() && d.params.sps.is_some() && d.params.pps.is_some());
-    }
-
-    #[test]
-    fn h265_single_ap_and_fu_keep_replay_metadata() {
-        let extension = abac_extension(2_208_988_803, 0, 0x80);
-        let expected = RecordedTime {
-            unix_seconds: 3,
-            nanosecond: 0,
-            clean: true,
-            end: false,
-            discontinuity: false,
-            terminal: false,
-        };
-        let idr = [0x26, 0x01, 0x02];
-
-        let mut single = H265Depacketizer::new(&ParameterSets::default());
-        let packet = rtp_extension(1, 10, true, &idr, 0xABAC, &extension);
-        let packets = single.push(&parse_rtp(&packet).unwrap());
-        assert!(matches!(
-            &packets[0],
-            Packet::Video { rtp_timestamp: 10, recorded_at: Some(time), .. } if *time == expected
-        ));
-
-        let mut aggregation = H265Depacketizer::new(&ParameterSets::default());
-        let mut ap = vec![48 << 1, 1];
-        ap.extend_from_slice(&(idr.len() as u16).to_be_bytes());
-        ap.extend_from_slice(&idr);
-        let packet = rtp_extension(2, 20, true, &ap, 0xABAC, &extension);
-        let packets = aggregation.push(&parse_rtp(&packet).unwrap());
-        assert!(matches!(
-            &packets[0],
-            Packet::Video { rtp_timestamp: 20, recorded_at: Some(time), .. } if *time == expected
-        ));
-
-        let mut fragmented = H265Depacketizer::new(&ParameterSets::default());
-        let start = rtp_extension(3, 30, false, &[49 << 1, 1, 0x80 | 19, 0xaa], 0xABAC, &extension);
-        assert!(fragmented.push(&parse_rtp(&start).unwrap()).is_empty());
-        let end = rtp(4, 30, true, &[49 << 1, 1, 0x40 | 19, 0xbb]);
-        let packets = fragmented.push(&parse_rtp(&end).unwrap());
-        assert!(matches!(
-            &packets[0],
-            Packet::Video { rtp_timestamp: 30, recorded_at: Some(time), .. } if *time == expected
-        ));
-    }
-
-    #[test]
-    fn g711_audio_packets_pass_through() {
-        let mut d = AudioDepacketizer { codec: AudioCodec::PcmAlaw, sample_rate: 8000 };
-        let packet = d.push(&rtp(1, 1, false, &[0xd5, 0x55])).unwrap();
-        let Packet::Audio { codec, sample_rate, data } = packet else { panic!() };
-        assert_eq!(
-            (codec, sample_rate, data.as_ref()),
-            (AudioCodec::PcmAlaw, 8000, &[0xd5, 0x55][..])
-        );
-        assert!(d.push(&rtp(2, 2, false, &[])).is_none());
-    }
-
-    #[test]
-    fn ignores_bad_rtp() {
-        assert!(parse_rtp(&[0u8; 5]).is_none());
-        let mut wrong_version = rtp(1, 1, false, &[0x65]);
-        wrong_version[0] = 0x40;
-        assert!(parse_rtp(&wrong_version).is_none());
-        let mut bad_padding = rtp(1, 1, false, &[0x65]);
-        bad_padding[0] |= 0x20;
-        bad_padding.push(9);
-        assert!(parse_rtp(&bad_padding).is_none());
     }
 }

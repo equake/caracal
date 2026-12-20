@@ -1,6 +1,7 @@
 //! Dahua/Intelbras driver: HTTP CGI + Digest, RTSP media and DHIP discovery, with a
 //! framed JSON/RPC2 fallback for devices without the HTTP CGI service.
 
+mod convert;
 mod recordings;
 
 use std::collections::BTreeMap;
@@ -16,6 +17,8 @@ use nvr_dahua::events::EventAction;
 use nvr_dahua::profile::{Identity, Profile};
 use nvr_dahua::rtsp;
 use nvr_device as dev;
+
+use convert::{convert, convert_rtsp, credentials, event_kind, from_dahua, media};
 
 /// Not worth delaying the connection for longer.
 const ABOUT_TIMEOUT: Duration = Duration::from_secs(3);
@@ -49,10 +52,7 @@ impl dev::Driver for DahuaDriver {
             return Err(dev::Error::Protocol("the device address is empty".into()));
         }
         let port = endpoint.port.unwrap_or(80);
-        let credentials = Credentials {
-            username: endpoint.credentials.username.clone(),
-            password: endpoint.credentials.password.clone(),
-        };
+        let credentials = credentials(endpoint);
         let cgi = Cgi::new(endpoint.host.clone(), port, credentials.clone());
         match cgi.device_type().await {
             Ok(device_type) => self.connect_http(endpoint, port, cgi, device_type).await,
@@ -269,18 +269,9 @@ fn channel_count(
     if let Some(n) = dahua::cgi::parse_camera_num(&identity.system_info) {
         return n.clamp(1, MAX_CHANNELS);
     }
-    // Only fall back to one channel when there is nothing suggesting a recorder.
-    let class = identity.device_class.as_deref().unwrap_or_default().to_ascii_uppercase();
-    let looks_recorder = class.contains("NVR")
-        || class.contains("DVR")
-        || identity.device_type.to_ascii_uppercase().starts_with("NVD")
-        || identity.device_type.to_ascii_uppercase().starts_with("MHDX");
-    if !looks_recorder {
-        1
-    } else {
-        log::warn!("channel count unavailable; assuming 1 channel");
-        1
-    }
+    // Right for a camera, and the best there is for a recorder.
+    log::warn!("channel count unavailable; assuming 1 channel");
+    1
 }
 
 fn parse_ptz_caps(text: &str) -> Option<bool> {
@@ -430,84 +421,43 @@ async fn rpc2_device(
     }))
 }
 
-fn find_rpc_string(value: &serde_json::Value, names: &[&str]) -> Option<String> {
+/// The first value under any of the names, the first of them if there are many, that `read`
+/// takes. What is nested comes after.
+fn find_rpc<'a, T>(
+    value: &'a serde_json::Value,
+    names: &[&str],
+    read: &dyn Fn(&'a serde_json::Value) -> Option<T>,
+) -> Option<T> {
     match value {
-        serde_json::Value::Object(map) => {
-            for name in names {
-                if let Some(found) =
-                    map.iter().find(|(k, _)| k.eq_ignore_ascii_case(name)).map(|(_, v)| v)
-                {
-                    match found {
-                        serde_json::Value::String(s) if !s.trim().is_empty() => {
-                            return Some(s.trim().to_owned());
-                        }
-                        serde_json::Value::Number(n) => return Some(n.to_string()),
-                        _ => {}
-                    }
-                }
-            }
-            for nested in map.values() {
-                if let Some(found) = find_rpc_string(nested, names) {
-                    return Some(found);
-                }
-            }
-            None
-        }
+        serde_json::Value::Object(map) => names
+            .iter()
+            .filter_map(|name| map.iter().find(|(k, _)| k.eq_ignore_ascii_case(name)))
+            .find_map(|(_, v)| read(v))
+            .or_else(|| map.values().find_map(|nested| find_rpc(nested, names, read))),
         serde_json::Value::Array(items) => {
-            items.iter().find_map(|item| find_rpc_string(item, names))
+            items.iter().find_map(|item| find_rpc(item, names, read))
         }
         _ => None,
     }
+}
+
+fn find_rpc_string(value: &serde_json::Value, names: &[&str]) -> Option<String> {
+    find_rpc(value, names, &|found| match found {
+        serde_json::Value::String(s) if !s.trim().is_empty() => Some(s.trim().to_owned()),
+        serde_json::Value::Number(n) => Some(n.to_string()),
+        _ => None,
+    })
 }
 
 fn find_rpc_number(value: &serde_json::Value, names: &[&str]) -> Option<u64> {
-    match value {
-        serde_json::Value::Object(map) => {
-            for name in names {
-                if let Some(found) =
-                    map.iter().find(|(k, _)| k.eq_ignore_ascii_case(name)).map(|(_, v)| v)
-                {
-                    match found {
-                        serde_json::Value::Number(n) => {
-                            if let Some(n) = n.as_u64() {
-                                return Some(n);
-                            }
-                        }
-                        serde_json::Value::String(s) => {
-                            if let Ok(n) = s.trim().parse() {
-                                return Some(n);
-                            }
-                        }
-                        _ => {}
-                    }
-                }
-            }
-            map.values().find_map(|nested| find_rpc_number(nested, names))
-        }
-        serde_json::Value::Array(items) => {
-            items.iter().find_map(|item| find_rpc_number(item, names))
-        }
+    find_rpc(value, names, &|found| match found {
+        serde_json::Value::Number(n) => n.as_u64(),
+        serde_json::Value::String(s) => s.trim().parse().ok(),
         _ => None,
-    }
+    })
 }
 
 fn parse_rpc_titles(reply: &serde_json::Value) -> Vec<String> {
-    fn find_key<'a>(value: &'a serde_json::Value, names: &[&str]) -> Option<&'a serde_json::Value> {
-        match value {
-            serde_json::Value::Object(map) => {
-                for name in names {
-                    if let Some(found) =
-                        map.iter().find(|(k, _)| k.eq_ignore_ascii_case(name)).map(|(_, v)| v)
-                    {
-                        return Some(found);
-                    }
-                }
-                map.values().find_map(|nested| find_key(nested, names))
-            }
-            serde_json::Value::Array(items) => items.iter().find_map(|item| find_key(item, names)),
-            _ => None,
-        }
-    }
     fn from_value(value: &serde_json::Value) -> Option<Vec<String>> {
         match value {
             serde_json::Value::Array(items) => {
@@ -535,7 +485,7 @@ fn parse_rpc_titles(reply: &serde_json::Value) -> Vec<String> {
             _ => None,
         }
     }
-    let target = find_key(reply, &["ChannelTitle"]).or_else(|| find_key(reply, &["table"]));
+    let target = ["ChannelTitle", "table"].iter().find_map(|n| find_rpc(reply, &[*n], &Some));
     if let Some(titles) = target.and_then(from_value) {
         return titles;
     }
@@ -591,10 +541,7 @@ impl dev::Live for DahuaDevice {
             dev::StreamKind::Sub => 1,
         };
         let path = self.profile.rtsp_path(channel.0, subtype);
-        let credentials = Credentials {
-            username: self.endpoint.credentials.username.clone(),
-            password: self.endpoint.credentials.password.clone(),
-        };
+        let credentials = credentials(&self.endpoint);
         let session =
             rtsp::connect(&self.endpoint.host, self.profile.rtsp_port, &path, credentials)
                 .await
@@ -609,30 +556,7 @@ struct LiveStream(rtsp::RtspSession);
 impl dev::MediaStream for LiveStream {
     async fn next(&mut self) -> dev::Result<Option<dev::MediaPacket>> {
         let packet = self.0.next_packet().await.map_err(convert_rtsp)?;
-        Ok(packet.map(|packet| match packet {
-            rtsp::Packet::Video { codec, keyframe, data, .. } => {
-                dev::MediaPacket::Video(dev::VideoPacket {
-                    codec: match codec {
-                        rtsp::VideoCodec::H264 => dev::VideoCodec::H264,
-                        rtsp::VideoCodec::H265 => dev::VideoCodec::H265,
-                    },
-                    keyframe,
-                    data,
-                    fps: None,
-                    at: None,
-                })
-            }
-            rtsp::Packet::Audio { codec, sample_rate, data } => {
-                dev::MediaPacket::Audio(dev::AudioPacket {
-                    codec: match codec {
-                        rtsp::AudioCodec::PcmAlaw => dev::AudioCodec::PcmAlaw,
-                        rtsp::AudioCodec::PcmMulaw => dev::AudioCodec::PcmMulaw,
-                    },
-                    sample_rate,
-                    data,
-                })
-            }
-        }))
+        Ok(packet.map(|packet| media(packet, None)))
     }
 }
 
@@ -729,14 +653,7 @@ impl dev::EventStream for EventStream {
         };
         let kind = event_kind(&event.code);
         let channel = event.channel.map(dev::ChannelId);
-        let at = event.at.map(|t| dev::DateTime {
-            year: t.year,
-            month: t.month,
-            day: t.day,
-            hour: t.hour,
-            minute: t.minute,
-            second: t.second,
-        });
+        let at = event.at.map(from_dahua);
         match event.action {
             EventAction::Start => Ok(Some(dev::Event { channel, kind, active: true, at })),
             EventAction::Stop => Ok(Some(dev::Event { channel, kind, active: false, at })),
@@ -751,53 +668,6 @@ impl dev::EventStream for EventStream {
                 Ok(Some(dev::Event { channel, kind, active: true, at }))
             }
         }
-    }
-}
-
-fn event_kind(name: &str) -> dev::EventKind {
-    use dev::EventKind::*;
-    let lower = name.to_ascii_lowercase();
-    let has = |parts: &[&str]| parts.iter().any(|p| lower.contains(p));
-    if has(&["face", "human", "person", "pedestrian", "people"]) {
-        Person
-    } else if has(&["crossline", "crossregion", "intrusion", "perimeter", "tripwire", "ivs"]) {
-        Intrusion
-    } else if has(&["motion"]) {
-        Motion
-    } else if has(&["videoloss", "videolost", "loss"]) {
-        VideoLost
-    } else if has(&["blind", "cover", "hide"]) {
-        Covered
-    } else if has(&["alarmlocal", "localalarm", "ioalarm", "alarmin", "sensor"]) {
-        Sensor
-    } else if has(&["storage", "disk", "hdd"]) {
-        Storage
-    } else {
-        Other(name.to_owned())
-    }
-}
-
-fn convert(error: dahua::Error) -> dev::Error {
-    match error {
-        dahua::Error::Auth | dahua::Error::Login(_) => dev::Error::Auth,
-        dahua::Error::Forbidden => dev::Error::Forbidden,
-        dahua::Error::Timeout(what) => dev::Error::Timeout(what),
-        dahua::Error::Unsupported => dev::Error::Unsupported,
-        dahua::Error::Status { code: 401, .. } => dev::Error::Auth,
-        dahua::Error::Status { code: 403, .. } => dev::Error::Forbidden,
-        dahua::Error::Status { code: 400 | 404 | 415, .. } => dev::Error::Unsupported,
-        dahua::Error::Status { code, body } => dev::Error::Protocol(format!("HTTP {code}: {body}")),
-        dahua::Error::Protocol(message) => dev::Error::Protocol(message),
-        dahua::Error::Json(e) => dev::Error::Protocol(e.to_string()),
-        dahua::Error::Io(e) => dev::Error::Io(e),
-    }
-}
-
-fn convert_rtsp(error: dahua::Error) -> dev::Error {
-    match error {
-        dahua::Error::Status { code: 404 | 400 | 500, .. } => dev::Error::CameraOffline,
-        dahua::Error::Status { code: 415, .. } => dev::Error::Unsupported,
-        other => convert(other),
     }
 }
 
