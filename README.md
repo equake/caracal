@@ -44,7 +44,8 @@ their passwords only in the system vault: Secret Service (GNOME Keyring, KWallet
 Keychain, Windows Credential Manager or Android Keystore. Without a vault the app asks
 for the password once per session.
 
-The list shows the last picture of each device. It is taken from the first camera each time
+The list shows the last picture of each device, and whether it is a recorder or a camera by
+itself, going by how many channels it told the last time. The picture is taken from the first camera each time
 the device is opened, and kept in the folder `previews` next to `devices.json`, for this user
 only. It goes away with the device, and a choice in the settings keeps none.
 
@@ -71,6 +72,10 @@ arrows, or a finger to the side, go from one page to another. Beside an enlarged
 are at most 6, with pages of their own, and only those on screen are asked of the device. What acts on the enlarged
 camera shows over its picture when the pointer moves, or just below it on a phone. It fades in
 and out, unless the settings say otherwise.
+
+While the window has the focus, or the app is on the screen of a phone, the screen stays on:
+there is neither screen saver nor automatic lock. The settings can turn that off. On Linux it
+takes a desktop that answers to `org.freedesktop.ScreenSaver`, such as GNOME and KDE.
 
 The enlarged camera can also be heard (speaker button or M) and photographed in full
 resolution (camera button or S). Pictures go to `Caracal` in the pictures folder or, on

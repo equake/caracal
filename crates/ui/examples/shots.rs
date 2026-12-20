@@ -95,25 +95,27 @@ fn tile(i: usize) -> Tile {
 
 fn devices(w: &Main) {
     let texts = w.global::<Texts>();
-    let saved = |id: &str, name: &str, note: slint::SharedString, picture| SavedEntry {
+    let saved = |id: &str, name: &str, note: slint::SharedString, channels, picture| SavedEntry {
         id: id.into(),
         name: name.into(),
         note,
+        channels,
         picture,
     };
     w.set_devices(model([
-        saved("a", "Home", "192.168.0.20".into(), tile(0).video),
+        saved("a", "Home", "192.168.0.20".into(), 8, tile(0).video),
         saved(
             "b",
             "Beach house",
             texts.invoke_or_through_cloud("192.168.15.8".into()),
+            1,
             tile(4).video,
         ),
-        saved("c", "Shop", texts.invoke_through_cloud(), Default::default()),
+        saved("c", "Shop", texts.invoke_through_cloud(), 0, Default::default()),
     ]));
     w.set_views(model([
-        saved("d", "Entrances", texts.invoke_channel_count(5), tile(3).video),
-        saved("e", "Night", texts.invoke_channel_count_vacant(8, 1), tile(5).video),
+        saved("d", "Entrances", texts.invoke_channel_count(5), 0, tile(3).video),
+        saved("e", "Night", texts.invoke_channel_count_vacant(8, 1), 0, tile(5).video),
     ]));
     w.set_found(model([FoundEntry {
         driver: "xmeye".into(),

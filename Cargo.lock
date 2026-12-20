@@ -794,13 +794,16 @@ dependencies = [
  "anyhow",
  "dirs",
  "env_logger",
+ "log",
  "nvr-device",
  "nvr-driver-xmeye",
  "nvr-secrets",
  "nvr-ui",
  "tempfile",
  "tokio",
+ "windows-sys 0.61.2",
  "winresource",
+ "zbus",
 ]
 
 [[package]]

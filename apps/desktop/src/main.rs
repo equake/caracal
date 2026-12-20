@@ -7,6 +7,7 @@
 // Windows: do not open a console next to the window.
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
+mod awake;
 mod pictures;
 mod videos;
 
@@ -43,6 +44,7 @@ fn main() -> Result<()> {
         videos: Videos { folder: videos::folder(), keep: Arc::new(videos::keep) },
         camera: None,
         full_screen: None,
+        keep_awake: awake::keeper(rt.handle()),
     };
     nvr_ui::run(platform, start)?;
     Ok(())

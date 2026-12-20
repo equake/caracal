@@ -20,6 +20,8 @@ export struct SavedEntry {
     name: string,
     // Where it is, or what it has.
     note: string,
+    // How many a device has, as it told the last time. 0 if not known, or for a view.
+    channels: int,
     // The last one seen of it. Empty if there is none.
     picture: image,
 }
@@ -67,6 +69,8 @@ export struct Form {
 
 component Card inherits Rectangle {
     in property <SavedEntry> entry;
+    // A recorder, or a camera by itself.
+    property <string> kind: root.entry.channels > 1 ? Icons.recorder : Icons.camera;
     in property <bool> busy;
     in property <bool> enabled;
     callback open;
@@ -106,7 +110,7 @@ component Card inherits Rectangle {
             stroke: OverVideo.text-soft;
             stroke-width: 2px;
             opacity: 0.5;
-            commands: Icons.camera;
+            commands: root.kind;
         }
     }
     HorizontalLayout {
@@ -115,6 +119,21 @@ component Card inherits Rectangle {
         padding-left: 12px;
         padding-right: 6px;
         spacing: 6px;
+        if root.entry.channels > 0: VerticalLayout {
+            alignment: center;
+            padding-right: 4px;
+            Path {
+                width: 24px;
+                height: 24px;
+                viewbox-width: 24;
+                viewbox-height: 24;
+                stroke: Theme.text-soft;
+                stroke-width: 2px;
+                commands: root.kind;
+                accessible-role: image;
+                accessible-label: root.entry.channels > 1 ? @tr("Recorder") : @tr("Camera");
+            }
+        }
         VerticalLayout {
             horizontal-stretch: 1;
             alignment: center;
@@ -675,6 +694,9 @@ export component Main inherits Window {
     // Whether the buttons over a picture come and go little by little.
     in property <bool> fades: true;
     callback set-wants-fades(bool);
+    // Whether the screen stays on while the window has the focus.
+    in property <bool> awake: true;
+    callback set-wants-awake(bool);
     // Devices on the local network, for the form of a new device.
     in property <[FoundEntry]> found;
     in property <bool> searching;
@@ -963,6 +985,8 @@ export component Main inherits Window {
                 set-previews(wanted) => { root.set-wants-previews(wanted); }
                 fades: root.fades;
                 set-fades(wanted) => { root.set-wants-fades(wanted); }
+                awake: root.awake;
+                set-awake(wanted) => { root.set-wants-awake(wanted); }
                 back => { root.back(); }
             }
             if root.page == Page.form && !root.form.view: DeviceForm {

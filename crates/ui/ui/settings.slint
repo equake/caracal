@@ -37,6 +37,8 @@ export component Settings inherits Rectangle {
     callback set-previews(bool);
     in property <bool> fades;
     callback set-fades(bool);
+    in property <bool> awake;
+    callback set-awake(bool);
     callback back;
 
     ScrollView {
@@ -83,6 +85,11 @@ export component Settings inherits Rectangle {
                 text: @tr("Fade the buttons over the video in and out");
                 value: root.fades;
                 chosen(wanted) => { root.set-fades(wanted); }
+            }
+            LongChoice {
+                text: @tr("Keep the screen on while the app is in use");
+                value: root.awake;
+                chosen(wanted) => { root.set-awake(wanted); }
             }
             Rectangle { height: 1px; background: Theme.pressed; }
             Text { text: @tr("About"); color: Theme.text; font-size: 16px; }

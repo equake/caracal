@@ -70,6 +70,9 @@ struct File {
     no_previews: bool,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     no_fades: bool,
+    /// The screen turns off by itself, also while the app is in use.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    lets_sleep: bool,
 }
 
 /// `None` where it is used stands for the system's.
@@ -101,6 +104,7 @@ impl Registry {
                 appearance: None,
                 no_previews: false,
                 no_fades: false,
+                lets_sleep: false,
             },
             Err(e) => return Err(e),
         };
@@ -213,6 +217,15 @@ impl Registry {
     /// Whether the buttons over a picture come and go little by little.
     pub fn fades(&self) -> bool {
         !self.file.no_fades
+    }
+
+    /// Whether to keep the screen on while the app is in use.
+    pub fn awake(&self) -> bool {
+        !self.file.lets_sleep
+    }
+
+    pub fn save_awake(&mut self, wanted: bool) -> io::Result<()> {
+        self.write(File { lets_sleep: !wanted, ..self.file.clone() })
     }
 
     pub fn save_fades(&mut self, wanted: bool) -> io::Result<()> {
@@ -332,6 +345,8 @@ mod tests {
         reg.save_previews(false).unwrap();
         assert!(reg.fades());
         reg.save_fades(false).unwrap();
+        assert!(reg.awake());
+        reg.save_awake(false).unwrap();
 
         let mut reg = Registry::open(&path).unwrap();
         assert_eq!(reg.models(), &models);
@@ -341,7 +356,7 @@ mod tests {
         reg.remove(&a).unwrap();
         assert_eq!(reg.language(), Some("pt"));
         assert_eq!(reg.appearance(), Some(Appearance::Light));
-        assert!(!reg.previews() && !reg.fades());
+        assert!(!reg.previews() && !reg.fades() && !reg.awake());
         let reg = Registry::open(&path).unwrap();
         assert_eq!(reg.models(), &models);
         assert_eq!(reg.devices().iter().map(|d| &d.id).collect::<Vec<_>>(), [&b]);

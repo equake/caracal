@@ -139,6 +139,11 @@ impl Devices {
             let this = this.clone();
             move |wanted| this.set_previews(wanted)
         });
+        window.set_awake(this.wants_awake());
+        window.on_set_wants_awake({
+            let this = this.clone();
+            move |wanted| this.set_awake(wanted)
+        });
         window.set_fades(this.wants_fades());
         window.on_set_wants_fades({
             let this = this.clone();
@@ -394,6 +399,17 @@ impl Devices {
             _ => None,
         };
         self.keep(&window, |registry| registry.save_appearance(chosen));
+    }
+
+    fn wants_awake(&self) -> bool {
+        self.registry.borrow().as_ref().map_or(true, Registry::awake)
+    }
+
+    fn set_awake(&self, wanted: bool) {
+        let Some(window) = self.window.upgrade() else { return };
+        self.keep(&window, |registry| registry.save_awake(wanted));
+        // As saved, if it was.
+        window.set_awake(self.wants_awake());
     }
 
     fn wants_fades(&self) -> bool {
@@ -862,10 +878,11 @@ impl Devices {
     fn refresh_list(self: &Rc<Self>, window: &Main) {
         let registry = self.registry.borrow();
         let texts = window.global::<Texts>();
-        let entry = |id: &str, name: &str, note: SharedString| SavedEntry {
+        let entry = |id: &str, name: &str, note: SharedString, channels: usize| SavedEntry {
             id: id.into(),
             name: name.into(),
             note,
+            channels: channels as i32,
             picture: self.preview(id),
         };
         let devices = registry.as_ref().map(Registry::devices).unwrap_or_default();
@@ -876,11 +893,11 @@ impl Devices {
                 (_, true) => texts.invoke_or_through_cloud(address),
                 _ => address,
             };
-            entry(&d.id, &d.name, note)
+            entry(&d.id, &d.name, note, d.channels.len())
         });
         window.set_devices(ModelRc::new(VecModel::from_iter(devices)));
         let views = registry.as_ref().map(Registry::views).unwrap_or_default();
-        let views = views.iter().map(|v| entry(&v.id, &v.name, self.view_note(&texts, v)));
+        let views = views.iter().map(|v| entry(&v.id, &v.name, self.view_note(&texts, v), 0));
         window.set_views(ModelRc::new(VecModel::from_iter(views)));
     }
 }
@@ -1345,6 +1362,7 @@ mod tests {
             },
             camera: Some(Arc::new(FakeCamera)),
             full_screen: None,
+            keep_awake: None,
         };
         let player = Rc::new(RefCell::new(player));
         crate::connect_viewer(&window, &player, platform.save_picture.clone());
@@ -2050,13 +2068,16 @@ mod tests {
         let w = start(rt, &file, &vault);
         until("the picture", || width(&w) > 0).await;
         assert!(w.get_previews());
-        assert!(w.get_fades());
+        assert!(w.get_fades() && w.get_awake());
         w.invoke_set_wants_fades(false);
+        w.invoke_set_wants_awake(false);
         w.invoke_set_wants_previews(false);
         assert!(!w.get_previews() && width(&w) == 0 && !previews.exists());
         let w = start(rt, &file, &vault);
         assert!(!w.get_previews());
-        assert!(!w.get_fades());
+        assert!(!w.get_fades() && !w.get_awake());
+        w.invoke_set_wants_awake(true);
+        assert!(w.get_awake());
         w.invoke_set_wants_fades(true);
         assert!(w.get_fades());
         w.invoke_set_wants_previews(true);
@@ -2196,6 +2217,8 @@ mod tests {
         }
         let id = |w: &Main, i| w.get_devices().row_data(i).unwrap().id;
         let (home, shop) = (id(&w, 0), id(&w, 1));
+        let channels = |w: &Main| w.get_devices().row_data(0).unwrap().channels;
+        assert_eq!(channels(&w), 0, "nobody asked yet");
 
         // The channels of devices never opened are asked for.
         w.set_listing_views(true);
@@ -2243,6 +2266,7 @@ mod tests {
         w.invoke_select(-1);
         w.invoke_leave();
         assert!(w.get_page() == Page::Devices && w.get_listing_views());
+        assert_eq!(channels(&w), 6);
         let entry = w.get_views().row_data(0).unwrap();
         assert_eq!((entry.name.as_str(), entry.note.as_str()), ("Doors", "Channels: 3"));
         w.invoke_open(home.clone());
