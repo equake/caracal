@@ -2,7 +2,7 @@
 //! redirects (e.g. HTTP -> HTTPS on newer Intelbras firmware) and chunked responses.
 
 use std::io;
-use std::sync::Mutex;
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 #[cfg(not(target_os = "ios"))]
@@ -12,14 +12,16 @@ use rustls::pki_types::{CertificateDer, ServerName, UnixTime};
 #[cfg(not(target_os = "ios"))]
 use rustls::{DigitallySignedStruct, SignatureScheme};
 #[cfg(not(target_os = "ios"))]
-use std::sync::{Arc, OnceLock};
-use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
+use std::sync::OnceLock;
+use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpStream;
 use tokio::time::timeout;
 #[cfg(not(target_os = "ios"))]
 use tokio_rustls::TlsConnector;
 
+use crate::Tunnel;
 use crate::auth::{AuthState, Credentials, Tries};
+use crate::link::BoxIoStream;
 use crate::{Error, Result};
 
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
@@ -158,6 +160,7 @@ struct Cookie {
 
 pub struct HttpClient {
     target: Mutex<Target>,
+    tunnel: Option<Arc<dyn Tunnel>>,
     credentials: Credentials,
     auth: Mutex<AuthState>,
     cookies: Mutex<Vec<Cookie>>,
@@ -167,6 +170,18 @@ impl HttpClient {
     pub fn new(host: impl Into<String>, port: u16, credentials: Credentials) -> Self {
         Self {
             target: Mutex::new(Target { host: host.into(), port, tls: port == 443 }),
+            tunnel: None,
+            credentials,
+            auth: Mutex::new(AuthState::default()),
+            cookies: Mutex::new(Vec::new()),
+        }
+    }
+
+    /// To the same port of the device, but through a tunnel: see [`Tunnel`].
+    pub fn through(tunnel: Arc<dyn Tunnel>, port: u16, credentials: Credentials) -> Self {
+        Self {
+            target: Mutex::new(Target { host: String::new(), port, tls: port == 443 }),
+            tunnel: Some(tunnel),
             credentials,
             auth: Mutex::new(AuthState::default()),
             cookies: Mutex::new(Vec::new()),
@@ -315,6 +330,27 @@ impl HttpClient {
         })
     }
 
+    /// To the device, over TCP or through the tunnel. What redirects to HTTPS is
+    /// encrypted over either.
+    async fn connect(&self, target: &Target) -> Result<BoxIoStream> {
+        let io = match &self.tunnel {
+            Some(tunnel) => timeout(CONNECT_TIMEOUT, tunnel.open(target.port))
+                .await
+                .map_err(|_| Error::Timeout("connecting to device"))??,
+            None => {
+                let tcp = timeout(
+                    CONNECT_TIMEOUT,
+                    TcpStream::connect((target.host.as_str(), target.port)),
+                )
+                .await
+                .map_err(|_| Error::Timeout("connecting to device"))??;
+                tcp.set_nodelay(true)?;
+                Box::new(tcp) as BoxIoStream
+            }
+        };
+        if target.tls { tls_connect(io, &target.host).await } else { Ok(io) }
+    }
+
     fn current_target(&self) -> Target {
         lock(&self.target).clone()
     }
@@ -332,12 +368,7 @@ impl HttpClient {
         body: Option<&[u8]>,
     ) -> Result<(Conn, bool)> {
         let target = self.current_target();
-        let tcp = timeout(CONNECT_TIMEOUT, TcpStream::connect((target.host.as_str(), target.port)))
-            .await
-            .map_err(|_| Error::Timeout("connecting to device"))??;
-        tcp.set_nodelay(true)?;
-        let stream: Box<dyn IoStream> =
-            if target.tls { tls_connect(tcp, &target.host).await? } else { Box::new(tcp) };
+        let stream = self.connect(&target).await?;
         let auth = {
             let mut state = lock(&self.auth);
             state.header(&self.credentials, method, path)?
@@ -385,12 +416,8 @@ impl HttpClient {
     }
 }
 
-trait IoStream: AsyncRead + AsyncWrite + Unpin + Send {}
-
-impl<T: AsyncRead + AsyncWrite + Unpin + Send> IoStream for T {}
-
 #[cfg(not(target_os = "ios"))]
-async fn tls_connect(tcp: TcpStream, host: &str) -> Result<Box<dyn IoStream>> {
+async fn tls_connect(tcp: BoxIoStream, host: &str) -> Result<BoxIoStream> {
     let config = tls_config()?;
     let connector = TlsConnector::from(config);
     let server_name = ServerName::try_from(host.to_owned())
@@ -403,7 +430,7 @@ async fn tls_connect(tcp: TcpStream, host: &str) -> Result<Box<dyn IoStream>> {
 }
 
 #[cfg(target_os = "ios")]
-async fn tls_connect(_tcp: TcpStream, _host: &str) -> Result<Box<dyn IoStream>> {
+async fn tls_connect(_tcp: BoxIoStream, _host: &str) -> Result<BoxIoStream> {
     Err(Error::Unsupported)
 }
 
@@ -492,7 +519,7 @@ fn lock<T>(m: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
 }
 
 struct Conn {
-    stream: Box<dyn IoStream>,
+    stream: BoxIoStream,
     buf: Vec<u8>,
 }
 

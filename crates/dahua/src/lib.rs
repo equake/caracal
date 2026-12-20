@@ -12,12 +12,14 @@ pub mod cgi;
 pub mod discovery;
 pub mod events;
 pub mod http;
+pub mod link;
 pub mod profile;
 mod rtp;
 pub mod rtsp;
 pub mod time;
 
 pub use auth::{Credentials, DigestChallenge};
+pub use link::{IoStream, Tunnel};
 pub use profile::{Identity, Profile, Vendor};
 
 #[derive(Debug, thiserror::Error)]
