@@ -3505,14 +3505,8 @@ name = "nvr-core"
 version = "0.1.0"
 dependencies = [
  "async-trait",
- "chrono",
  "log",
- "nvr-dahua-sim",
  "nvr-device",
- "nvr-driver-dahua",
- "nvr-driver-xmeye",
- "nvr-dvrip-sim",
- "nvr-media",
  "serde",
  "serde_json",
  "tempfile",
@@ -3628,6 +3622,24 @@ dependencies = [
 ]
 
 [[package]]
+name = "nvr-playback"
+version = "0.1.0"
+dependencies = [
+ "async-trait",
+ "chrono",
+ "log",
+ "nvr-core",
+ "nvr-dahua-sim",
+ "nvr-device",
+ "nvr-driver-dahua",
+ "nvr-driver-xmeye",
+ "nvr-dvrip-sim",
+ "nvr-media",
+ "tempfile",
+ "tokio",
+]
+
+[[package]]
 name = "nvr-scan"
 version = "0.1.0"
 dependencies = [
@@ -3660,6 +3672,7 @@ dependencies = [
  "nvr-core",
  "nvr-device",
  "nvr-media",
+ "nvr-playback",
  "slint",
  "slint-build",
  "sys-locale",

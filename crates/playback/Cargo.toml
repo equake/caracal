@@ -1,0 +1,24 @@
+[package]
+name = "nvr-playback"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+log.workspace = true
+nvr-core.workspace = true
+nvr-device.workspace = true
+nvr-media.workspace = true
+tokio.workspace = true
+
+[dev-dependencies]
+chrono = { version = "0.4", default-features = false, features = ["clock"] }
+async-trait.workspace = true
+nvr-dahua-sim.workspace = true
+nvr-driver-dahua.workspace = true
+nvr-driver-xmeye.workspace = true
+nvr-dvrip-sim.workspace = true
+tokio = { workspace = true, features = ["test-util"] }
+tempfile = "3"

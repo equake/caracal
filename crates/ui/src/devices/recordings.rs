@@ -4,8 +4,8 @@ use std::collections::HashMap;
 use std::rc::Rc;
 
 use chrono::{Datelike, NaiveDate, Timelike};
-use nvr_core::{Clip, seconds, time_at};
-use nvr_device::{ChannelId, DateTime, Error, Recording, RecordingKind};
+use nvr_device::{ChannelId, DateTime, Error, Recording, RecordingKind, seconds, time_at};
+use nvr_playback::Clip;
 use slint::{ComponentHandle, ModelRc, SharedString, VecModel};
 
 use super::Devices;

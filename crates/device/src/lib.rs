@@ -3,11 +3,12 @@
 //! Nothing here may mention a specific protocol. A device exposes each feature
 //! through an optional accessor; `None` means the UI must not offer it.
 //!
-//! The contract is shaped by its first driver (XMEye) and is expected to change
-//! when a second real protocol lands. It is not a stable API.
+//! The contract is shaped by the drivers there are (XMEye and Dahua/Intelbras) and may
+//! change when another protocol lands. It is not a stable API.
 
 mod details;
 mod recordings;
+mod time;
 
 use std::sync::Arc;
 
@@ -19,6 +20,7 @@ pub use details::{
     RawChange, Span, Topic, Value, Word,
 };
 pub use recordings::{Recording, RecordingKind, Recordings};
+pub use time::{seconds, time_at};
 
 #[derive(Debug, thiserror::Error)]
 pub enum Error {

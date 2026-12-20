@@ -21,6 +21,7 @@ nvr-driver-dahua = { path = "crates/driver-dahua" }
 nvr-driver-xmeye = { path = "crates/driver-xmeye" }
 nvr-audio = { path = "crates/audio" }
 nvr-media = { path = "crates/media" }
+nvr-playback = { path = "crates/playback" }
 nvr-core = { path = "crates/core" }
 nvr-scan = { path = "crates/scan" }
 nvr-secrets = { path = "crates/secrets" }

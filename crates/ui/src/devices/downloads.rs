@@ -4,8 +4,8 @@ use std::collections::VecDeque;
 use std::rc::Rc;
 use std::sync::Arc;
 
-use nvr_core::{Clip, Download, Progress};
 use nvr_device::{ChannelId, DateTime, Device};
+use nvr_playback::{Clip, Download, Progress};
 use slint::ComponentHandle;
 
 use super::Devices;

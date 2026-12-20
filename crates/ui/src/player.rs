@@ -8,14 +8,14 @@ use std::sync::atomic::{AtomicBool, Ordering};
 
 use nvr_audio::Speaker;
 use nvr_core::{
-    Alarm, Alarms, Camera, CameraSetup, Diagonals, Layout, LiveView, Models, Mover, Problem, State,
-    page,
+    Alarm, Alarms, Camera, CameraSetup, Diagonals, Layout, Models, Mover, Problem, page,
 };
 use nvr_device::{
     Change, Channel, ChannelId, DateTime, Device, Error, EventKind, Field, Group, Move, Recording,
     StreamKind, Topic, Value, VideoCodec,
 };
 use nvr_media::{FEW_HW_DECODERS, Frame, HwDevice};
+use nvr_playback::{LiveView, State};
 use slint::wgpu_30::wgpu;
 use slint::{ComponentHandle, JoinHandle, Model, ModelRc, VecModel};
 use tokio::runtime::Handle;
@@ -1001,8 +1001,8 @@ impl Player {
 
     pub fn faster(&mut self, window: &Main) {
         let Some(replay) = &mut self.replay else { return };
-        let at = nvr_core::SPEEDS.iter().position(|s| *s == replay.speed).unwrap_or(0);
-        replay.speed = nvr_core::SPEEDS[(at + 1) % nvr_core::SPEEDS.len()];
+        let at = nvr_playback::SPEEDS.iter().position(|s| *s == replay.speed).unwrap_or(0);
+        replay.speed = nvr_playback::SPEEDS[(at + 1) % nvr_playback::SPEEDS.len()];
         if let Some(main) = &self.main {
             main.view.set_speed(replay.speed);
         }
@@ -1163,7 +1163,7 @@ impl Player {
         if recordings.get_clock() != time.as_str() {
             recordings.set_clock(time.into());
         }
-        let passed = nvr_core::seconds(clock) - nvr_core::seconds(replay.day);
+        let passed = nvr_device::seconds(clock) - nvr_device::seconds(replay.day);
         recordings.set_track_now((passed as f32 / 86_400.0).clamp(0.0, 1.0));
     }
 

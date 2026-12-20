@@ -11,15 +11,17 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use nvr_device::{
-    ChannelId, DateTime, Device, Error, MediaPacket, Recording, VideoCodec, VideoPacket,
+    ChannelId, DateTime, Device, Error, MediaPacket, Recording, VideoCodec, VideoPacket, seconds,
+    time_at,
 };
 use nvr_media::Mp4;
 use tokio::runtime::Handle;
 use tokio::sync::watch;
 use tokio::task::JoinHandle;
 
-use crate::Problem;
-use crate::replay::{measure, seconds, time_at};
+use nvr_core::{Problem, spread};
+
+use crate::replay::measure;
 
 /// Until the stream tells.
 const DEFAULT_FPS: f64 = 25.0;
@@ -413,7 +415,7 @@ async fn receive(
             Err(e) if retries < RETRIES && last_key.is_some() => {
                 log::info!("download, part {part}: {e}");
                 retries += 1;
-                tokio::time::sleep(crate::retry::spread(Duration::from_secs(1))).await;
+                tokio::time::sleep(spread(Duration::from_secs(1))).await;
                 let last = last_key.unwrap_or_default();
                 from = time_at(last);
                 skip_until = Some(last);
@@ -432,9 +434,9 @@ async fn receive(
 mod spool {
     use std::io::{self, Read, Write};
 
-    use nvr_device::{AudioCodec, AudioPacket, MediaPacket, VideoCodec, VideoPacket};
-
-    use crate::replay::{seconds, time_at};
+    use nvr_device::{
+        AudioCodec, AudioPacket, MediaPacket, VideoCodec, VideoPacket, seconds, time_at,
+    };
 
     /// Larger than any picture a device sends.
     const MAX: usize = 64 << 20;

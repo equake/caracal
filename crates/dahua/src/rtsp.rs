@@ -12,6 +12,7 @@ use tokio::net::TcpStream;
 use tokio::time::{Instant, timeout};
 
 use crate::auth::{AuthState, Credentials, Tries};
+use crate::time::DateTime;
 use crate::{Error, Result};
 
 pub const DEFAULT_PORT: u16 = 554;
@@ -750,57 +751,16 @@ fn parse_clock_timestamp(value: &str) -> Option<WallClock> {
     let hour = parse_decimal(&bytes[9..11])?;
     let minute = parse_decimal(&bytes[11..13])?;
     let second = parse_decimal(&bytes[13..15])?;
-    if !(1..=12).contains(&month) || hour > 23 || minute > 59 || second > 59 {
-        return None;
-    }
-    let month = u32::try_from(month).ok()?;
-    let day = u32::try_from(day).ok()?;
-    if day == 0 || day > days_in_month(year, month) {
-        return None;
-    }
-    let days = days_from_civil(year, month, day);
-    let unix_seconds = days * 86_400 + hour * 3_600 + minute * 60 + second;
+    let at = DateTime::new(year, month, day, hour, minute, second)?;
+    let unix_seconds = at.to_unix(0)?;
     Some(WallClock { unix_seconds, nanosecond })
 }
 
-fn parse_decimal(bytes: &[u8]) -> Option<i64> {
-    if bytes.is_empty() {
+fn parse_decimal<T: std::str::FromStr>(bytes: &[u8]) -> Option<T> {
+    if !bytes.iter().all(u8::is_ascii_digit) {
         return None;
     }
-    let mut value = 0i64;
-    for byte in bytes {
-        if !byte.is_ascii_digit() {
-            return None;
-        }
-        value = value.checked_mul(10)?.checked_add(i64::from(*byte - b'0'))?;
-    }
-    Some(value)
-}
-
-fn days_in_month(year: i64, month: u32) -> u32 {
-    match month {
-        1 | 3 | 5 | 7 | 8 | 10 | 12 => 31,
-        4 | 6 | 9 | 11 => 30,
-        2 if year.rem_euclid(4) == 0
-            && (year.rem_euclid(100) != 0 || year.rem_euclid(400) == 0) =>
-        {
-            29
-        }
-        2 => 28,
-        _ => 0,
-    }
-}
-
-// Days since 1970-01-01, using the proleptic Gregorian calendar.
-fn days_from_civil(year: i64, month: u32, day: u32) -> i64 {
-    let year = year - i64::from(month <= 2);
-    let era = year.div_euclid(400);
-    let year_of_era = year - era * 400;
-    let month = i64::from(month);
-    let shifted_month = month + if month > 2 { -3 } else { 9 };
-    let day_of_year = (153 * shifted_month + 2) / 5 + i64::from(day) - 1;
-    let day_of_era = year_of_era * 365 + year_of_era / 4 - year_of_era / 100 + day_of_year;
-    era * 146_097 + day_of_era - 719_468
+    std::str::from_utf8(bytes).ok()?.parse().ok()
 }
 
 fn parse_rtp_info(header: &str) -> Option<u32> {

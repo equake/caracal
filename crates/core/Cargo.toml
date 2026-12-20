@@ -10,16 +10,10 @@ publish.workspace = true
 async-trait.workspace = true
 log.workspace = true
 nvr-device.workspace = true
-nvr-media.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 tokio.workspace = true
 
 [dev-dependencies]
-chrono = { version = "0.4", default-features = false, features = ["clock"] }
-nvr-dahua-sim.workspace = true
-nvr-driver-dahua.workspace = true
-nvr-driver-xmeye.workspace = true
-nvr-dvrip-sim.workspace = true
 tokio = { workspace = true, features = ["test-util"] }
 tempfile = "3"

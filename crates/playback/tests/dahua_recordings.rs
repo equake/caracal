@@ -3,10 +3,10 @@ use std::process::Command;
 use std::sync::Arc;
 use std::time::Duration;
 
-use nvr_core::{Clip, Download, Progress};
 use nvr_dahua_sim::{Sim, SimClip, SimCodec, listener, serve_http, serve_rtsp};
 use nvr_device::{ChannelId, Credentials, Device, Driver, Endpoint};
 use nvr_driver_dahua::DahuaDriver;
+use nvr_playback::{Clip, Download, Progress};
 
 fn clip(codec: SimCodec) -> Arc<SimClip> {
     let data: &[u8] = match codec {

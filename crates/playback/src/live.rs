@@ -3,14 +3,13 @@ use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::mpsc::{Receiver, SyncSender, TrySendError, sync_channel};
 use std::sync::{Arc, Mutex, MutexGuard};
 
+use nvr_core::{Feed, Problem, feed};
 use nvr_device::{
     AudioPacket, ChannelId, Device, MediaPacket, StreamKind, VideoCodec, VideoPacket,
 };
 use nvr_media::{Decoder, Frame, HwDevice};
 use tokio::runtime::Handle;
 use tokio::task::JoinHandle;
-
-use crate::{Feed, Problem, feed};
 
 /// Short on purpose: falling behind must drop video, not add delay.
 const QUEUE: usize = 8;
