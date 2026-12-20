@@ -10,3 +10,7 @@ publish.workspace = true
 nvr-device.workspace = true
 nvr-driver-dahua.workspace = true
 nvr-driver-xmeye.workspace = true
+
+[dev-dependencies]
+nvr-core.workspace = true
+tokio.workspace = true

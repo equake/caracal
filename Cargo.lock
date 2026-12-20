@@ -3588,9 +3588,11 @@ dependencies = [
 name = "nvr-drivers"
 version = "0.1.0"
 dependencies = [
+ "nvr-core",
  "nvr-device",
  "nvr-driver-dahua",
  "nvr-driver-xmeye",
+ "tokio",
 ]
 
 [[package]]
