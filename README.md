@@ -16,7 +16,7 @@ It runs on Linux, macOS, Windows and Android.
 | Live video with sound | Yes | Yes |
 | PTZ and presets | Yes | Yes |
 | Events | Yes | Yes; event behavior still needs validation on real devices |
-| Recording playback and download | Yes | Not implemented yet |
+| Recording playback and download | Yes | Yes, on LAN; real-device validation pending |
 | Device and camera details/settings | Yes | Not implemented yet |
 | Access through the maker's cloud | Experimental | Not implemented |
 

@@ -14,6 +14,7 @@ pub mod events;
 pub mod http;
 pub mod profile;
 pub mod rtsp;
+pub mod time;
 
 pub use auth::{Credentials, DigestChallenge};
 pub use profile::{Identity, Profile, Vendor};

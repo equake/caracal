@@ -2,6 +2,8 @@
 
 use std::collections::BTreeMap;
 
+use crate::time::TimeZone;
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Vendor {
     Dahua,
@@ -47,6 +49,8 @@ pub struct Profile {
     pub supports_legacy_binary: bool,
     /// Path part only, normally `/cam/realmonitor`.
     pub rtsp_path_template: String,
+    /// Device-local time used by recording search and playback timestamps.
+    pub time_zone: TimeZone,
 }
 
 impl Profile {
@@ -61,6 +65,7 @@ impl Profile {
             supports_rpc2: false,
             supports_legacy_binary: false,
             rtsp_path_template: "/cam/realmonitor".into(),
+            time_zone: TimeZone::default(),
         }
     }
 
@@ -73,6 +78,21 @@ impl Profile {
         } else {
             format!("{base}?channel={channel}&subtype={subtype}")
         }
+    }
+
+    /// Playback URL with local recording times, as documented by the CGI/RTSP API.
+    pub fn playback_path(
+        &self,
+        channel: u16,
+        from: crate::time::DateTime,
+        to: crate::time::DateTime,
+    ) -> String {
+        format!(
+            "/cam/playback?channel={}&subtype=0&starttime={}&endtime={}",
+            u32::from(channel) + 1,
+            from.to_query(),
+            to.to_query()
+        )
     }
 
     pub fn zoom_code(&self, zoom_in: bool) -> &'static str {

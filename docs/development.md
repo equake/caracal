@@ -80,7 +80,13 @@ cargo run -p nvr-dahua-sim -- samples/main.h265 samples/sub.h265 9 15 --profile 
 cargo run -p nvr-dahua-sim -- samples/main.h265 samples/sub.h265 1 15 --profile modern --http 8081 --rtsp 8555 --rpc2 5001
 cargo run -p nvr-dahua-sim -- samples/sub.h264 samples/sub.h264 2 15 --profile legacy --http 8082 --rtsp 8556 --rpc2 5002
 cargo run -p nvr-dahua-sim -- samples/sub.h265 samples/sub.h265 9 15 --profile rpc2 --rtsp 8557 --rpc2 5003
+cargo run -p nvr-dahua-sim -- samples/main.h265 samples/sub.h265 9 15 --profile recordings --http 8080 --rtsp 8554 --rpc2 5000
 ```
+
+The `recordings` profile adds finite VOD, `mediaFileFind` pagination, NTP/ABAC
+timestamps and recording types. `--playback-realtime` delivers VOD at the
+original rate and `--playback-no-clock` omits absolute timing to test honest
+`Unsupported` handling.
 
 The default command without flags uses `channels=9`, `fps=15` and the
 9-channel `nvr` profile (Cam 1 to Cam 9). Use `--channels N` to change how many
