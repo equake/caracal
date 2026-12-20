@@ -12,8 +12,11 @@ use slint::{
 };
 
 const SIZES: [(u32, u32); 4] = [(1280, 720), (1024, 768), (400, 850), (850, 400)];
-const SCENES: [&str; 14] = [
+const SCENES: [&str; 17] = [
     "devices",
+    "views",
+    "view-form",
+    "view",
     "form",
     "grid",
     "enlarged",
@@ -21,7 +24,7 @@ const SCENES: [&str; 14] = [
     "many-enlarged",
     "events",
     "picker",
-    "cameras",
+    "channels",
     "recordings",
     "playing",
     "playing-full",
@@ -91,17 +94,26 @@ fn tile(i: usize) -> Tile {
 }
 
 fn devices(w: &Main) {
-    let device = |id: &str, name: &str, address: &str, cloud, picture| DeviceEntry {
+    let texts = w.global::<Texts>();
+    let saved = |id: &str, name: &str, note: slint::SharedString, picture| SavedEntry {
         id: id.into(),
         name: name.into(),
-        address: address.into(),
-        cloud,
+        note,
         picture,
     };
     w.set_devices(model([
-        device("a", "Home", "192.168.0.20", false, tile(0).video),
-        device("b", "Beach house", "192.168.15.8", true, tile(4).video),
-        device("c", "Shop", "", true, Default::default()),
+        saved("a", "Home", "192.168.0.20".into(), tile(0).video),
+        saved(
+            "b",
+            "Beach house",
+            texts.invoke_or_through_cloud("192.168.15.8".into()),
+            tile(4).video,
+        ),
+        saved("c", "Shop", texts.invoke_through_cloud(), Default::default()),
+    ]));
+    w.set_views(model([
+        saved("d", "Entrances", texts.invoke_channel_count(5), tile(3).video),
+        saved("e", "Night", texts.invoke_channel_count_vacant(8, 1), tile(5).video),
     ]));
     w.set_found(model([FoundEntry {
         driver: "xmeye".into(),
@@ -194,6 +206,45 @@ fn scene(w: &Main, name: &str) {
         }
         "settings" => w.set_page(Page::Settings),
         "devices" => {}
+        "views" => w.set_listing_views(true),
+        "view-form" => {
+            w.set_page(Page::Form);
+            let form = Form {
+                id: "e".into(),
+                view: true,
+                name: "Night".into(),
+                per_page: 9,
+                ..Default::default()
+            };
+            w.set_form(form);
+            let heading = |text: &str, note: slint::SharedString| SourceEntry {
+                heading: true,
+                text: text.into(),
+                note,
+                place: 0,
+            };
+            let channel = |i: usize, place| SourceEntry {
+                text: CAMERAS[i].into(),
+                place,
+                ..Default::default()
+            };
+            let texts = w.global::<Texts>();
+            w.set_sources(model([
+                heading(&texts.invoke_vacant(), "".into()),
+                channel(6, 2),
+                heading("Home", "".into()),
+                channel(0, 1),
+                channel(1, 0),
+                channel(2, 4),
+                channel(3, 3),
+                heading("Beach house", "".into()),
+                channel(4, 5),
+                channel(5, 0),
+                channel(7, 0),
+                heading("Shop", texts.invoke_error_timeout()),
+            ]));
+            w.set_chosen_sources(5);
+        }
         _ => viewer(w),
     }
     let r = w.global::<Recordings>();
@@ -212,7 +263,12 @@ fn scene(w: &Main, name: &str) {
         }
         "events" => w.set_section(Section::Events),
         "picker" => w.set_section(Section::Recordings),
-        "cameras" => w.set_section(Section::Cameras),
+        "channels" => w.set_section(Section::Channels),
+        "view" => {
+            w.set_view(true);
+            w.set_device_name("Entrances".into());
+            w.set_section(Section::Channels);
+        }
         "recordings" => {
             enlarged(w);
             recordings(w);

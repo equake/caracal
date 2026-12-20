@@ -43,6 +43,13 @@ impl Layout {
         all.into_iter().map(|i| (i, !self.hidden.contains(&channels[i]))).collect()
     }
 
+    /// As if the channel had never been there.
+    pub fn forget(&mut self, id: u16) {
+        self.order.retain(|o| *o != id);
+        self.hidden.retain(|h| *h != id);
+        self.cameras.remove(&id);
+    }
+
     pub fn toggle(&mut self, id: u16) {
         match self.hidden.iter().position(|h| *h == id) {
             Some(i) => drop(self.hidden.remove(i)),

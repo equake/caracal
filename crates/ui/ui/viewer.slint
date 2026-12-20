@@ -7,7 +7,7 @@ import { CopyPanel, Copies } from "copies.slint";
 import { OpenRaw, Raw, RawEditor } from "raw.slint";
 import { BottomBar, Dot, Rail, Section } from "nav.slint";
 import { PlaybackBar, RecordingList, Recordings } from "recordings.slint";
-import { Choice, ChoiceBox, IconButton, Message } from "common.slint";
+import { Choice, ChoiceBox, IconButton, Message, PerPage } from "common.slint";
 
 export struct Tile {
     name: string,
@@ -786,6 +786,9 @@ component DeviceDetails inherits Rectangle {
 
 // Chooses which cameras are shown and in what order.
 component Arrange inherits Rectangle {
+    // Whether a view is open, and not a device.
+    in property <bool> view;
+    property <string> about: root.view ? @tr("Choose the channels…") : @tr("About the device");
     in property <[ChannelEntry]> channels;
     in property <int> per-page;
     in property <string> message;
@@ -801,7 +804,6 @@ component Arrange inherits Rectangle {
     // The row being taken elsewhere, and between which rows it would go.
     property <int> carried: -1;
     property <int> gap;
-    property <[int]> sizes: [4, 6, 8, 9, 12, 16];
     background: Theme.surface;
 
     VerticalLayout {
@@ -812,30 +814,19 @@ component Arrange inherits Rectangle {
             border-radius: 4px;
             background: about.has-hover ? Theme.pressed : Theme.raised;
             accessible-role: button;
-            accessible-label: @tr("About the device");
+            accessible-label: root.about;
             accessible-action-default => { about.clicked(); }
             about := TouchArea { clicked => { root.open-details(); } }
             Text {
                 x: 12px;
-                text: @tr("About the device");
+                text: root.about;
                 color: Theme.text;
             }
             if root.weak-password: Dot { x: parent.width - 24px; }
         }
-        if root.channels.length > 1: HorizontalLayout {
-            spacing: 10px;
-            Text {
-                text: @tr("Cameras per page");
-                color: Theme.text;
-                vertical-alignment: center;
-                horizontal-stretch: 1;
-            }
-            ComboBox {
-                model: ["4", "6", "8", "9", "12", "16"];
-                current-index: root.per-page == 4 ? 0 : root.per-page == 8 ? 2 : root.per-page == 9 ? 3
-                    : root.per-page == 12 ? 4 : root.per-page == 16 ? 5 : 1;
-                selected => { root.set-per-page(root.sizes[self.current-index]); }
-            }
+        if root.channels.length > 1: PerPage {
+            value: root.per-page;
+            chosen(n) => { root.set-per-page(n); }
         }
         if root.message != "": Message { text: root.message; }
         Rectangle {
@@ -1301,6 +1292,8 @@ component CameraPicker inherits Rectangle {
 
 export component Viewer inherits Rectangle {
     in property <string> device-name;
+    // Whether it is a view, and not a device.
+    in property <bool> view;
     in property <[Tile]> tiles;
     in property <Tile> focused;
     // Position among the tiles, or -1 for none.
@@ -1452,11 +1445,12 @@ export component Viewer inherits Rectangle {
 
     HorizontalLayout {
         if root.wide && !root.immersive: Rail {
+            view: root.view;
             current: root.current;
             has-events: root.has-alarms;
             new-events: root.unseen-alarms;
-            has-cameras: root.channels.length > 0;
-            camera-dot: root.weak-password && root.has-details;
+            has-channels: root.channels.length > 0;
+            channel-dot: root.weak-password && root.has-details;
             go(to) => { root.go(to); }
             devices => { root.leave(); }
             settings => { root.open-settings(); }
@@ -1684,7 +1678,7 @@ export component Viewer inherits Rectangle {
                         Recordings.play-event(id);
                     }
                 }
-                if root.section == Section.cameras && root.configuring: CameraSettings {
+                if root.section == Section.channels && root.configuring: CameraSettings {
                     width: root.panel-width;
                     setup: root.setup;
                     models: root.models;
@@ -1699,7 +1693,7 @@ export component Viewer inherits Rectangle {
                     set-own(own) => { root.set-own(own); }
                     close => { root.configuring = false; }
                 }
-                if root.section == Section.cameras && root.showing-details: DeviceDetails {
+                if root.section == Section.channels && root.showing-details: DeviceDetails {
                     width: root.panel-width;
                     device-name: root.device-name;
                     details: root.details;
@@ -1708,7 +1702,8 @@ export component Viewer inherits Rectangle {
                     weak-password: root.weak-password;
                     close => { root.showing-details = false; }
                 }
-                if root.section == Section.cameras && !root.configuring && !root.showing-details: Arrange {
+                if root.section == Section.channels && !root.configuring && !root.showing-details: Arrange {
+                    view: root.view;
                     width: root.panel-width;
                     channels: root.channels;
                     per-page: root.per-page;
@@ -1727,8 +1722,8 @@ export component Viewer inherits Rectangle {
                 current: root.current;
                 has-events: root.has-alarms;
                 new-events: root.unseen-alarms;
-                has-cameras: root.channels.length > 0;
-                camera-dot: root.weak-password && root.has-details;
+                has-channels: root.channels.length > 0;
+                channel-dot: root.weak-password && root.has-details;
                 go(to) => { root.go(to); }
             }
         }
@@ -1740,8 +1735,8 @@ export component Viewer inherits Rectangle {
         current: root.current;
         has-events: root.has-alarms;
         new-events: root.unseen-alarms;
-        has-cameras: root.channels.length > 0;
-        camera-dot: root.weak-password && root.has-details;
+        has-channels: root.channels.length > 0;
+        channel-dot: root.weak-password && root.has-details;
         go(to) => { root.go(to); }
     }
 }

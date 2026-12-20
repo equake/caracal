@@ -143,7 +143,7 @@ async fn network_loop(
         let started = Instant::now();
         let reason = match receive(&*device, channel, stream, &tx, &shared).await {
             Ok(()) => Problem::Ended,
-            Err(e @ (Error::Auth | Error::Unsupported)) => {
+            Err(e @ (Error::Auth | Error::Unsupported | Error::Vacant)) => {
                 return shared.set_state(State::Failed(Problem::from(&e)));
             }
             Err(e @ (Error::NoCamera | Error::CameraOffline)) => {

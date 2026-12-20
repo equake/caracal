@@ -115,3 +115,25 @@ export component ChoiceBox inherits ComboBox {
     current-index: root.value;
     changed value => { root.current-index = root.value; }
 }
+
+// How many channels are on screen at once.
+export component PerPage inherits HorizontalLayout {
+    in property <int> value;
+    in property <bool> enabled: true;
+    callback chosen(int);
+    property <[int]> sizes: [4, 6, 8, 9, 12, 16];
+    spacing: 10px;
+    Text {
+        text: @tr("Channels per page");
+        color: Theme.text;
+        vertical-alignment: center;
+        horizontal-stretch: 1;
+    }
+    ChoiceBox {
+        enabled: root.enabled;
+        model: ["4", "6", "8", "9", "12", "16"];
+        value: root.value == 4 ? 0 : root.value == 8 ? 2 : root.value == 9 ? 3
+            : root.value == 12 ? 4 : root.value == 16 ? 5 : 1;
+        selected => { root.chosen(root.sizes[self.current-index]); }
+    }
+}

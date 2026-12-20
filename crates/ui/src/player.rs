@@ -206,6 +206,13 @@ impl Player {
         }
     }
 
+    /// The same device, with more to tell about its channels.
+    pub fn refresh(&mut self, window: &Main, device: Arc<dyn Device>) {
+        self.device = Some(device);
+        self.show_names(window);
+        self.sync_motor(window);
+    }
+
     /// Disconnects from the device.
     pub fn close(&mut self, window: &Main) {
         self.device = None;

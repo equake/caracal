@@ -6,8 +6,8 @@ use std::rc::Rc;
 use std::sync::Arc;
 
 use nvr_core::{
-    Appearance, Camera, CameraSetup, Diagonals, Layout, Models, Registry, SavedDevice, Secrets,
-    weak_password,
+    Appearance, Camera, CameraSetup, Diagonals, Layout, Models, Registry, SavedDevice, SavedView,
+    Secrets, weak_password,
 };
 use nvr_device::{Changed, Credentials, Device, Driver, Endpoint, Error, Found};
 use slint::{ComponentHandle, JoinHandle, ModelRc, SharedString, VecModel, Weak};
@@ -22,8 +22,9 @@ mod previews;
 mod raw;
 mod recordings;
 mod scan;
+mod views;
 use crate::{
-    Changes, DeviceEntry, Form, FoundEntry, Main, Page, Platform, Section, Texts, language,
+    Changes, Form, FoundEntry, Main, Page, Platform, SavedEntry, Section, Texts, language,
 };
 
 const DEFAULT_USER: &str = "admin";
@@ -38,7 +39,7 @@ pub struct Devices {
     typed: RefCell<HashMap<String, String>>,
     /// Counts user actions: whatever was waiting for an older one is discarded.
     epoch: Cell<u64>,
-    /// The id of the saved device being watched.
+    /// The id of the saved device or view being watched.
     current: RefCell<Option<String>>,
     /// The search of the local network, while the form for a new device is open.
     search: RefCell<Option<JoinHandle<()>>>,
@@ -50,6 +51,7 @@ pub struct Devices {
     downloads: RefCell<downloads::DownloadState>,
     /// The pictures of the devices, by id. Empty while one is read, or if there is none.
     previews: RefCell<HashMap<String, slint::Image>>,
+    views: RefCell<views::ViewState>,
 }
 
 impl Devices {
@@ -87,12 +89,14 @@ impl Devices {
             recordings: RefCell::default(),
             downloads: RefCell::default(),
             previews: RefCell::default(),
+            views: RefCell::default(),
         });
         this.attach_recordings(window);
         this.attach_downloads(window);
         this.attach_copies(window);
         this.attach_raw(window);
         this.attach_scan(window);
+        this.attach_views(window);
         this.show_list(window);
 
         let on = |action: fn(&Rc<Self>, &Main)| {
@@ -109,7 +113,10 @@ impl Devices {
             let this = this.clone();
             move || this.back_key()
         });
-        window.on_add_device(on(|this, window| {
+        window.on_add(on(|this, window| {
+            if window.get_listing_views() {
+                return this.edit_view(window, SavedView::default());
+            }
             let form = Form { username: DEFAULT_USER.into(), ..Default::default() };
             this.show_form(window, form, "");
             this.search(window);
@@ -156,6 +163,9 @@ impl Devices {
             }
         });
         window.on_open_details(on(|this, window| {
+            if let Some(view) = this.current_view() {
+                return this.edit_view(window, view);
+            }
             this.player.borrow_mut().open_details(window);
             this.open_copies(window);
             this.open_raw(window);
@@ -243,20 +253,23 @@ impl Devices {
             let this = this.clone();
             move |n| this.arrange(|layout, _| layout.per_page = u16::try_from(n).unwrap_or(0))
         });
-        window.on_remove_device(on(Self::remove));
-        let on_id = |action: fn(Rc<Self>, SavedDevice)| {
+        window.on_remove(on(Self::remove));
+        window.on_open(with_id(&this, |this, _, saved| match saved {
+            Saved::Device(device) => this.spawn(|t, e| t.open_saved(device, e)),
+            Saved::View(view) => this.spawn(|t, e| t.open_view(view, e)),
+        }));
+        window.on_edit(with_id(&this, |this, window, saved| match saved {
+            Saved::Device(device) => this.spawn(|t, e| t.edit(device, e)),
+            Saved::View(view) => this.edit_view(window, view),
+        }));
+        window.on_save({
             let this = this.clone();
-            move |id: SharedString| {
-                if let Some(device) = this.find(&id) {
-                    action(this.clone(), device);
+            move |connect| match this.window.upgrade() {
+                Some(window) if window.get_form().view => {
+                    this.spawn(|t, e| t.save_view(connect, e))
                 }
+                _ => this.spawn(|t, e| t.save(connect, e)),
             }
-        };
-        window.on_open_device(on_id(|this, device| this.spawn(|t, e| t.open_saved(device, e))));
-        window.on_edit_device(on_id(|this, device| this.spawn(|t, e| t.edit(device, e))));
-        window.on_save_device({
-            let this = this.clone();
-            move |connect| this.spawn(|t, e| t.save(connect, e))
         });
         this
     }
@@ -298,7 +311,7 @@ impl Devices {
 
     fn find(&self, id: &str) -> Option<SavedDevice> {
         let registry = self.registry.borrow();
-        registry.as_ref().ok()?.devices().iter().find(|d| d.id == id).cloned()
+        registry.as_ref().ok()?.device(id).cloned()
     }
 
     /// Whether there was somewhere to go back to. If not, Android leaves the app.
@@ -318,7 +331,7 @@ impl Devices {
         match window.get_page() {
             Page::Viewer if window.get_configuring() => window.set_configuring(false),
             Page::Viewer if window.get_showing_details() => window.set_showing_details(false),
-            Page::Viewer if matches!(window.get_section(), Section::Cameras | Section::Events) => {
+            Page::Viewer if matches!(window.get_section(), Section::Channels | Section::Events) => {
                 window.set_section(Section::Live);
             }
             Page::Viewer if window.global::<crate::Recordings>().get_cutting() => {
@@ -339,10 +352,7 @@ impl Devices {
             Page::Viewer => self.leave(window),
             // The first step back only gives up connecting.
             Page::Form if was_busy => {}
-            Page::Form => {
-                window.set_message("".into());
-                self.show_list(window);
-            }
+            Page::Form => self.leave_form(window),
             Page::Scan => self.leave_scan(window),
             Page::Settings => {
                 window.set_message("".into());
@@ -362,6 +372,7 @@ impl Devices {
         crate::set_immersive(window, &self.player, false);
         self.player.borrow_mut().close(window);
         *self.current.borrow_mut() = None;
+        self.close_view();
         window.set_message("".into());
         self.show_list(window);
     }
@@ -432,6 +443,8 @@ impl Devices {
         changes.set_saving(true);
 
         let (folder, whose) = self.backups(&window);
+        // Where they are looked for, also if it was changed from a view.
+        let whose = self.owner(change.channel).unwrap_or(whose);
         let run = self.platform.runtime.spawn({
             let (device, change) = (device.clone(), change.clone());
             async move {
@@ -508,16 +521,10 @@ impl Devices {
         change(&mut layout, &mut models);
         player.change(&window, layout.clone(), models.clone());
 
-        let saved = self.current.borrow().as_ref().and_then(|id| self.find(id));
         let mut registry = self.registry.borrow_mut();
         let Ok(registry) = registry.as_mut() else { return };
-        let mut result = Ok(());
-        if *registry.models() != models {
-            result = registry.save_models(models);
-        }
-        if let Some(device) = saved.filter(|d| d.layout != layout) {
-            result = result.and(registry.save(SavedDevice { layout, ..device }).map(drop));
-        }
+        let id = self.current.borrow().clone().unwrap_or_default();
+        let result = registry.save_layout(&id, layout, models);
         let cannot_save =
             |e: std::io::Error| window.global::<Texts>().invoke_cannot_save(e.to_string().into());
         window.set_message(result.err().map(cannot_save).unwrap_or_default());
@@ -692,7 +699,8 @@ impl Devices {
             name => name.to_owned(),
         };
         let username = form.username.trim().to_owned();
-        let layout = old.map(|old| old.layout.clone()).unwrap_or_default();
+        let (layout, channels) =
+            old.map(|old| (old.layout.clone(), old.channels.clone())).unwrap_or_default();
         let mut device = SavedDevice {
             id: form.id.as_str().into(),
             name,
@@ -703,6 +711,7 @@ impl Devices {
             cloud: Some(cloud).filter(|c| !c.is_empty()),
             use_cloud,
             layout,
+            channels,
         };
         device.id = registry
             .save(device.clone())
@@ -711,12 +720,16 @@ impl Devices {
     }
 
     fn remove(self: &Rc<Self>, window: &Main) {
-        let id = window.get_form().id.to_string();
+        let Form { id, view, .. } = window.get_form();
+        let id = id.to_string();
         if let Ok(registry) = self.registry.borrow_mut().as_mut()
             && let Err(e) = registry.remove(&id)
         {
             let e = e.to_string().into();
             return window.set_message(window.global::<Texts>().invoke_cannot_remove(e));
+        }
+        if view {
+            return self.forget_view(window, &id);
         }
         self.typed.borrow_mut().remove(&id);
         self.forget_preview(&id);
@@ -738,22 +751,15 @@ impl Devices {
         password: String,
         epoch: u64,
     ) -> Option<()> {
-        let driver = self.platform.drivers.iter().find(|d| d.id() == device.driver).cloned();
-        let Some(driver) = driver else {
+        let Some(driver) = self.driver(&device) else {
             self.fail(window, &window.global::<Texts>().invoke_unknown_driver());
             return None;
         };
         window.set_busy(true);
         window.set_weak_password(weak_password(&password));
-        let endpoint = Endpoint {
-            host: device.host.clone(),
-            port: device.port,
-            credentials: Credentials { username: device.username.clone(), password },
-            cloud: Registry::cloud_of(&device),
-        };
-        match self.connect(driver, endpoint, epoch).await? {
+        match self.connect(driver, endpoint(&device, password), epoch).await? {
             Ok(connected) => {
-                self.show_device(window, connected, Some(&device), &device.name, None);
+                self.show_device(window, connected, Some(&device.id), &device.name, None);
             }
             Err(e @ Error::Auth) if window.get_page() == Page::Devices => {
                 self.show_form(window, form(&device, true), &e.to_string());
@@ -761,6 +767,10 @@ impl Devices {
             Err(e) => self.fail(window, &language::problem(&window.global::<Texts>(), &e)),
         }
         Some(())
+    }
+
+    fn driver(&self, device: &SavedDevice) -> Option<Arc<dyn Driver>> {
+        self.platform.drivers.iter().find(|d| d.id() == device.driver).cloned()
     }
 
     async fn connect(
@@ -802,31 +812,27 @@ impl Devices {
         window.set_message(message.into());
     }
 
+    /// `id` is that of the saved device or view, if it is one.
     fn show_device(
         self: &Rc<Self>,
         window: &Main,
         device: Arc<dyn Device>,
-        saved: Option<&SavedDevice>,
+        id: Option<&str>,
         name: &str,
         focus: Option<usize>,
     ) {
-        let layout = saved.map(|s| s.layout.clone()).unwrap_or_default();
-        // Kept for the user to turn the cloud on, without having to find the number.
-        if let Some(saved) = saved
-            && saved.cloud.is_none()
-            && let Some(cloud) = device.info().cloud_id.clone()
-            && let Ok(registry) = self.registry.borrow_mut().as_mut()
-            && let Err(e) = registry.save(SavedDevice { cloud: Some(cloud), ..saved.clone() })
-        {
-            log::warn!("could not keep the cloud id: {e}");
-        }
-        let registry = self.registry.borrow();
-        let models = registry.as_ref().map(|r| r.models().clone()).unwrap_or_default();
+        let id = id.unwrap_or_default();
+        self.learn(id, &*device);
+        let (layout, models, view) = match &*self.registry.borrow() {
+            Ok(r) => (r.layout(id), r.models().clone(), r.view(id).is_some()),
+            Err(_) => Default::default(),
+        };
+        window.set_view(view);
         self.player.borrow_mut().open(window, device, layout, models, focus);
         self.reset_recordings(window);
-        *self.current.borrow_mut() = saved.map(|s| s.id.clone());
-        if let Some(saved) = saved {
-            self.want_preview(saved.id.clone());
+        *self.current.borrow_mut() = Some(id.to_owned()).filter(|id| !id.is_empty());
+        if !id.is_empty() {
+            self.want_preview(id.to_owned());
         }
         window.set_message("".into());
         window.set_device_name(name.into());
@@ -855,15 +861,57 @@ impl Devices {
 
     fn refresh_list(self: &Rc<Self>, window: &Main) {
         let registry = self.registry.borrow();
-        let devices = registry.as_ref().map(Registry::devices).unwrap_or_default();
-        let entry = |d: &SavedDevice| DeviceEntry {
-            id: d.id.as_str().into(),
-            name: d.name.as_str().into(),
-            address: join_port(&d.host, d.port).into(),
-            cloud: d.use_cloud,
-            picture: self.preview(&d.id),
+        let texts = window.global::<Texts>();
+        let entry = |id: &str, name: &str, note: SharedString| SavedEntry {
+            id: id.into(),
+            name: name.into(),
+            note,
+            picture: self.preview(id),
         };
-        window.set_devices(ModelRc::new(VecModel::from_iter(devices.iter().map(entry))));
+        let devices = registry.as_ref().map(Registry::devices).unwrap_or_default();
+        let devices = devices.iter().map(|d| {
+            let address = join_port(&d.host, d.port).into();
+            let note = match (d.host.is_empty(), d.use_cloud) {
+                (true, _) => texts.invoke_through_cloud(),
+                (_, true) => texts.invoke_or_through_cloud(address),
+                _ => address,
+            };
+            entry(&d.id, &d.name, note)
+        });
+        window.set_devices(ModelRc::new(VecModel::from_iter(devices)));
+        let views = registry.as_ref().map(Registry::views).unwrap_or_default();
+        let views = views.iter().map(|v| entry(&v.id, &v.name, self.view_note(&texts, v)));
+        window.set_views(ModelRc::new(VecModel::from_iter(views)));
+    }
+}
+
+/// What the list has.
+enum Saved {
+    Device(SavedDevice),
+    View(SavedView),
+}
+
+/// A callback about something in the list, by its id.
+fn with_id(
+    this: &Rc<Devices>,
+    action: fn(&Rc<Devices>, &Main, Saved),
+) -> impl Fn(SharedString) + 'static {
+    let this = this.clone();
+    move |id| {
+        let saved = this.find(&id).map(Saved::Device);
+        let saved = saved.or_else(|| this.find_view(&id).map(Saved::View));
+        if let (Some(window), Some(saved)) = (this.window.upgrade(), saved) {
+            action(&this, &window, saved);
+        }
+    }
+}
+
+fn endpoint(device: &SavedDevice, password: String) -> Endpoint {
+    Endpoint {
+        host: device.host.clone(),
+        port: device.port,
+        credentials: Credentials { username: device.username.clone(), password },
+        cloud: Registry::cloud_of(device),
     }
 }
 
@@ -1376,11 +1424,11 @@ mod tests {
             size(width, height);
             // Only the rail goes to the devices.
             until("the layout", || (count("Devices") == 1) == wide).await;
-            for label in ["Live", "Recordings", "Cameras", "Settings", "Full screen"] {
+            for label in ["Live", "Recordings", "Channels", "Settings", "Full screen"] {
                 assert_eq!(count(label), 1, "{label} at {width}x{height}");
             }
-            press("Cameras");
-            assert!(w.get_section() == Section::Cameras);
+            press("Channels");
+            assert!(w.get_section() == Section::Channels);
             press("Recordings");
             assert!(w.get_section() == Section::Recordings && w.get_enlarged() < 0);
             until("the cameras to choose", || count("Recordings of Cam 2") == 1).await;
@@ -1431,7 +1479,7 @@ mod tests {
         // In the list, by the handle at the left of the row.
         let start = order();
         let section = w.get_section();
-        w.set_section(Section::Cameras);
+        w.set_section(Section::Channels);
         until("the list", || {
             ElementHandle::find_by_accessible_label(w, "Settings of Cam 0").next().is_some()
         })
@@ -1475,7 +1523,7 @@ mod tests {
         };
         send(WindowEvent::WindowActiveChanged(true));
         for closing in [Key::F11, Key::Escape] {
-            w.set_section(Section::Cameras);
+            w.set_section(Section::Channels);
             // Moves the focus into the panel.
             press(Key::Tab);
             press(closing);
@@ -1493,7 +1541,7 @@ mod tests {
             }
             assert!(!w.get_immersive());
         }
-        w.set_section(Section::Cameras);
+        w.set_section(Section::Channels);
         press(Key::F11);
         assert!(w.get_immersive() && w.get_section() == Section::Live);
         // The arrow goes back to all the cameras, still in full screen.
@@ -1591,12 +1639,12 @@ mod tests {
     async fn details(w: &Main) {
         let value = || w.get_details().row_data(0)?.rows.row_data(0).map(|r| r.value);
         assert!(!w.get_weak_password());
-        w.set_section(Section::Cameras);
+        w.set_section(Section::Channels);
         w.invoke_open_details();
         until("device", || !w.get_reading_details()).await;
         assert_eq!(value().unwrap(), "1 d 1 h");
         assert!(
-            w.invoke_back_key() && !w.get_showing_details() && w.get_section() == Section::Cameras
+            w.invoke_back_key() && !w.get_showing_details() && w.get_section() == Section::Channels
         );
         // An answer that comes late must not show up in the place of another.
         w.invoke_configure(0);
@@ -1619,7 +1667,7 @@ mod tests {
         let changes = w.global::<Changes>();
         let finished = || !changes.get_saving() && !w.get_reading_details();
         *NAME.lock().unwrap() = "Cam 4".into();
-        w.set_section(Section::Cameras);
+        w.set_section(Section::Channels);
         w.invoke_configure(4);
         until("the pencil", || find("Change Name").is_some()).await;
         press("Change Name");
@@ -1886,7 +1934,7 @@ mod tests {
 
     async fn reads_codes(w: &Main) {
         assert!(w.get_can_scan());
-        w.invoke_add_device();
+        w.invoke_add();
         w.set_form(Form { name: "Gate".into(), ..w.get_form() });
         w.invoke_scan();
         assert_eq!(w.get_page(), Page::Scan);
@@ -1940,14 +1988,14 @@ mod tests {
         reads_codes(&w).await;
 
         // A wrong password keeps the form open, editing the device just saved.
-        w.invoke_add_device();
+        w.invoke_add();
         w.set_form(Form { host: "10.0.0.1:8000".into(), ..w.get_form() });
         type_password(&w, "wrong");
-        w.invoke_save_device(true);
+        w.invoke_save(true);
         until("rejection", || idle() && w.get_message() != "").await;
         assert!(w.get_page() == Page::Form);
         type_password(&w, "right");
-        w.invoke_save_device(true);
+        w.invoke_save(true);
         until("viewer", || w.get_page() == Page::Viewer).await;
         assert_eq!(w.get_form().password, "", "the password must not linger");
         w.invoke_back();
@@ -1966,7 +2014,7 @@ mod tests {
         assert!(w.invoke_back_key() && w.get_page() == Page::Devices);
 
         // The form for a new device lists those on the network, saved or not.
-        w.invoke_add_device();
+        w.invoke_add();
         assert!(w.get_searching());
         until("found", || w.get_found().row_count() == 2).await;
         let found: Vec<_> = w.get_found().iter().collect();
@@ -1985,11 +2033,11 @@ mod tests {
         // Another session: the vault has the password, and renaming keeps it.
         let w = start(rt, &file, &vault);
         let id = w.get_devices().row_data(0).unwrap().id;
-        w.invoke_edit_device(id.clone());
+        w.invoke_edit(id.clone());
         until("form", || w.get_page() == Page::Form).await;
         assert!(w.get_form().has_password && w.get_form().password.is_empty());
         w.set_form(Form { name: "Home".into(), ..w.get_form() });
-        w.invoke_save_device(false);
+        w.invoke_save(false);
         until("list", || w.get_page() == Page::Devices).await;
         assert_eq!(w.get_devices().row_data(0).unwrap().name, "Home");
 
@@ -2014,15 +2062,15 @@ mod tests {
         w.invoke_set_wants_previews(true);
         nvr_core::save_preview(&previews, &id, picture).unwrap();
         assert_eq!(vault.entries.lock().unwrap()[id.as_str()], "right");
-        w.invoke_open_device(id.clone());
+        w.invoke_open(id.clone());
         until("viewer", || w.get_page() == Page::Viewer).await;
         w.invoke_back();
 
         // Choosing, ordering and paging cameras, which is remembered.
         let names = |w: &Main| w.get_tiles().iter().map(|t| t.name.to_string()).collect::<Vec<_>>();
-        w.invoke_open_device(id.clone());
+        w.invoke_open(id.clone());
         until("viewer", || w.get_page() == Page::Viewer).await;
-        w.set_section(Section::Cameras);
+        w.set_section(Section::Channels);
         assert_eq!(w.get_per_page(), 6, "until another size is chosen");
         w.invoke_toggle_channel(1);
         w.invoke_move_channel(5, false);
@@ -2061,9 +2109,9 @@ mod tests {
         w.invoke_back();
 
         let w = start(rt, &file, &vault);
-        w.invoke_edit_device(id.clone());
+        w.invoke_edit(id.clone());
         until("form", || w.get_page() == Page::Form).await;
-        w.invoke_save_device(true);
+        w.invoke_save(true);
         until("viewer", || w.get_page() == Page::Viewer).await;
         assert_eq!(names(&w), ["Cam 0", "Cam 2", "Cam 3", "Cam 5"]);
         assert_eq!(w.get_per_page(), 4);
@@ -2087,21 +2135,21 @@ mod tests {
         w.invoke_select(-1);
         assert_eq!(w.get_enlarged(), 0);
         // To the list at once, whatever is open.
-        w.set_section(Section::Cameras);
+        w.set_section(Section::Channels);
         w.invoke_leave();
         assert!(w.get_page() == Page::Devices && w.get_section() == Section::Live);
 
         // Without a vault the password is asked for, and lasts for the session.
         let broken = Arc::new(FakeVault { broken: true, ..Default::default() });
         let b = start(rt, &file, &broken);
-        b.invoke_open_device(id.clone());
+        b.invoke_open(id.clone());
         until("form", || b.get_page() == Page::Form).await;
         type_password(&b, "right");
         for _ in 0..2 {
             if b.get_page() == Page::Form {
-                b.invoke_save_device(true);
+                b.invoke_save(true);
             } else {
-                b.invoke_open_device(id.clone());
+                b.invoke_open(id.clone());
             }
             until("viewer", || b.get_page() == Page::Viewer).await;
             b.invoke_back();
@@ -2110,14 +2158,14 @@ mod tests {
         // Going back gives up a connection that hangs.
         vault.set(&id, "slow").unwrap();
         let w = start(rt, &file, &vault);
-        w.invoke_open_device(id.clone());
+        w.invoke_open(id.clone());
         until("busy", || w.get_busy()).await;
         w.invoke_back();
         assert!(!w.get_busy() && w.get_page() == Page::Devices);
 
-        w.invoke_edit_device(id.clone());
+        w.invoke_edit(id.clone());
         until("form", || w.get_page() == Page::Form).await;
-        w.invoke_remove_device();
+        w.invoke_remove();
         until("vault entry gone", || vault.entries.lock().unwrap().is_empty()).await;
         assert_eq!(w.get_devices().row_count(), 0);
         assert_eq!(walk(&previews).len(), 0);
@@ -2126,11 +2174,113 @@ mod tests {
         std::fs::write(&file, "{oops").unwrap();
         let w = start(rt, &file, &vault);
         assert_ne!(w.get_message(), "");
-        w.invoke_add_device();
+        w.invoke_add();
         w.set_form(Form { host: "10.0.0.2".into(), ..w.get_form() });
-        w.invoke_save_device(false);
+        w.invoke_save(false);
         until("error", || w.get_message() != "").await;
         assert_eq!(std::fs::read_to_string(&file).unwrap(), "{oops");
+    }
+
+    /// Channels of two devices as if they were of one, with the same screens.
+    async fn views(rt: &tokio::runtime::Runtime, dir: &Path) {
+        let file = dir.join("devices.json");
+        let vault = Arc::new(FakeVault::default());
+        let w = start(rt, &file, &vault);
+        for (name, password) in [("Home", "right"), ("Shop", "right")] {
+            w.invoke_add();
+            let host = format!("{name}.lan").into();
+            w.set_form(Form { name: name.into(), host, ..w.get_form() });
+            type_password(&w, password);
+            w.invoke_save(false);
+            until("the list", || w.get_page() == Page::Devices).await;
+        }
+        let id = |w: &Main, i| w.get_devices().row_data(i).unwrap().id;
+        let (home, shop) = (id(&w, 0), id(&w, 1));
+
+        // The channels of devices never opened are asked for.
+        w.set_listing_views(true);
+        w.invoke_add();
+        assert!(w.get_page() == Page::Form && w.get_form().view);
+        let sources = || w.get_sources().iter().collect::<Vec<_>>();
+        until("the channels", || sources().len() == 14).await;
+        assert!(
+            sources()[0].heading && sources()[0].text == "Home" && sources()[0].note.is_empty()
+        );
+        // In the order they are chosen. The last one is not wanted after all.
+        for row in [8 + 5, 1 + 4, 1, 8, 8] {
+            w.invoke_choose_source(row);
+        }
+        let places = || sources().iter().map(|s| s.place).collect::<Vec<_>>();
+        assert_eq!(places(), [0, 3, 0, 0, 0, 2, 0, 0, 0, 0, 0, 0, 0, 1]);
+        w.set_form(Form { name: "Doors".into(), per_page: 4, ..w.get_form() });
+        w.invoke_save(true);
+        until("the view", || w.get_page() == Page::Viewer).await;
+        assert!(w.get_view() && w.get_device_name() == "Doors" && w.get_per_page() == 4);
+        let names = |w: &Main| w.get_tiles().iter().map(|t| t.name.to_string()).collect::<Vec<_>>();
+        assert_eq!(names(&w), ["Cam 5", "Cam 4", "Cam 0"]);
+
+        // Events and recordings come from each one. Nobody asks for pictures in tests.
+        until("events", || w.get_alarms().row_count() > 0).await;
+        assert_eq!(w.get_alarms().row_count(), 1, "the other cameras are not here");
+        assert_eq!(w.get_alarms().row_data(0).unwrap().name, "Cam 4");
+        w.invoke_select(0);
+        until("what the camera told", || w.get_can_move()).await;
+        w.invoke_open_camera(1);
+        let find = |label: &str| {
+            i_slint_backend_testing::ElementHandle::find_by_accessible_label(&w, label).next()
+        };
+        until("the button", || find("Recordings").is_some()).await;
+        find("Recordings").unwrap().invoke_accessible_default_action();
+        let recordings = w.global::<crate::Recordings>();
+        until("the recorded days", || recordings.get_recorded().row_count() > 0).await;
+        w.set_section(Section::Channels);
+        // What is chosen for a camera is for its device.
+        w.invoke_configure(1);
+        w.invoke_set_model("Bullet".into());
+        w.invoke_move_channel(2, false);
+        let order = ["Cam 5", "Cam 0", "Cam 4"];
+        assert_eq!(names(&w), order);
+        w.invoke_select(-1);
+        w.invoke_leave();
+        assert!(w.get_page() == Page::Devices && w.get_listing_views());
+        let entry = w.get_views().row_data(0).unwrap();
+        assert_eq!((entry.name.as_str(), entry.note.as_str()), ("Doors", "Channels: 3"));
+        w.invoke_open(home.clone());
+        until("the device", || w.get_page() == Page::Viewer).await;
+        assert!(!w.get_view() && names(&w)[..2] == ["Cam 0", "Cam 1"]);
+        w.invoke_configure(4);
+        assert_eq!(w.get_setup().model, "Bullet");
+        w.invoke_leave();
+
+        // Without one of the devices, its place is vacant and the others stay where they are.
+        w.invoke_edit(shop);
+        until("the form", || w.get_page() == Page::Form).await;
+        w.invoke_remove();
+        until("the list", || w.get_page() == Page::Devices).await;
+        assert_eq!(w.get_views().row_data(0).unwrap().note, "Channels: 2 · vacant: 1");
+        let w = start(rt, &file, &vault);
+        let view = w.get_views().row_data(0).unwrap().id;
+        w.invoke_open(view.clone());
+        until("the view again", || w.get_page() == Page::Viewer).await;
+        assert_eq!(names(&w), order);
+        // The same button that tells about a device goes to the form, and back.
+        w.invoke_open_details();
+        assert!(w.get_page() == Page::Form && w.get_form().name == "Doors");
+        assert!(w.invoke_back_key() && w.get_page() == Page::Viewer);
+        w.invoke_open_details();
+        let sources = || w.get_sources().iter().collect::<Vec<_>>();
+        assert_eq!((sources()[0].text.as_str(), sources()[1].text.as_str()), ("Vacant", "Cam 5"));
+        assert_eq!((sources()[1].place, sources().len()), (1, 9));
+        // The next one takes the vacant place.
+        w.invoke_choose_source(2 + 3);
+        assert_eq!((sources().len(), sources()[1 + 2].place), (7, 1));
+        w.invoke_save(true);
+        until("the view once more", || names(&w) == ["Cam 2", "Cam 0", "Cam 4"]).await;
+        w.invoke_open_details();
+        w.invoke_remove();
+        assert!(w.get_page() == Page::Devices && w.get_views().row_count() == 0);
+        assert_eq!((w.get_devices().row_count(), id(&w, 0)), (1, home));
+        assert_eq!(vault.entries.lock().unwrap().len(), 1);
     }
 
     #[test]
@@ -2140,6 +2290,7 @@ mod tests {
         slint::spawn_local(async move {
             let rt = tokio::runtime::Runtime::new().unwrap();
             scenario(&rt, dir.path()).await;
+            views(&rt, &dir.path().join("views")).await;
             rt.shutdown_background();
             slint::quit_event_loop().unwrap();
         })

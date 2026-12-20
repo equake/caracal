@@ -48,12 +48,21 @@ The list shows the last picture of each device. It is taken from the first camer
 the device is opened, and kept in the folder `previews` next to `devices.json`, for this user
 only. It goes away with the device, and a choice in the settings keeps none.
 
+Besides the devices, the list has views: channels of any of the devices together, in the order
+they are chosen. A view works as if it were a recorder, with the same screens: live pictures,
+events of its channels only, recordings, downloads and movement. It keeps only which channels
+it has, their order and how many are shown per page. What is chosen for a camera, such as its
+model, stays with its device and is the same everywhere. A device that does not answer stops
+only its own channels, and when a device is removed the places of its channels stay vacant,
+until others are chosen for them. To choose channels without connecting, `devices.json` has
+the names that each device told the last time.
+
 To skip the device list, set `CARACAL_HOST`, `CARACAL_USER` and `CARACAL_PASSWORD`; an
 argument (`caracal 1`) then starts with that channel enlarged. Click a camera to
 enlarge it; then the wheel or a pinch zooms, dragging moves the picture and a double
 click toggles the zoom. The arrow keys change page or camera, F11 is full screen and Esc
 goes back. The sections of a device are always in the same place: live, events, recordings
-and cameras, where the cameras are chosen, ordered (by dragging the dots at their left, or
+and channels, where the cameras are chosen, ordered (by dragging the dots at their left, or
 with the arrows) and paged. With room to spare they are at the left and open beside the
 pictures, as on a computer or a tablet lying down; with less, as on a phone, they are at the
 bottom and take the whole screen. The mouse can also drag the pictures themselves to another
@@ -220,7 +229,6 @@ scripts/bench.sh samples/sub.h265 1    # 9 cameras plus one main stream
   background, with its permanent notice and battery use.
 - Saving and deleting PTZ positions: for now the app only goes to those that exist.
 - A queue of downloads, which can be paused and go on later.
-- Cameras of different devices in the same grid.
 - Splitting `crates/ui/src/devices.rs` and `player.rs`, little by little: when a feature
   touches a part, move that part out.
 - Checking the Android app in CI, which needs the NDK and an FFmpeg for Android, once the

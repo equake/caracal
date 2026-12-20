@@ -3,7 +3,7 @@
 import { Icons, Shape, Theme } from "theme.slint";
 import { Recordings } from "recordings.slint";
 
-export enum Section { live, events, recordings, cameras }
+export enum Section { live, events, recordings, channels }
 
 // Calls attention.
 export component Dot inherits Rectangle {
@@ -61,13 +61,15 @@ component Sections inherits Rectangle {
     in property <Section> current;
     in property <bool> has-events;
     in property <bool> new-events;
-    in property <bool> has-cameras;
-    in property <bool> camera-dot;
+    in property <bool> has-channels;
+    in property <bool> channel-dot;
     callback go(Section);
 }
 
 // At the left, with room to spare.
 export component Rail inherits Sections {
+    // Whether a view is open, and not a device.
+    in property <bool> view;
     callback devices;
     callback settings;
     width: 88px;
@@ -76,7 +78,7 @@ export component Rail inherits Sections {
         padding-top: 4px;
         padding-bottom: 4px;
         Entry {
-            text: @tr("Devices");
+            text: root.view ? @tr("Views") : @tr("Devices");
             icon: Icons.recorder;
             clicked => { root.devices(); }
         }
@@ -104,12 +106,12 @@ export component Rail inherits Sections {
             current: root.current == Section.recordings;
             clicked => { root.go(Section.recordings); }
         }
-        if root.has-cameras: Entry {
-            text: @tr("Cameras");
+        if root.has-channels: Entry {
+            text: @tr("Channels");
             icon: Icons.camera;
-            dot: root.camera-dot;
-            current: root.current == Section.cameras;
-            clicked => { root.go(Section.cameras); }
+            dot: root.channel-dot;
+            current: root.current == Section.channels;
+            clicked => { root.go(Section.channels); }
         }
         Rectangle { vertical-stretch: 1; }
         Entry {
@@ -148,12 +150,12 @@ export component BottomBar inherits Sections {
             current: root.current == Section.recordings;
             clicked => { root.go(Section.recordings); }
         }
-        if root.has-cameras: Entry {
-            text: @tr("Cameras");
+        if root.has-channels: Entry {
+            text: @tr("Channels");
             icon: Icons.camera;
-            dot: root.camera-dot;
-            current: root.current == Section.cameras;
-            clicked => { root.go(Section.cameras); }
+            dot: root.channel-dot;
+            current: root.current == Section.channels;
+            clicked => { root.go(Section.channels); }
         }
     }
     Rectangle { y: 0; height: 1px; background: Theme.border; }

@@ -1,4 +1,4 @@
-//! The last picture of each device, shown in the list of them.
+//! The last picture of each device and view, shown in the list of them.
 
 use std::path::PathBuf;
 use std::rc::Rc;
@@ -8,7 +8,7 @@ use nvr_media::Frame;
 use slint::{ComponentHandle, Image, Model, Rgb8Pixel, SharedPixelBuffer};
 
 use super::Devices;
-use crate::{DeviceEntry, Texts};
+use crate::{SavedEntry, Texts};
 
 const QUALITY: u8 = 80;
 /// Of a card in the list, on a dense screen.
@@ -50,7 +50,8 @@ impl Devices {
                 Err(e) => return log::warn!("could not keep the picture of the device: {e}"),
             }
             // It may have been removed, or the pictures not wanted any more, meanwhile.
-            if this.find(&id).is_none() || !this.wants_previews() {
+            if (this.find(&id).is_none() && this.find_view(&id).is_none()) || !this.wants_previews()
+            {
                 this.forget_preview(&id);
                 return;
             }
@@ -95,10 +96,11 @@ impl Devices {
                 // Forgotten meanwhile.
                 None => return,
             }
-            let devices = window.get_devices();
-            for i in 0..devices.row_count() {
-                if let Some(entry) = devices.row_data(i).filter(|d| d.id == id) {
-                    devices.set_row_data(i, DeviceEntry { picture: picture.clone(), ..entry });
+            for list in [window.get_devices(), window.get_views()] {
+                for i in 0..list.row_count() {
+                    if let Some(entry) = list.row_data(i).filter(|d| d.id == id) {
+                        list.set_row_data(i, SavedEntry { picture: picture.clone(), ..entry });
+                    }
                 }
             }
         });

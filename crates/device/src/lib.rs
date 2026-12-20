@@ -39,6 +39,9 @@ pub enum Error {
     /// The recorder has a camera for the channel, but cannot reach it.
     #[error("The recorder cannot reach the camera")]
     CameraOffline,
+    /// The place of a channel whose device was removed.
+    #[error("The device of this channel was removed")]
+    Vacant,
     /// The cloud does not know it, or it is not connected to it.
     #[error("The device is not connected to the cloud")]
     NotInCloud,

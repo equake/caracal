@@ -34,8 +34,8 @@ msgstr "Voltar à lista"
 msgid "Camera model"
 msgstr "Modelo da câmera"
 
-msgid "Cameras per page"
-msgstr "Câmeras por página"
+msgid "Channels per page"
+msgstr "Canais por página"
 
 msgid "Cancel"
 msgstr "Cancelar"
@@ -928,9 +928,6 @@ msgstr "Escura"
 msgid "Live"
 msgstr "Ao vivo"
 
-msgid "Cameras"
-msgstr "Câmeras"
-
 msgid "Choose a camera."
 msgstr "Escolha uma câmera."
 
@@ -939,3 +936,48 @@ msgstr "Guardar a última imagem de cada dispositivo, para a lista"
 
 msgid "Fade the buttons over the video in and out"
 msgstr "Mostrar e esconder aos poucos os botões sobre o vídeo"
+
+msgid "Views"
+msgstr "Views"
+
+msgid "View {}"
+msgstr "View {}"
+
+msgid "Vacant"
+msgstr "Vagos"
+
+msgid "Vacant: its device was removed"
+msgstr "Vago: o dispositivo foi removido"
+
+msgid "Channels: {}"
+msgstr "Canais: {}"
+
+msgid "Channels: {} · vacant: {}"
+msgstr "Canais: {} · vagos: {}"
+
+msgid "The password is missing for: {}. Open the device once to enter it."
+msgstr "Falta a senha de: {}. Abra o dispositivo uma vez para digitá-la."
+
+msgid "Choose the channels…"
+msgstr "Escolher os canais…"
+
+msgid "New view"
+msgstr "Nova view"
+
+msgid "Edit view"
+msgstr "Editar view"
+
+msgid "Save and open"
+msgstr "Salvar e abrir"
+
+msgid "Remove this view? The devices stay."
+msgstr "Remover esta view? Os dispositivos ficam."
+
+msgid "Choose the channels in the order to show them. The order can be changed later by dragging."
+msgstr "Escolha os canais na ordem em que devem aparecer. Depois, dá para mudar a ordem arrastando."
+
+msgid "No views yet. A view shows channels of any of your devices together, in the order you choose."
+msgstr "Nenhuma view ainda. Uma view mostra juntos canais de qualquer um dos seus dispositivos, na ordem que você escolher."
+
+msgid "Add your devices first. A view shows channels of any of them together, in the order you choose."
+msgstr "Adicione primeiro os seus dispositivos. Uma view mostra juntos canais de qualquer um deles, na ordem que você escolher."
