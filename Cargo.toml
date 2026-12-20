@@ -17,10 +17,12 @@ base64 = "0.22"
 cbc = "0.2"
 nvr-dahua = { path = "crates/dahua" }
 nvr-dvrip = { path = "crates/dvrip" }
+nvr-drivers = { path = "crates/drivers" }
 nvr-driver-dahua = { path = "crates/driver-dahua" }
 nvr-driver-xmeye = { path = "crates/driver-xmeye" }
 nvr-audio = { path = "crates/audio" }
 nvr-media = { path = "crates/media" }
+nvr-playback = { path = "crates/playback" }
 nvr-core = { path = "crates/core" }
 nvr-scan = { path = "crates/scan" }
 nvr-secrets = { path = "crates/secrets" }
@@ -31,6 +33,7 @@ nvr-xmcloud = { path = "crates/xmcloud" }
 anyhow = "1"
 async-trait = "0.1"
 bytes = "1"
+chrono = { version = "0.4", default-features = false, features = ["clock"] }
 log = "0.4"
 md-5 = "0.10"
 serde = { version = "1", features = ["derive"] }

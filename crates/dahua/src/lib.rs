@@ -13,6 +13,7 @@ pub mod discovery;
 pub mod events;
 pub mod http;
 pub mod profile;
+mod rtp;
 pub mod rtsp;
 pub mod time;
 

@@ -4,6 +4,7 @@ use std::path::PathBuf;
 use std::rc::Rc;
 use std::sync::Arc;
 
+use nvr_core::{Backups, shown_time};
 use nvr_device::{Changed, Device, Error, Part};
 use slint::{ComponentHandle, Model, ModelRc, SharedString, VecModel};
 
@@ -60,11 +61,11 @@ impl Devices {
         *self.copies.borrow_mut() = CopyState::default();
     }
 
-    /// Where copies of the device being watched go, and its name there.
-    pub(super) fn backups(&self, window: &Main) -> (PathBuf, String) {
-        let folder = self.platform.registry.with_file_name("backups");
-        let whose = self.current.borrow().clone();
-        (folder, whose.unwrap_or_else(|| format!("at {}", window.get_device_name())))
+    /// Of a saved device, or of the one being watched.
+    pub(super) fn backups(&self, window: &Main, id: Option<String>) -> Backups {
+        let whose = id.or_else(|| self.current.borrow().clone());
+        let whose = whose.unwrap_or_else(|| format!("at {}", window.get_device_name()));
+        Backups::new(self.platform.registry.with_file_name("backups"), whose)
     }
 
     fn save_copy(self: &Rc<Self>) {
@@ -74,17 +75,14 @@ impl Devices {
         let Some(device) = device.filter(|_| !changes.get_saving()) else { return };
         changes.set_problem("".into());
         changes.set_saving(true);
-        let (folder, whose) = self.backups(&window);
-        let run = self.platform.runtime.spawn(async move {
+        let backups = self.backups(&window, None);
+        let run = self.hub.run(async move {
             let data = device.details().ok_or(Error::Unsupported)?.copy().await?;
-            let path = nvr_core::save_copy(&folder, &whose, &now(), &data)
-                .map_err(|e| Error::Protocol(e.to_string()))?;
-            log::info!("settings copied to {}", path.display());
-            Ok::<_, Error>(())
+            backups.save(&data).map_err(|e| Error::Protocol(e.to_string()))
         });
         let this = self.clone();
         self.show(async move {
-            let result = run.await.unwrap_or_else(|e| Err(Error::Protocol(e.to_string())));
+            let result = run.await;
             let Some(window) = this.window.upgrade() else { return };
             let texts = window.global::<Texts>();
             window.global::<Changes>().set_saving(false);
@@ -100,8 +98,7 @@ impl Devices {
 
     fn list_copies(&self) {
         let Some(window) = self.window.upgrade() else { return };
-        let (folder, whose) = self.backups(&window);
-        let found = nvr_core::copies(&folder, &whose);
+        let found = self.backups(&window, None).copies();
         let shown: Vec<SharedString> = found.iter().map(|(at, _)| shown_time(at).into()).collect();
         window.global::<Copies>().set_saved(ModelRc::new(VecModel::from(shown)));
         let mut state = self.copies.borrow_mut();
@@ -120,7 +117,7 @@ impl Devices {
         copies.set_parts(ModelRc::default());
         copies.set_text("".into());
         self.copies.borrow_mut().open = None;
-        let run = self.platform.runtime.spawn({
+        let run = self.hub.run({
             let device = device.clone();
             async move {
                 let data = std::fs::read(&path)?;
@@ -130,7 +127,7 @@ impl Devices {
         });
         let this = self.clone();
         self.show(async move {
-            let result = run.await.unwrap_or_else(|e| Err(Error::Protocol(e.to_string())));
+            let result = run.await;
             let Some(window) = this.window.upgrade() else { return };
             let (copies, texts) = (window.global::<Copies>(), window.global::<Texts>());
             // Another one was chosen in the meantime.
@@ -191,21 +188,16 @@ impl Devices {
         }
         changes.set_problem("".into());
         changes.set_saving(true);
-        let (folder, whose) = self.backups(&window);
+        let backups = self.backups(&window, None);
         let (device, data) = (open.device.clone(), open.data.clone());
         drop(state);
-        let run = self.platform.runtime.spawn(async move {
-            let keep = |name: &str, old: &[u8]| {
-                let path = nvr_core::keep(&folder, &whose, &now(), name, old)?;
-                log::info!("old settings kept in {}", path.display());
-                Ok(())
-            };
+        let run = self.hub.run(async move {
             let details = device.details().ok_or(Error::Unsupported)?;
-            details.put_back(&data, &ids, &keep).await
+            details.put_back(&data, &ids, &|name, old| backups.keep(name, old)).await
         });
         let this = self.clone();
         self.show(async move {
-            let result = run.await.unwrap_or_else(|e| Err(Error::Protocol(e.to_string())));
+            let result = run.await;
             let Some(window) = this.window.upgrade() else { return };
             let texts = window.global::<Texts>();
             window.global::<Changes>().set_saving(false);
@@ -242,7 +234,7 @@ impl Devices {
         self.player.borrow().device().is_some_and(|d| Arc::ptr_eq(&d, device))
     }
 
-    fn problem(&self, window: &Main, problem: SharedString) -> SharedString {
+    pub(super) fn problem(&self, window: &Main, problem: SharedString) -> SharedString {
         window.global::<Changes>().set_problem(problem.clone());
         problem
     }
@@ -252,18 +244,6 @@ impl Devices {
             log::error!("{e}");
         }
     }
-}
-
-/// Sorts well, and has no characters that file names do not take.
-fn now() -> String {
-    chrono::Local::now().format("%Y-%m-%d %H-%M-%S%.3f").to_string()
-}
-
-/// `2026-12-17 14-05-09.123` as `2026-12-17 14:05:09`.
-fn shown_time(at: &str) -> String {
-    let Some((day, time)) = at.split_once(' ') else { return at.into() };
-    let time = time.split('.').next().unwrap_or(time).replace('-', ":");
-    format!("{day} {time}")
 }
 
 fn part_text(t: &Texts, part: &Part) -> SharedString {
@@ -276,15 +256,4 @@ fn part_text(t: &Texts, part: &Part) -> SharedString {
         None => what,
     };
     t.invoke_part(what, i32::try_from(part.differences).unwrap_or(i32::MAX))
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn times() {
-        assert_eq!(shown_time("2026-12-17 14-05-09.123"), "2026-12-17 14:05:09");
-        assert_eq!(shown_time("odd"), "odd");
-    }
 }

@@ -7,12 +7,13 @@ license.workspace = true
 publish.workspace = true
 
 [dependencies]
-chrono = { version = "0.4", default-features = false, features = ["clock"] }
+chrono.workspace = true
 log.workspace = true
 nvr-audio.workspace = true
 nvr-core.workspace = true
 nvr-device.workspace = true
 nvr-media.workspace = true
+nvr-playback.workspace = true
 sys-locale = "0.3"
 tokio.workspace = true
 # The wgpu integration is marked unstable by Slint: keep both pinned together

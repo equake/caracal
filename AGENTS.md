@@ -27,10 +27,12 @@ before changing code.
 | `crates/driver-xmeye` | `device` on top of `dvrip` |
 | `crates/dahua` | Dahua/Intelbras protocols: HTTP CGI, RTSP, discovery, RPC2 |
 | `crates/driver-dahua` | `device` on top of `dahua` |
+| `crates/drivers` | The list of every driver: the only place that names them all |
 | `crates/xmcloud` | XMEye cloud: a device by its serial number, from anywhere |
 | `crates/media` | FFmpeg decoding, GPU with software fallback |
 | `crates/audio` | Plays the sound of a camera |
-| `crates/core` | Saved devices, sessions and reconnection, shared by every front end |
+| `crates/core` | Saved devices, sessions and reconnection, shared by every front end, with or without pictures: no FFmpeg |
+| `crates/playback` | Live video and recordings decoded, and recordings kept as MP4: `core` and `media` together |
 | `crates/secrets` | Passwords in the operating system's vault |
 | `crates/scan` | Finds QR codes in camera pictures, for the phone apps |
 | `crates/ui` | Slint interface |
@@ -41,7 +43,12 @@ before changing code.
 
 Rules:
 
-- `core`, `media` and `ui` must not know any vendor protocol.
+- `core`, `media`, `playback` and `ui` must not know any vendor protocol.
+- `core` and the drivers must not need FFmpeg, so that they serve without pictures.
+- `scripts/check-layers.sh` checks these limits. See [the architecture](docs/architecture.md)
+  for why they are there, how to add a brand and what another front end would need.
+- In `ui`, keep only what is about the window. What another front end would also need goes to
+  `core`, or to `playback` if it is about pictures or files of video.
 - Only `ui` and `apps` may depend on Slint.
 - Keep vendor protocol logic in protocol crates and put it behind the
   `crates/device` contract in driver crates.
@@ -90,6 +97,7 @@ are in the [development guide](docs/development.md).
 
 - [README](README.md): project overview, capabilities and quick start.
 - [User guide](docs/user-guide.md): using the app.
+- [Architecture](docs/architecture.md): the pieces, their limits and how to change them.
 - [Development guide](docs/development.md): builds, tests, simulators and debugging.
 - [Protocol notes](docs/protocols/): protocol behavior and implementation notes.
 - [Decisions](docs/decisions/README.md): alternatives deliberately left out.

@@ -9,7 +9,8 @@ use nvr_dahua::rtsp::{self, RtspSession};
 use nvr_dahua::time::{DateTime as DeviceTime, TimeZone, days_in_month, next_month};
 use nvr_device as dev;
 
-use super::{DahuaDevice, convert, convert_rtsp};
+use super::DahuaDevice;
+use super::convert::{convert, convert_rtsp, credentials, from_dahua, media, to_dahua};
 
 impl DahuaDevice {
     fn cgi(&self) -> dev::Result<&Arc<Cgi>> {
@@ -68,7 +69,7 @@ impl dev::Recordings for DahuaDevice {
         }
         let files = self
             .cgi()?
-            .media_files(channel.0 + 1, from_device(from), from_device(to))
+            .media_files(channel.0 + 1, to_dahua(from), to_dahua(to))
             .await
             .map_err(convert)?;
         Ok(files.into_iter().map(recording).collect())
@@ -87,18 +88,15 @@ impl dev::Recordings for DahuaDevice {
             return Err(dev::Error::Protocol("recording time is outside the file".into()));
         }
         let offset = self.playback_zone()?;
-        let from = from_device(from);
-        let to = from_device(recording.to);
+        let from = to_dahua(from);
+        let to = to_dahua(recording.to);
         let path = self.profile.playback_path(channel.0, from, to);
         let (Some(start), Some(end)) = (clock_string(from, offset), clock_string(to, offset))
         else {
             return Err(dev::Error::Protocol("invalid recording time".into()));
         };
         let range = format!("clock={start}-{end}");
-        let credentials = nvr_dahua::Credentials {
-            username: self.endpoint.credentials.username.clone(),
-            password: self.endpoint.credentials.password.clone(),
-        };
+        let credentials = credentials(&self.endpoint);
         let session = rtsp::connect_playback(
             &self.endpoint.host,
             self.profile.rtsp_port,
@@ -117,8 +115,8 @@ fn recording(file: MediaFile) -> dev::Recording {
     let kind = recording_kind(&file);
     dev::Recording {
         id: file.path,
-        from: to_device(file.start),
-        to: to_device(file.end),
+        from: from_dahua(file.start),
+        to: from_dahua(file.end),
         kind,
         // The V3.59 manual does not define the unit of Length.
         bytes: None,
@@ -163,68 +161,27 @@ impl dev::MediaStream for PlaybackStream {
             self.done = true;
             return Ok(None);
         };
-        match packet {
-            rtsp::Packet::Video { codec, keyframe, data, recorded_at, .. } => {
-                if keyframe && recorded_at.is_none() {
-                    // Download cannot start or resume without an absolute keyframe time.
-                    self.done = true;
-                    return Err(dev::Error::Unsupported);
-                }
-                self.done = recorded_at.is_some_and(|at| at.terminal || at.end);
-                let at = match recorded_at {
-                    Some(at) => {
-                        let Some(at) = from_unix(at.unix_seconds, self.offset) else {
-                            self.done = true;
-                            return Err(dev::Error::Protocol("invalid playback timestamp".into()));
-                        };
-                        Some(to_device(at))
-                    }
-                    None => None,
-                };
-                Ok(Some(dev::MediaPacket::Video(dev::VideoPacket {
-                    codec: match codec {
-                        rtsp::VideoCodec::H264 => dev::VideoCodec::H264,
-                        rtsp::VideoCodec::H265 => dev::VideoCodec::H265,
-                    },
-                    keyframe,
-                    data,
-                    fps: self.fps,
-                    at,
-                })))
+        let mut time = None;
+        if let rtsp::Packet::Video { keyframe, recorded_at, .. } = &packet {
+            if *keyframe && recorded_at.is_none() {
+                // Download cannot start or resume without an absolute keyframe time.
+                self.done = true;
+                return Err(dev::Error::Unsupported);
             }
-            rtsp::Packet::Audio { codec, sample_rate, data } => {
-                Ok(Some(dev::MediaPacket::Audio(dev::AudioPacket {
-                    codec: match codec {
-                        rtsp::AudioCodec::PcmAlaw => dev::AudioCodec::PcmAlaw,
-                        rtsp::AudioCodec::PcmMulaw => dev::AudioCodec::PcmMulaw,
-                    },
-                    sample_rate,
-                    data,
-                })))
+            if let Some(at) = recorded_at {
+                self.done = at.terminal || at.end;
+                let Some(local) = DeviceTime::from_unix(at.unix_seconds, self.offset) else {
+                    self.done = true;
+                    return Err(dev::Error::Protocol("invalid playback timestamp".into()));
+                };
+                time = Some(from_dahua(local));
             }
         }
-    }
-}
-
-fn from_device(value: dev::DateTime) -> DeviceTime {
-    DeviceTime {
-        year: value.year,
-        month: value.month,
-        day: value.day,
-        hour: value.hour,
-        minute: value.minute,
-        second: value.second,
-    }
-}
-
-fn to_device(value: DeviceTime) -> dev::DateTime {
-    dev::DateTime {
-        year: value.year,
-        month: value.month,
-        day: value.day,
-        hour: value.hour,
-        minute: value.minute,
-        second: value.second,
+        let mut packet = media(packet, self.fps);
+        if let dev::MediaPacket::Video(video) = &mut packet {
+            video.at = time;
+        }
+        Ok(Some(packet))
     }
 }
 
@@ -243,16 +200,8 @@ fn next_day(value: DeviceTime) -> DeviceTime {
     }
 }
 
-fn unix_seconds(value: DeviceTime, offset: i32) -> Option<i64> {
-    value.to_unix(offset)
-}
-
-fn from_unix(seconds: i64, offset: i32) -> Option<DeviceTime> {
-    DeviceTime::from_unix(seconds, offset)
-}
-
 fn clock_string(value: DeviceTime, offset: i32) -> Option<String> {
-    let utc = from_unix(unix_seconds(value, offset)?, 0)?;
+    let utc = DeviceTime::from_unix(value.to_unix(offset)?, 0)?;
     Some(format!(
         "{:04}{:02}{:02}T{:02}{:02}{:02}Z",
         utc.year, utc.month, utc.day, utc.hour, utc.minute, utc.second
@@ -266,8 +215,8 @@ mod tests {
     #[test]
     fn calendar_and_timezone_conversion() {
         let value = DeviceTime { year: 2024, month: 3, day: 1, hour: 0, minute: 30, second: 0 };
-        let unix = unix_seconds(value, -3 * 3600).unwrap();
-        assert_eq!(from_unix(unix, -3 * 3600), Some(value));
+        let unix = value.to_unix(-3 * 3600).unwrap();
+        assert_eq!(DeviceTime::from_unix(unix, -3 * 3600), Some(value));
         assert_eq!(clock_string(value, -3 * 3600).as_deref(), Some("20240301T033000Z"));
         assert_eq!(month_days(2024, 2), 29);
         assert_eq!(month_days(2023, 2), 28);
@@ -277,9 +226,9 @@ mod tests {
     #[test]
     fn unix_epoch_and_leap_day() {
         let epoch = DeviceTime { year: 1970, month: 1, day: 1, hour: 0, minute: 0, second: 0 };
-        assert_eq!(unix_seconds(epoch, 0), Some(0));
-        assert_eq!(from_unix(0, 0), Some(epoch));
+        assert_eq!(epoch.to_unix(0), Some(0));
+        assert_eq!(DeviceTime::from_unix(0, 0), Some(epoch));
         let leap = DeviceTime { year: 2024, month: 2, day: 29, ..epoch };
-        assert_eq!(from_unix(unix_seconds(leap, 0).unwrap(), 0), Some(leap));
+        assert_eq!(DeviceTime::from_unix(leap.to_unix(0).unwrap(), 0), Some(leap));
     }
 }

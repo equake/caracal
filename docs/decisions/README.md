@@ -6,7 +6,7 @@ explain the change in the pull request.
 
 ## Decoder startup failure
 
-Going on when the thread of a decoder cannot start (`crates/core/src/live.rs`)
+Going on when the thread of a decoder cannot start (`crates/playback/src/live.rs`)
 was considered and left out. It only happens when the system has run out of
 resources, and the network side would have to learn about it too, or it would
 hide the error and reconnect forever.

@@ -179,7 +179,7 @@ impl Worker {
                 Ok(()) => return Ok(()),
                 Err(e) => {
                     self.session = None;
-                    if attempt == attempts || matches!(e, Error::Auth | Error::Unsupported) {
+                    if attempt == attempts || e.is_final() {
                         return Err(e);
                     }
                     log::debug!("ptz: {e}, trying again");

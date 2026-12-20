@@ -8,6 +8,7 @@ use tokio::time::timeout;
 
 use crate::cgi::{Cgi, parse_pairs};
 use crate::http::HttpStream;
+use crate::time::DateTime;
 use crate::{Error, Result};
 
 const MAX_BUFFER: usize = 2 * 1024 * 1024;
@@ -23,16 +24,6 @@ pub enum EventAction {
     Pulse,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct EventTime {
-    pub year: u16,
-    pub month: u8,
-    pub day: u8,
-    pub hour: u8,
-    pub minute: u8,
-    pub second: u8,
-}
-
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct EventData {
     /// Zero-based channel, when the event is about one.
@@ -40,7 +31,7 @@ pub struct EventData {
     /// The firmware name, such as `VideoMotion`.
     pub code: String,
     pub action: EventAction,
-    pub at: Option<EventTime>,
+    pub at: Option<DateTime>,
 }
 
 /// Opens the event subscription. Tries the legacy endpoint first, then the newer one.
@@ -408,7 +399,7 @@ pub fn parse_events(text: &str) -> Vec<EventData> {
     out
 }
 
-pub fn parse_time(text: &str) -> Option<EventTime> {
+pub fn parse_time(text: &str) -> Option<DateTime> {
     let text = text.trim();
     let (date, rest) = text.split_once([' ', 'T'])?;
     let mut d = date.split('-');
@@ -428,7 +419,7 @@ pub fn parse_time(text: &str) -> Option<EventTime> {
     {
         return None;
     }
-    Some(EventTime { year, month, day, hour, minute, second })
+    Some(DateTime { year, month, day, hour, minute, second })
 }
 
 pub type MultipartPart = (Vec<(String, String)>, Vec<u8>);
@@ -491,7 +482,7 @@ mod tests {
         assert_eq!(events[1].action, EventAction::Stop);
         assert_eq!(
             events[1].at,
-            Some(EventTime { year: 2026, month: 1, day: 2, hour: 3, minute: 4, second: 5 })
+            Some(DateTime { year: 2026, month: 1, day: 2, hour: 3, minute: 4, second: 5 })
         );
         let pulse = parse_events("Events[0].EventBaseInfo.Code=AlarmLocal\nEvents[0].Action=Pulse");
         assert_eq!(pulse[0].action, EventAction::Pulse);

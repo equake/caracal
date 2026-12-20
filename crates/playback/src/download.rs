@@ -11,15 +11,17 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use nvr_device::{
-    ChannelId, DateTime, Device, Error, MediaPacket, Recording, VideoCodec, VideoPacket,
+    ChannelId, DateTime, Device, Error, MediaPacket, Recording, VideoCodec, VideoPacket, seconds,
+    time_at,
 };
 use nvr_media::Mp4;
 use tokio::runtime::Handle;
-use tokio::sync::watch;
+use tokio::sync::{mpsc, watch};
 use tokio::task::JoinHandle;
 
-use crate::Problem;
-use crate::replay::{measure, seconds, time_at};
+use nvr_core::{Problem, spread};
+
+use crate::replay::measure;
 
 /// Until the stream tells.
 const DEFAULT_FPS: f64 = 25.0;
@@ -37,6 +39,8 @@ const SHORT: i64 = 10;
 const PARTS: i64 = 4;
 /// Seconds before the time asked for that a device may start, at a key frame.
 const EARLY: i64 = 10;
+/// Packets received and not written yet, at most, for each part.
+const WAITING: usize = 64;
 /// Seconds of a part, at least.
 const MIN_PART: i64 = 60;
 
@@ -188,18 +192,27 @@ async fn fetch_piece(
         let (device, recording, plan, path) =
             (device.clone(), recording.clone(), plan.clone(), path.to_owned());
         async move {
-            receive(&*device, channel, &recording, &plan, 0, |p| writing.take(p, &path)).await?;
-            Ok(Some(writing))
+            let write = move |mut packets: Packets| {
+                while let Some(packet) = packets.blocking_recv() {
+                    writing.take(packet, &path)?;
+                }
+                Ok(Some(writing))
+            };
+            receive_to(&*device, channel, &recording, &plan, 0, write).await
         }
     });
     for (k, spool) in spools.iter().enumerate().map(|(k, s)| (k + 1, s.0.clone())) {
         let (device, recording, plan) = (device.clone(), recording.clone(), plan.clone());
         set.spawn(async move {
-            let mut out = std::io::BufWriter::new(std::fs::File::create(&spool)?);
-            receive(&*device, channel, &recording, &plan, k, |p| Ok(spool::write(&mut out, &p)?))
-                .await?;
-            out.flush()?;
-            Ok(None)
+            let write = move |mut packets: Packets| {
+                let mut out = std::io::BufWriter::new(std::fs::File::create(&spool)?);
+                while let Some(packet) = packets.blocking_recv() {
+                    spool::write(&mut out, &packet)?;
+                }
+                out.flush()?;
+                Ok(None)
+            };
+            receive_to(&*device, channel, &recording, &plan, k, write).await
         });
     }
     let mut writing = None;
@@ -335,15 +348,35 @@ fn spool_path(path: &Path, part: usize) -> PathBuf {
     path.with_file_name(name)
 }
 
+type Packets = mpsc::Receiver<MediaPacket>;
+
+/// Gives a part of the recording to `write`, on a thread of its own: a slow disk must not
+/// hold back the live pictures, which share the threads of the runtime. Stops if dropped.
+async fn receive_to<T: Send + 'static>(
+    device: &dyn Device,
+    channel: ChannelId,
+    recording: &Recording,
+    plan: &Plan,
+    part: usize,
+    write: impl FnOnce(Packets) -> nvr_device::Result<T> + Send + 'static,
+) -> nvr_device::Result<T> {
+    let (out, packets) = mpsc::channel(WAITING);
+    let writer = tokio::task::spawn_blocking(move || write(packets));
+    let received = receive(device, channel, recording, plan, part, out).await;
+    // If it failed, the rest was not received either, and its error tells why.
+    let written = writer.await.map_err(|e| Error::Protocol(e.to_string()))??;
+    received.map(|()| written)
+}
+
 /// One part of the recording, from its first key frame to the first key frame of the
-/// next part, given to `sink`. Goes on where it was if the device hangs up.
+/// next part, given to `out`. Goes on where it was if the device hangs up.
 async fn receive(
     device: &dyn Device,
     channel: ChannelId,
     recording: &Recording,
     plan: &Plan,
     part: usize,
-    mut sink: impl FnMut(MediaPacket) -> nvr_device::Result<()>,
+    out: mpsc::Sender<MediaPacket>,
 ) -> nvr_device::Result<()> {
     let begun = NotBegun(&plan.begun[part]);
     let recordings = device.recordings().ok_or(Error::Unsupported)?;
@@ -393,7 +426,10 @@ async fn receive(
                 if skip_until.is_some() || last_key.is_none() {
                     continue;
                 }
-                sink(packet)?;
+                // Nobody writes any more.
+                if out.send(packet).await.is_err() {
+                    return Ok(true);
+                }
             }
             Ok(false)
         }
@@ -406,14 +442,14 @@ async fn receive(
         };
         match result {
             Ok(_) => return Ok(()),
-            Err(e @ (Error::Auth | Error::Unsupported | Error::Forbidden)) if part == 0 => {
+            Err(e) if part == 0 && e.is_final() => {
                 return Err(e);
             }
             // From the last key frame written, if the device tells their times.
             Err(e) if retries < RETRIES && last_key.is_some() => {
                 log::info!("download, part {part}: {e}");
                 retries += 1;
-                tokio::time::sleep(crate::spread(Duration::from_secs(1))).await;
+                tokio::time::sleep(spread(Duration::from_secs(1))).await;
                 let last = last_key.unwrap_or_default();
                 from = time_at(last);
                 skip_until = Some(last);
@@ -432,9 +468,9 @@ async fn receive(
 mod spool {
     use std::io::{self, Read, Write};
 
-    use nvr_device::{AudioCodec, AudioPacket, MediaPacket, VideoCodec, VideoPacket};
-
-    use crate::replay::{seconds, time_at};
+    use nvr_device::{
+        AudioCodec, AudioPacket, MediaPacket, VideoCodec, VideoPacket, seconds, time_at,
+    };
 
     /// Larger than any picture a device sends.
     const MAX: usize = 64 << 20;

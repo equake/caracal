@@ -100,6 +100,19 @@ impl Camera {
     }
 }
 
+/// Width and height to show a picture of the main stream in. `None` if it may be the smaller
+/// stream, which is all that some devices send through the cloud: `small` is the size of
+/// that one, if known.
+pub fn full_shape((width, height): (u32, u32), small: Option<(u32, u32)>) -> Option<(u32, u32)> {
+    if width.max(height) < 1280 && height < 720 && small.is_none_or(|s| s == (width, height)) {
+        return None;
+    }
+    // Analog recorders save space with half of the width, as in 960x1080 and 1280x1944. No
+    // camera has these shapes, not even on its side.
+    let half = width * 9 == height * 8 || matches!((width, height), (1280 | 1296, 1944));
+    Some((if half { width * 2 } else { width }, height))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -143,5 +156,18 @@ mod tests {
         // Leaving a model keeps how it was.
         a.set_model(None, &mut models, "");
         assert_eq!((a.model(Some("Dome")), a.setup(None, &models)), (None, better));
+    }
+
+    #[test]
+    fn shapes() {
+        let alone = |size| full_shape(size, None);
+        assert_eq!(alone((1920, 1080)), Some((1920, 1080)));
+        assert_eq!(alone((1080, 1920)), Some((1080, 1920)), "on its side");
+        assert_eq!(alone((2592, 1944)), Some((2592, 1944)), "not as wide");
+        assert_eq!(alone((960, 1080)), Some((1920, 1080)));
+        assert_eq!(alone((1296, 1944)), Some((2592, 1944)));
+        // The smaller stream, or an old camera.
+        assert_eq!((alone((704, 576)), full_shape((704, 576), Some((704, 576)))), (None, None));
+        assert_eq!(full_shape((704, 576), Some((352, 288))), Some((704, 576)));
     }
 }

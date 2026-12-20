@@ -1,8 +1,11 @@
 //! Channels of any of the saved devices, put together by the user.
 
+use std::sync::Arc;
+
+use nvr_device::ChannelId;
 use serde::{Deserialize, Serialize};
 
-use crate::Layout;
+use crate::{Layout, Member, Place, Registry, SavedDevice, VirtualDevice};
 
 /// A channel of a saved device.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -39,6 +42,34 @@ pub struct SavedView {
 impl SavedView {
     pub fn ids(&self) -> Vec<u16> {
         self.slots.iter().map(|s| s.id).collect()
+    }
+
+    /// The devices it has channels of, each once.
+    pub fn devices<'a>(&self, registry: &'a Registry) -> Vec<&'a SavedDevice> {
+        let mut all: Vec<&SavedDevice> = vec![];
+        for source in self.slots.iter().filter_map(|s| s.source.as_ref()) {
+            if all.iter().all(|d| d.id != source.device) {
+                all.extend(registry.device(&source.device));
+            }
+        }
+        all
+    }
+
+    /// Itself as a device, made of those of [`Self::devices`].
+    pub fn device(&self, registry: &Registry, members: Vec<Arc<Member>>) -> VirtualDevice {
+        let member = |s: &Source| {
+            let i = members.iter().position(|m| m.id == s.device)?;
+            Some((i, ChannelId(s.channel)))
+        };
+        let place = |slot: &Slot| Place {
+            id: ChannelId(slot.id),
+            name: match &slot.source {
+                Some(source) => registry.channel_name(source),
+                None => slot.was.clone(),
+            },
+            from: slot.source.as_ref().and_then(member),
+        };
+        VirtualDevice::new(self.slots.iter().map(place).collect(), members)
     }
 
     pub fn has(&self, source: &Source) -> bool {

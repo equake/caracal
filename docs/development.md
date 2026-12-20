@@ -55,6 +55,7 @@ may warn.
 
 ```sh
 scripts/check.sh             # what CI checks, tests included
+scripts/check-layers.sh      # only that the crates do not know what they should not
 cargo test -p nvr-secrets -- --ignored  # writes a test entry to your real vault
 scripts/make-samples.sh      # needs a system ffmpeg with x264 and x265
 cargo build --release --workspace
@@ -64,7 +65,8 @@ scripts/bench.sh samples/sub.h265 1    # 9 cameras plus one main stream
 ```
 
 `scripts/check.sh` runs formatting, Clippy with warnings denied, workspace tests,
-the release build and checks for mobile Rust targets.
+the release build, the limits between crates and checks for mobile Rust targets.
+For Android it uses the NDK of `ANDROID_HOME`, or of `.deps/android/sdk`.
 
 ## Simulators and sample media
 
@@ -121,6 +123,16 @@ cargo run -p nvr-dvrip --example search
 ```
 
 `RUST_LOG=nvr_ui=info` prints decoding statistics.
+
+To open a device without saving it, set `CARACAL_HOST` and, where needed,
+`CARACAL_PORT`, `CARACAL_USER`, `CARACAL_PASSWORD` and `CARACAL_DRIVER`
+(`xmeye`, the default, or `dahua`). The same ones serve to pass a camera on to
+any number of viewers, without the interface:
+
+```sh
+cargo run -p nvr-drivers --example relay -- 1 127.0.0.1:9000
+ffplay tcp://127.0.0.1:9000
+```
 
 To try the cloud from the command line, set `CARACAL_SERIAL` (with or without
 `CARACAL_HOST`). From the local network, `CARACAL_CLOUD_OUTSIDE=1` skips the

@@ -3,10 +3,11 @@
 use std::sync::Arc;
 use std::time::Duration;
 
-use nvr_core::{LiveView, Member, Place, State, VirtualDevice};
+use nvr_core::{Member, Place, VirtualDevice};
 use nvr_device::{ChannelId, Credentials, Endpoint, StreamKind};
 use nvr_driver_xmeye::XmeyeDriver;
 use nvr_dvrip_sim::{Clip, Settings, Sim};
+use nvr_playback::{LiveView, State};
 
 const H265: &[u8] = include_bytes!("../../media/tests/data/red.h265");
 

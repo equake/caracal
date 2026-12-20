@@ -626,7 +626,7 @@ component Pictures inherits Rectangle {
     // The last page keeps the size of the others.
     property <int> count: max(1, root.per-page == 0 ? root.tiles.length
         : root.split ? min(root.per-page, root.beside) : root.per-page);
-    // At most how many are beside the enlarged one. The same as in player.rs.
+    // At most how many are beside the enlarged one. The same as in crates/core/src/stage.rs.
     property <int> beside: 6;
     // For the buttons that change the page of those.
     property <length> bar: root.strip && root.pages > 1 ? 44px : 0px;

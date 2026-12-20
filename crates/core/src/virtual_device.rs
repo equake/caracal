@@ -2,22 +2,19 @@
 //! device also works with them.
 
 use std::sync::{Arc, Mutex, OnceLock};
-use std::time::Duration;
 
 use async_trait::async_trait;
 use nvr_device::{
-    Change, Changed, Channel, ChannelId, DateTime, Details, Device, DeviceInfo, Driver, Endpoint,
-    Error, Event, EventKind, EventStream, Events, Group, Keep, Live, MediaStream, Ptz, PtzSession,
-    Recording, Recordings, Result, StreamKind,
+    Change, Changed, Channel, ChannelId, DateTime, Details, Device, DeviceInfo, Error, Event,
+    EventKind, EventStream, Events, Group, Keep, Live, MediaStream, Ptz, PtzSession, Recording,
+    Recordings, Result, StreamKind,
 };
 use tokio::sync::mpsc::{UnboundedReceiver, UnboundedSender, unbounded_channel};
 use tokio::task::JoinSet;
 use tokio::time::Instant;
 
-const RETRY_MIN: Duration = Duration::from_secs(1);
-const RETRY_MAX: Duration = Duration::from_secs(30);
-/// Events that came for this long reset the retry delay.
-const STABLE: Duration = Duration::from_secs(30);
+use crate::Link;
+use crate::retry::Retry;
 
 /// One of the devices, connected when first needed.
 pub struct Member {
@@ -25,7 +22,7 @@ pub struct Member {
     pub id: String,
     pub name: String,
     /// How to connect, or why that is not possible, such as without its password.
-    link: Result<(Arc<dyn Driver>, Endpoint)>,
+    link: Result<Link>,
     device: OnceLock<Arc<dyn Device>>,
     /// Held while connecting, so that many channels connect once. How it last failed.
     failed: tokio::sync::Mutex<Option<(Instant, Error)>>,
@@ -37,7 +34,7 @@ impl Member {
     pub fn new(
         id: String,
         name: String,
-        link: Result<(Arc<dyn Driver>, Endpoint)>,
+        link: Result<Link>,
         connected: impl Fn() + Send + Sync + 'static,
     ) -> Self {
         let (device, failed) = (OnceLock::new(), tokio::sync::Mutex::new(None));
@@ -318,21 +315,17 @@ impl Relay {
 
 /// Until insisting cannot help.
 async fn follow(member: &Member, mut relay: Relay) -> Error {
-    let mut delay = RETRY_MIN;
+    let mut retry = Retry::new();
     loop {
-        let started = Instant::now();
+        retry.start();
         let result = receive(member, &mut relay).await;
         relay.end_all();
         match result {
             Ok(()) => {}
-            Err(e @ (Error::Auth | Error::Unsupported)) => return e,
+            Err(e) if e.is_final() => return e,
             Err(e) => log::warn!("events: {e}"),
         }
-        if started.elapsed() > STABLE {
-            delay = RETRY_MIN;
-        }
-        tokio::time::sleep(crate::spread(delay)).await;
-        delay = (delay * 2).min(RETRY_MAX);
+        retry.wait().await;
     }
 }
 
@@ -347,7 +340,11 @@ async fn receive(member: &Member, relay: &mut Relay) -> Result<()> {
 
 #[cfg(test)]
 mod tests {
+    use nvr_device::{Driver, Endpoint};
+
     use std::sync::atomic::{AtomicU32, Ordering::Relaxed};
+
+    use std::time::Duration;
 
     use super::*;
 
@@ -363,6 +360,10 @@ mod tests {
     #[async_trait]
     impl Driver for Fake {
         fn id(&self) -> &'static str {
+            "fake"
+        }
+
+        fn name(&self) -> &'static str {
             "fake"
         }
 

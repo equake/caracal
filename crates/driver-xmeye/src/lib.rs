@@ -37,6 +37,14 @@ impl dev::Driver for XmeyeDriver {
         "xmeye"
     }
 
+    fn name(&self) -> &'static str {
+        "XMEye / Sofia"
+    }
+
+    fn cloud(&self) -> Option<&'static str> {
+        Some("XMEye")
+    }
+
     async fn connect(&self, endpoint: &dev::Endpoint) -> dev::Result<Arc<dyn dev::Device>> {
         let mut conn = login(endpoint).await?;
         // Names are cosmetic: a firmware without them still works.

@@ -3,12 +3,13 @@ use std::process::Command;
 use std::sync::Arc;
 use std::time::Duration;
 
-use nvr_core::{Clip, Download, Problem, Progress};
+use nvr_core::Problem;
 use nvr_device::{
     ChannelId, Credentials, DateTime, Device, Driver, Endpoint, Recording, RecordingKind,
 };
 use nvr_driver_xmeye::XmeyeDriver;
 use nvr_dvrip_sim::{Clip as Video, Settings, Sim};
+use nvr_playback::{Clip, Download, Progress};
 
 const H264: &[u8] = include_bytes!("../../media/tests/data/red.h264");
 const H265: &[u8] = include_bytes!("../../media/tests/data/red.h265");
@@ -180,6 +181,18 @@ async fn removes_what_it_did_not_finish() {
     drop(download);
     tokio::time::sleep(Duration::from_millis(200)).await;
     assert!(wrote && !path.exists() && !kept.exists());
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn tells_at_once_if_it_cannot_write() {
+    let settings = Settings::default();
+    let played = settings.played.clone();
+    let device = start(settings, H265).await;
+    let dir = tempfile::tempdir().unwrap();
+    let nowhere = dir.path().join("missing/part.mp4");
+    let done = download(device, &nowhere, &dir.path().join("kept.mp4")).await;
+    assert!(matches!(done, Progress::Failed(Problem::Other(_))), "{done:?}");
+    assert_eq!(starts(&played), 1, "asking the device again does not help");
 }
 
 /// Four minutes, in parts.
@@ -384,8 +397,8 @@ async fn keeps_a_recording_of_a_real_device() {
 #[ignore = "needs a real device"]
 async fn cuts_a_clip_of_a_real_device() {
     let (device, channel, found) = real_day().await;
-    let near = |by: i64, t: DateTime| nvr_core::time_at(nvr_core::seconds(t) + by);
-    let length = |r: &Recording| nvr_core::seconds(r.to) - nvr_core::seconds(r.from);
+    let near = |by: i64, t: DateTime| nvr_device::time_at(nvr_device::seconds(t) + by);
+    let length = |r: &Recording| nvr_device::seconds(r.to) - nvr_device::seconds(r.from);
     let pair = found.windows(2).find(|w| w.iter().all(|r| length(r) > 30));
     let meet = pair.expect("no two recordings in a row").last().unwrap().from;
     let clip = Clip::cut(&found, near(-20, meet), near(20, meet)).unwrap();

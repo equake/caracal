@@ -7,18 +7,15 @@ mod player;
 mod video;
 mod week;
 
-use std::any::Any;
 use std::cell::RefCell;
-use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
-use nvr_core::Secrets;
-use nvr_device::{Driver, Endpoint};
+use nvr_core::{Platform, SavePicture};
+use nvr_device::Endpoint;
 use slint::{ComponentHandle, GraphicsAPI, RenderingState};
-use tokio::runtime::Handle;
 
 use devices::Devices;
 use player::Player;
@@ -35,63 +32,10 @@ const REPAINT_GRID: Duration = Duration::from_millis(50);
 /// Main streams go up to 30 fps.
 const REPAINT_FOCUSED: Duration = Duration::from_millis(33);
 
-/// Keeps a JPEG file where the user finds it, given a name without extension. Returns
-/// where that is. Runs on a worker thread.
-pub type SavePicture = Arc<dyn Fn(&str, &[u8]) -> Result<String, String> + Send + Sync>;
-
-/// Where recordings are kept.
-pub struct Videos {
-    /// For files still being written.
-    pub folder: PathBuf,
-    /// Given a name without extension and a finished file, keeps it where the user finds
-    /// it, and returns where that is. Runs on a worker thread.
-    pub keep: KeepVideo,
-}
-
-pub type KeepVideo = Arc<dyn Fn(&str, &Path) -> Result<PathBuf, String> + Send + Sync>;
-
-/// The camera of a phone, to read QR codes.
-pub trait Camera: Send + Sync {
-    /// Whether the user lets the app use it.
-    fn allowed(&self) -> bool;
-    /// Asks the user, and returns at once. The system may choose not to ask again.
-    fn ask(&self);
-    /// Reports from any thread, until what it returns is dropped. Runs on a worker thread.
-    fn open(&self, seen: Box<dyn Fn(Seen) + Send + Sync>) -> Result<Box<dyn Any + Send>, String>;
-}
-
-/// What a camera reports.
-pub enum Seen {
-    /// A square for the user to aim with: brightness, row by row.
-    Picture { side: u32, data: Vec<u8> },
-    /// What a QR code says, which may be a secret.
-    Text(String),
-    /// There will be no more, and why.
-    Lost(String),
-}
-
-/// What the interface needs from the platform.
-pub struct Platform {
-    pub runtime: Handle,
-    /// The first one is used for new devices.
-    pub drivers: Vec<Arc<dyn Driver>>,
-    /// File with the saved devices.
-    pub registry: PathBuf,
-    pub secrets: Arc<dyn Secrets>,
-    /// Whatever the system requires to receive broadcasts, held during a search.
-    pub search_permit: Option<Box<dyn Fn() -> Box<dyn Any>>>,
-    pub save_picture: SavePicture,
-    pub videos: Videos,
-    /// Without one, the codes of devices cannot be read.
-    pub camera: Option<Arc<dyn Camera>>,
-    /// Called on entering and leaving full screen, if that takes more than the window.
-    pub full_screen: Option<Box<dyn Fn(bool)>>,
-    /// Told whether the screen has to stay on, each time that changes.
-    pub keep_awake: Option<Box<dyn Fn(bool)>>,
-}
-
 /// What to open without asking.
 pub struct Start {
+    /// The id of its driver. `None` for the first one.
+    pub driver: Option<String>,
     pub endpoint: Endpoint,
     /// Index of a channel to enlarge.
     pub focus: Option<usize>,
@@ -234,8 +178,8 @@ pub fn run(mut platform: Platform, start: Option<Start>) -> Result<(), slint::Pl
     }
     let keep_awake = platform.keep_awake.take();
     let devices = Devices::new(platform, &window, player.clone());
-    if let Some(Start { endpoint, focus }) = start {
-        devices.open_unsaved(endpoint, focus);
+    if let Some(Start { driver, endpoint, focus }) = start {
+        devices.open_unsaved(driver.as_deref(), endpoint, focus);
     }
 
     let (weak, renderer) = (window.as_weak(), player.clone());

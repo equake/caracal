@@ -5,17 +5,13 @@ use std::time::{Duration, SystemTime};
 use nvr_device::{ChannelId, DateTime, Device, Error, Event, EventKind, Result};
 use tokio::runtime::Handle;
 use tokio::task::JoinHandle;
-use tokio::time::Instant;
 
 use crate::Problem;
+use crate::retry::Retry;
 
 const MAX_ALARMS: usize = 200;
 /// Motion comes and goes: what starts again this soon is still the same alarm.
 const MERGE: Duration = Duration::from_secs(10);
-const RETRY_MIN: Duration = Duration::from_secs(1);
-const RETRY_MAX: Duration = Duration::from_secs(30);
-/// A connection that lived this long resets the retry delay.
-const STABLE: Duration = Duration::from_secs(30);
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Alarm {
@@ -133,31 +129,26 @@ fn lock(log: &Mutex<Log>) -> MutexGuard<'_, Log> {
 }
 
 async fn follow(device: &dyn Device, log: &Mutex<Log>, changed: &(dyn Fn() + Send + Sync)) {
-    let mut delay = RETRY_MIN;
+    let mut retry = Retry::new();
     loop {
-        let started = Instant::now();
-        let reason = match receive(device, log, changed).await {
-            Ok(()) => Problem::Ended,
+        retry.start();
+        let (reason, last) = match receive(device, log, changed).await {
+            Ok(()) => (Problem::Ended, false),
             Err(e) => {
                 log::warn!("events: {e}");
-                Problem::from(&e)
+                (Problem::from(&e), e.is_final())
             }
         };
         {
             let mut log = lock(log);
             log.end_all(SystemTime::now());
-            log.problem = Some(reason.clone());
+            log.problem = Some(reason);
         }
         changed();
-        // Insisting cannot help, and could lock the account.
-        if matches!(reason, Problem::Auth | Problem::Unsupported | Problem::Forbidden) {
+        if last {
             return;
         }
-        if started.elapsed() > STABLE {
-            delay = RETRY_MIN;
-        }
-        tokio::time::sleep(crate::spread(delay)).await;
-        delay = (delay * 2).min(RETRY_MAX);
+        retry.wait().await;
     }
 }
 
@@ -187,6 +178,7 @@ mod tests {
     use nvr_device::{DeviceInfo, EventStream, Events};
 
     use super::*;
+    use crate::retry::RETRY_MAX;
 
     fn event(channel: u16, kind: EventKind, active: bool) -> Event {
         Event { channel: Some(ChannelId(channel)), kind, active, at: None }

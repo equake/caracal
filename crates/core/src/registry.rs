@@ -4,6 +4,7 @@ use std::io::{self, ErrorKind, Write};
 use std::path::{Path, PathBuf};
 use std::time::{SystemTime, UNIX_EPOCH};
 
+use nvr_device::{Credentials, Endpoint};
 use serde::{Deserialize, Serialize};
 
 use crate::{Layout, Models, SavedView, Source, private};
@@ -46,13 +47,25 @@ pub struct SavedDevice {
     pub channels: Vec<SavedChannel>,
 }
 
+impl SavedDevice {
+    pub fn endpoint(&self, password: String) -> Endpoint {
+        Endpoint {
+            host: self.host.clone(),
+            port: self.port,
+            credentials: Credentials { username: self.username.clone(), password },
+            // If the user chose to reach it there.
+            cloud: self.cloud.clone().filter(|c| self.use_cloud && !c.is_empty()),
+        }
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SavedChannel {
     pub id: u16,
     pub name: String,
 }
 
-#[derive(Clone, Serialize, Deserialize)]
+#[derive(Clone, Default, Serialize, Deserialize)]
 struct File {
     version: u32,
     devices: Vec<SavedDevice>,
@@ -95,17 +108,9 @@ impl Registry {
         let path = path.into();
         let file = match std::fs::read(&path) {
             Ok(data) => parse(&data)?,
-            Err(e) if e.kind() == ErrorKind::NotFound => File {
-                version: VERSION,
-                devices: vec![],
-                views: vec![],
-                models: Models::default(),
-                language: None,
-                appearance: None,
-                no_previews: false,
-                no_fades: false,
-                lets_sleep: false,
-            },
+            Err(e) if e.kind() == ErrorKind::NotFound => {
+                File { version: VERSION, ..File::default() }
+            }
             Err(e) => return Err(e),
         };
         Ok(Self { path, file })
@@ -245,11 +250,6 @@ impl Registry {
         }
         self.write(File { devices, ..self.file.clone() })?;
         Ok(id)
-    }
-
-    /// Where to reach the device through the cloud, if the user chose to.
-    pub fn cloud_of(device: &SavedDevice) -> Option<String> {
-        device.cloud.clone().filter(|c| device.use_cloud && !c.is_empty())
     }
 
     /// Adds the view, or replaces the one with the same id. Returns the id.

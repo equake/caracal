@@ -795,9 +795,9 @@ dependencies = [
  "dirs",
  "env_logger",
  "log",
+ "nvr-core",
  "nvr-device",
- "nvr-driver-dahua",
- "nvr-driver-xmeye",
+ "nvr-drivers",
  "nvr-secrets",
  "nvr-ui",
  "tempfile",
@@ -817,8 +817,8 @@ dependencies = [
  "log",
  "ndk 0.9.0",
  "ndk-sys 0.6.0+11769913",
- "nvr-driver-dahua",
- "nvr-driver-xmeye",
+ "nvr-core",
+ "nvr-drivers",
  "nvr-scan",
  "nvr-secrets",
  "nvr-ui",
@@ -3507,12 +3507,7 @@ dependencies = [
  "async-trait",
  "chrono",
  "log",
- "nvr-dahua-sim",
  "nvr-device",
- "nvr-driver-dahua",
- "nvr-driver-xmeye",
- "nvr-dvrip-sim",
- "nvr-media",
  "serde",
  "serde_json",
  "tempfile",
@@ -3590,6 +3585,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "nvr-drivers"
+version = "0.1.0"
+dependencies = [
+ "nvr-core",
+ "nvr-device",
+ "nvr-driver-dahua",
+ "nvr-driver-xmeye",
+ "tokio",
+]
+
+[[package]]
 name = "nvr-dvrip"
 version = "0.1.0"
 dependencies = [
@@ -3628,6 +3634,24 @@ dependencies = [
 ]
 
 [[package]]
+name = "nvr-playback"
+version = "0.1.0"
+dependencies = [
+ "async-trait",
+ "chrono",
+ "log",
+ "nvr-core",
+ "nvr-dahua-sim",
+ "nvr-device",
+ "nvr-driver-dahua",
+ "nvr-driver-xmeye",
+ "nvr-dvrip-sim",
+ "nvr-media",
+ "tempfile",
+ "tokio",
+]
+
+[[package]]
 name = "nvr-scan"
 version = "0.1.0"
 dependencies = [
@@ -3660,6 +3684,7 @@ dependencies = [
  "nvr-core",
  "nvr-device",
  "nvr-media",
+ "nvr-playback",
  "slint",
  "slint-build",
  "sys-locale",
