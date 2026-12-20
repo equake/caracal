@@ -183,6 +183,18 @@ async fn removes_what_it_did_not_finish() {
     assert!(wrote && !path.exists() && !kept.exists());
 }
 
+#[tokio::test(flavor = "multi_thread")]
+async fn tells_at_once_if_it_cannot_write() {
+    let settings = Settings::default();
+    let played = settings.played.clone();
+    let device = start(settings, H265).await;
+    let dir = tempfile::tempdir().unwrap();
+    let nowhere = dir.path().join("missing/part.mp4");
+    let done = download(device, &nowhere, &dir.path().join("kept.mp4")).await;
+    assert!(matches!(done, Progress::Failed(Problem::Other(_))), "{done:?}");
+    assert_eq!(starts(&played), 1, "asking the device again does not help");
+}
+
 /// Four minutes, in parts.
 async fn download_long(settings: Settings) -> (tempfile::TempDir, PathBuf, Progress) {
     let device = start(settings, H265).await;
