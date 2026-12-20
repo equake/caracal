@@ -61,6 +61,7 @@ What is not about the window is below `crates/ui`:
 | Checking what someone typed | `core::Draft`, `core::SavedView` |
 | Passwords, connecting, searching and QR codes | `core::Hub` |
 | A view of many devices, as if it were one | `core::SavedView::device` |
+| Which channels are on screen, and which streams that takes | `core::Stage` |
 | Alarms, and orders to the motor | `core::Alarms`, `core::Mover` |
 | What was recorded in a day, and moving in it | `core::Day` |
 | Copies of the settings | `core::Backups` |
@@ -72,8 +73,8 @@ What another toolkit would have to do again is the window itself
 (`crates/ui/ui/*.slint`), drawing the pictures (`crates/ui/src/video.rs` and the
 converter to RGB), the translations, and what ties them to the above:
 `crates/ui/src/player.rs` and `devices.rs`. In those two there are still some
-decisions that are not about drawing, such as which quality each tile gets, what
-stops when the window is hidden, and what follows each action of the user. See
+decisions that are not about drawing, such as what stops when the window is
+hidden, when the sound is heard, and what follows each action of the user. See
 [issue #36](https://github.com/equake/caracal/issues/36).
 
 A front end in another language, such as Swift or Kotlin, would also need a

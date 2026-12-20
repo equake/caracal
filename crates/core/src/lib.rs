@@ -20,6 +20,7 @@ mod problem;
 mod ptz;
 mod registry;
 mod retry;
+mod stage;
 mod view;
 mod virtual_device;
 
@@ -41,5 +42,6 @@ pub use problem::Problem;
 pub use ptz::Mover;
 pub use registry::{Appearance, Registry, SavedChannel, SavedDevice, Secrets};
 pub use retry::spread;
+pub use stage::{Large, Stage};
 pub use view::{SavedView, Slot, Source};
 pub use virtual_device::{Member, Place, VirtualDevice};
