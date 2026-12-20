@@ -150,7 +150,7 @@ async fn follow(device: &dyn Device, log: &Mutex<Log>, changed: &(dyn Fn() + Sen
         }
         changed();
         // Insisting cannot help, and could lock the account.
-        if matches!(reason, Problem::Auth | Problem::Unsupported) {
+        if matches!(reason, Problem::Auth | Problem::Unsupported | Problem::Forbidden) {
             return;
         }
         if started.elapsed() > STABLE {

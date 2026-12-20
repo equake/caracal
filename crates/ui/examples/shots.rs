@@ -209,6 +209,8 @@ fn scene(w: &Main, name: &str) {
         "form" => {
             w.set_page(Page::Form);
             w.set_form(Form { username: "admin".into(), ..Default::default() });
+            let name = |id: &str| w.global::<Texts>().invoke_driver_name(id.into());
+            w.set_driver_labels(model([name("xmeye"), name("dahua")]));
         }
         "settings" => w.set_page(Page::Settings),
         "devices" => {}

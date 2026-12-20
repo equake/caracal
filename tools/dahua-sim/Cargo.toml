@@ -1,0 +1,15 @@
+[package]
+name = "nvr-dahua-sim"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+anyhow.workspace = true
+base64.workspace = true
+md-5.workspace = true
+serde_json.workspace = true
+socket2.workspace = true
+tokio.workspace = true

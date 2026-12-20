@@ -1,7 +1,17 @@
 # Dahua family / Intelbras recorders
 
-Status: research notes and implementation brief. Nothing in this document is
-implemented yet.
+Status: research notes and implementation brief. Implemented in `crates/dahua`,
+`crates/driver-dahua` and `tools/dahua-sim` (HTTP CGI + Digest/Basic, RTSP
+H.264/H.265 + G.711, HTTP -> HTTPS redirects with self-signed certificates,
+multipart events including chunked responses, DHIP discovery, PTZ and partial
+RPC2 fallback). The driver currently exposes
+discovery, channels, live video/audio, PTZ/presets, events and recording
+playback/download on the LAN; details/settings remain unimplemented. Dahua
+playback requires absolute keyframe timestamps and a known fixed device offset
+with DST disabled. Real-device validation is still pending; the legacy binary
+protocol on TCP 37777 is not implemented, and
+`eventManager.cgi` with `codes=[All]` may surface internal device events that
+need filtering once a real recorder can be tested.
 
 This document covers DVRs and NVRs sold by Intelbras that are built on the
 Dahua platform (MHDX, iMHDX, NVD, iNVD), including their OEM variants. The goal
@@ -16,6 +26,10 @@ Intelbras and other OEM quirks, using:
 Each transport is optional behind the same capability model. A device that
 only offers a subset of the features must still be usable; unsupported features
 are reported through `nvr-device` as `None` or `Error::Unsupported`.
+
+## Intelbras Cloud por serial/QR
+
+O login real pela Intelbras Cloud não está implementado. A análise estática do Guardian identificou T2U/VVEye + túnel local + NetSDK privado no fluxo NVD comum, com identidade de cliente e especificação ausentes; Easy4IP/DoLynk/Mibo são perfis separados. Veja [Intelbras Cloud: situação e limites](intelbras-cloud.md) antes de propor uma implementação.
 
 ## Background
 
@@ -397,11 +411,20 @@ rtsp://<user>:<pass>@<host>:<rtsp_port>/cam/realmonitor?channel=<N>&subtype=<S>
 
 ### Other media endpoints
 
+- Recording search: `mediaFileFind.cgi` with `factory.create`, `findFile`,
+  `findNextFile`, `close` and `destroy` (Intelbras HTTP API V3.59 §4.10.5).
+  The driver paginates until `found=0`, deduplicates and always cleans up the
+  finder. `days` searches the whole month because no official monthly calendar
+  mask was found.
 - Playback RTSP: `/cam/playback?channel=N&starttime=YYYY_MM_DD_HH_MM_SS&endtime=...`.
+  The driver also tries `Range: clock`, `Rate-Control: no` and
+  `Require: onvif-replay`, with one reconnect only for option refusal. Absolute
+  time comes from RTP extension `0xABAC` or an explicit clock/RTP-Info base;
+  missing timing returns `Unsupported`.
 - File stream: `rtsp://host:port/<absolute .dav path>`.
-- HTTP API also documents a binary "DH" stream format in the appendix; this is
-  separate from RTSP RTP and only relevant if later implementing HTTP stream
-  endpoints.
+- HTTP API also documents binary `RPC_Loadfile`/`loadfile.cgi` and a legacy "DH"
+  stream format. DHAV/DH demuxing is a separate future slice; it is not needed
+  for the current RTSP playback/download path.
 
 ## LAN discovery: DHIP over UDP 37810
 
@@ -633,8 +656,12 @@ No contract changes are required for the initial HTTP + RTSP path.
 - `Events`: `snapManager.cgi` multipart subscription; map event names/actions
   to `Event`/`EventKind`; `Unsupported` on 4xx or missing endpoint.
 - Error mapping:
-  - HTTP 401 after retry, 403, invalid credentials, binary auth failure ->
+  - HTTP 401 after retry, invalid credentials, binary auth failure ->
     `Error::Auth`.
+  - HTTP 403 is a missing permission (`Error::Forbidden`), per the Intelbras
+    API status codes. A wrong password is 401. (Some older notes mention 403
+    for a rejected digest; if a real device does that, the two cannot be told
+    apart without another endpoint.)
   - timeout -> `Error::Timeout`.
   - 404/400/unsupported endpoint/binary service -> `Error::Unsupported` or
     protocol debug context.
@@ -717,8 +744,10 @@ When a real Intelbras/Dahua device is available:
 7. Validate RTSP with `ffprobe -rtsp_transport tcp`:
    SDP, codecs, audio codec/sample rate, keyframes, 401 handling, 404 behavior.
 8. Test PTZ for all directions, diagonals, zoom in/out naming, focus, presets.
-9. Test `snapManager.cgi` with `Events=All`, list actual event codes and
-   `Action` values, heartbeat behavior, disconnect/reconnect.
+9. Test `snapManager.cgi` with `Events=All` and `eventManager.cgi` with
+   `codes=[All]`, list actual event codes and `Action` values, and decide
+   which device-internal events must be filtered out; check heartbeat behavior,
+   disconnect/reconnect and chunked transfer encoding.
 10. Test discovery with firewall on/off; capture which destination/module
     (`.231`, `.251`, broadcast) the device answers.
 11. If implementing binary fallback, capture login and one call per feature;

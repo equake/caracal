@@ -987,3 +987,12 @@ msgstr "Nenhuma view ainda. Uma view mostra juntos canais de qualquer um dos seu
 
 msgid "Add your devices first. A view shows channels of any of them together, in the order you choose."
 msgstr "Adicione primeiro os seus dispositivos. Uma view mostra juntos canais de qualquer um deles, na ordem que você escolher."
+
+msgid "Protocol"
+msgstr "Protocolo"
+
+msgid "XMEye / Sofia"
+msgstr "XMEye / Sofia"
+
+msgid "Dahua / Intelbras"
+msgstr "Dahua / Intelbras"
