@@ -844,8 +844,8 @@ msgstr "Pela nuvem"
 msgid "{} · or through the cloud"
 msgstr "{} · ou pela nuvem"
 
-msgid "Also through the XMEye cloud, away from the local network (experimental)"
-msgstr "Também pela nuvem XMEye, fora da rede local (experimental)"
+msgid "Also through the {} cloud, away from the local network (experimental)"
+msgstr "Também pela nuvem {}, fora da rede local (experimental)"
 
 msgid "Cloud number (the serial number)"
 msgstr "Número da nuvem (o número de série)"
@@ -990,9 +990,3 @@ msgstr "Adicione primeiro os seus dispositivos. Uma view mostra juntos canais de
 
 msgid "Protocol"
 msgstr "Protocolo"
-
-msgid "XMEye / Sofia"
-msgstr "XMEye / Sofia"
-
-msgid "Dahua / Intelbras"
-msgstr "Dahua / Intelbras"

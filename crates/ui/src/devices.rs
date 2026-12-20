@@ -67,9 +67,13 @@ impl Devices {
             Some(Appearance::Dark) => 2,
         });
         window.set_version(env!("CARGO_PKG_VERSION").into());
-        let driver_ids: Vec<SharedString> =
-            platform.drivers.iter().map(|d| SharedString::from(d.id())).collect();
-        window.set_driver_ids(ModelRc::new(VecModel::from(driver_ids)));
+        let told = |what: fn(&dyn Driver) -> &'static str| {
+            let all = platform.drivers.iter().map(|d| SharedString::from(what(&**d)));
+            ModelRc::new(VecModel::from_iter(all))
+        };
+        window.set_driver_ids(told(|d| d.id()));
+        window.set_driver_labels(told(|d| d.name()));
+        window.set_driver_clouds(told(|d| d.cloud().unwrap_or_default()));
         let registry = registry.map_err(|e| {
             let e = format!("{}: {e}", platform.registry.display());
             window.global::<Texts>().invoke_cannot_read(e.into()).to_string()
@@ -156,7 +160,6 @@ impl Devices {
             let this = this.clone();
             move |wanted| this.set_previews(wanted)
         });
-        this.name_drivers(window);
         window.set_awake(this.wants_awake());
         window.on_set_wants_awake({
             let this = this.clone();
@@ -311,8 +314,17 @@ impl Devices {
     }
 
     /// Connects to a device that is not in the list.
-    pub fn open_unsaved(self: &Rc<Self>, endpoint: Endpoint, focus: Option<usize>) {
-        let Some(driver) = self.platform.drivers.first().cloned() else { return };
+    pub fn open_unsaved(
+        self: &Rc<Self>,
+        driver: Option<&str>,
+        endpoint: Endpoint,
+        focus: Option<usize>,
+    ) {
+        let mut drivers = self.platform.drivers.iter();
+        let Some(driver) = drivers.find(|d| driver.is_none_or(|id| d.id() == id)).cloned() else {
+            log::error!("there is no such driver");
+            return;
+        };
         self.spawn(|this, epoch| async move {
             let name = endpoint.host.clone();
             let window = this.window.upgrade()?;
@@ -418,16 +430,7 @@ impl Devices {
         let chosen = language::at(position);
         language::select(chosen.as_deref());
         window.set_language(position);
-        self.name_drivers(&window);
         self.keep(&window, |registry| registry.save_language(chosen));
-    }
-
-    /// In the language of the app.
-    fn name_drivers(&self, window: &Main) {
-        let texts = window.global::<Texts>();
-        let name = |d: &Arc<dyn Driver>| texts.invoke_driver_name(d.id().into());
-        let names = self.platform.drivers.iter().map(name);
-        window.set_driver_labels(ModelRc::new(VecModel::from_iter(names)));
     }
 
     fn set_appearance(&self, position: i32) {
@@ -744,8 +747,11 @@ impl Devices {
         };
         let (host, port) = split_port(form.host.trim());
         let cloud: String = form.cloud.chars().filter(|c| !c.is_whitespace()).collect();
-        let use_cloud = form.use_cloud && !cloud.is_empty();
-        if form.use_cloud
+        // Only offered by the drivers that reach one.
+        let offered = self.platform.drivers.iter().any(|d| d.id() == driver && d.cloud().is_some());
+        let wanted = form.use_cloud && offered;
+        let use_cloud = wanted && !cloud.is_empty();
+        if wanted
             && (!(8..=64).contains(&cloud.len())
                 || !cloud.chars().all(|c| c.is_ascii_alphanumeric()))
         {
@@ -1340,6 +1346,14 @@ mod tests {
             "fake"
         }
 
+        fn name(&self) -> &'static str {
+            "Fake brand"
+        }
+
+        fn cloud(&self) -> Option<&'static str> {
+            Some("Fake")
+        }
+
         fn parse_qr(&self, text: &str) -> Option<nvr_device::QrDevice> {
             let (serial, password) = text.strip_prefix("fake:")?.split_once(':')?;
             let credentials =
@@ -1386,6 +1400,10 @@ mod tests {
     impl Driver for OtherDriver {
         fn id(&self) -> &'static str {
             "other"
+        }
+
+        fn name(&self) -> &'static str {
+            "Other brand"
         }
 
         async fn connect(&self, endpoint: &Endpoint) -> Result<Arc<dyn Device>, Error> {
@@ -2420,7 +2438,7 @@ mod tests {
         let ids: Vec<_> = w.get_driver_ids().iter().map(|s| s.to_string()).collect();
         assert_eq!(ids, ["fake", "other"]);
         let labels: Vec<_> = w.get_driver_labels().iter().map(|s| s.to_string()).collect();
-        assert_eq!(labels, ["fake", "other"]);
+        assert_eq!(labels, ["Fake brand", "Other brand"]);
         w.invoke_add();
         assert_eq!(w.get_page(), Page::Form);
         assert_eq!(w.get_form().driver, "fake");
@@ -2430,12 +2448,15 @@ mod tests {
             host: "10.0.0.9".into(),
             password: "right".into(),
             password_edited: true,
+            // Left from the other driver: this one reaches no cloud.
+            use_cloud: true,
             ..w.get_form()
         });
         w.invoke_save(true);
         until("viewer", || w.get_page() == Page::Viewer).await;
         let saved = std::fs::read_to_string(&file).unwrap();
         assert!(saved.contains("\"driver\": \"other\""), "{saved}");
+        assert!(!saved.contains("\"use_cloud\": true"), "{saved}");
     }
 
     #[test]

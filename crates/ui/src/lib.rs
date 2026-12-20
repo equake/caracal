@@ -92,6 +92,8 @@ pub struct Platform {
 
 /// What to open without asking.
 pub struct Start {
+    /// The id of its driver. `None` for the first one.
+    pub driver: Option<String>,
     pub endpoint: Endpoint,
     /// Index of a channel to enlarge.
     pub focus: Option<usize>,
@@ -234,8 +236,8 @@ pub fn run(mut platform: Platform, start: Option<Start>) -> Result<(), slint::Pl
     }
     let keep_awake = platform.keep_awake.take();
     let devices = Devices::new(platform, &window, player.clone());
-    if let Some(Start { endpoint, focus }) = start {
-        devices.open_unsaved(endpoint, focus);
+    if let Some(Start { driver, endpoint, focus }) = start {
+        devices.open_unsaved(driver.as_deref(), endpoint, focus);
     }
 
     let (weak, renderer) = (window.as_weak(), player.clone());

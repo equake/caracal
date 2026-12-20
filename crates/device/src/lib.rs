@@ -363,6 +363,16 @@ impl std::fmt::Debug for QrDevice {
 pub trait Driver: Send + Sync {
     /// Stable identifier, stored with saved devices.
     fn id(&self) -> &'static str;
+
+    /// The brands or protocol, as users know them. The same in every language.
+    fn name(&self) -> &'static str;
+
+    /// The name of the maker's cloud, if the driver can reach devices through it: see
+    /// [`Endpoint::cloud`].
+    fn cloud(&self) -> Option<&'static str> {
+        None
+    }
+
     async fn connect(&self, endpoint: &Endpoint) -> Result<Arc<dyn Device>>;
 
     /// Searches the local network for a few seconds, reporting each device once, as

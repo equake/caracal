@@ -796,8 +796,7 @@ dependencies = [
  "env_logger",
  "log",
  "nvr-device",
- "nvr-driver-dahua",
- "nvr-driver-xmeye",
+ "nvr-drivers",
  "nvr-secrets",
  "nvr-ui",
  "tempfile",
@@ -817,8 +816,7 @@ dependencies = [
  "log",
  "ndk 0.9.0",
  "ndk-sys 0.6.0+11769913",
- "nvr-driver-dahua",
- "nvr-driver-xmeye",
+ "nvr-drivers",
  "nvr-scan",
  "nvr-secrets",
  "nvr-ui",
@@ -3581,6 +3579,15 @@ dependencies = [
  "nvr-xmcloud",
  "serde_json",
  "tokio",
+]
+
+[[package]]
+name = "nvr-drivers"
+version = "0.1.0"
+dependencies = [
+ "nvr-device",
+ "nvr-driver-dahua",
+ "nvr-driver-xmeye",
 ]
 
 [[package]]

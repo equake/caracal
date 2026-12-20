@@ -74,9 +74,6 @@ export global Texts {
     public pure function cloud-id-needed() -> string { @tr("The cloud number has 8 to 64 letters and digits, as on the device's label.") }
     public pure function device-in-cloud() -> string { @tr("Device in the cloud") }
     public pure function unknown-driver() -> string { @tr("This version of the app does not support this device.") }
-    public pure function driver-name(id: string) -> string {
-        id == "xmeye" ? @tr("XMEye / Sofia") : id == "dahua" ? @tr("Dahua / Intelbras") : id
-    }
     public pure function cannot-move(e: string) -> string { @tr("Cannot move the camera: {}", e) }
     public pure function sound-stopped() -> string { @tr("The sound device stopped working.") }
     public pure function cannot-play(e: string) -> string { @tr("Cannot play sound: {}", e) }

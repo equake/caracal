@@ -360,6 +360,10 @@ mod tests {
             "fake"
         }
 
+        fn name(&self) -> &'static str {
+            "fake"
+        }
+
         async fn connect(&self, endpoint: &Endpoint) -> Result<Arc<dyn Device>> {
             let tries = self.tries.fetch_add(1, Relaxed);
             tokio::time::sleep(Duration::from_millis(10)).await;

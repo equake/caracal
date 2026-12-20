@@ -417,6 +417,8 @@ component DeviceForm inherits FormPage {
     in-out property <Form> form;
     in property <[string]> driver-ids;
     in property <[string]> driver-labels;
+    // The name of the maker's cloud, or empty if the driver does not reach it.
+    in property <[string]> driver-clouds;
     in-out property <int> driver-choice;
     callback choose-driver(string);
     in property <[FoundEntry]> found;
@@ -425,9 +427,11 @@ component DeviceForm inherits FormPage {
     callback search;
     in property <bool> can-scan;
     callback scan;
+    property <string> maker-cloud: root.driver-clouds[root.driver-choice];
+    property <bool> by-cloud: root.form.use-cloud && root.maker-cloud != "";
     title: root.form.id == "" ? @tr("New device") : @tr("Edit device");
     saved: root.form.id != "";
-    valid: root.form.host != "" || (root.form.use-cloud && root.form.cloud != "");
+    valid: root.form.host != "" || (root.by-cloud && root.form.cloud != "");
     save-text: @tr("Save and connect");
     remove-question: @tr("Remove it and its password?");
 
@@ -480,7 +484,7 @@ component DeviceForm inherits FormPage {
         }
     }
     host-edit := LineEdit {
-        placeholder-text: root.form.use-cloud ? @tr("Address on the local network (optional)") : @tr("Address, or address:port");
+        placeholder-text: root.by-cloud ? @tr("Address on the local network (optional)") : @tr("Address, or address:port");
         enabled: !root.busy;
         text <=> root.form.host;
         accepted => { name-edit.focus(); }
@@ -507,14 +511,14 @@ component DeviceForm inherits FormPage {
         accepted => { if (root.valid) { root.save(true); } }
     }
     // The label of a check box does not wrap, and would widen the form past the window.
-    HorizontalLayout {
+    if root.maker-cloud != "": HorizontalLayout {
         spacing: 4px;
         CheckBox {
             enabled: !root.busy;
             checked <=> root.form.use-cloud;
         }
         Text {
-            text: @tr("Also through the XMEye cloud, away from the local network (experimental)");
+            text: @tr("Also through the {} cloud, away from the local network (experimental)", root.maker-cloud);
             color: root.busy ? Theme.text-soft : Palette.foreground;
             wrap: word-wrap;
             vertical-alignment: center;
@@ -526,7 +530,7 @@ component DeviceForm inherits FormPage {
             }
         }
     }
-    if root.form.use-cloud: VerticalLayout {
+    if root.by-cloud: VerticalLayout {
         spacing: 6px;
         LineEdit {
             placeholder-text: @tr("Cloud number (the serial number)");
@@ -715,6 +719,8 @@ export component Main inherits Window {
     // Drivers this build offers, for choosing the protocol of a new device.
     in property <[string]> driver-ids;
     in property <[string]> driver-labels;
+    // The name of the maker's cloud, or empty if the driver does not reach it.
+    in property <[string]> driver-clouds;
     in-out property <int> driver-choice;
     callback choose-driver(string);
     // Devices on the local network, for the form of a new device.
@@ -1017,6 +1023,7 @@ export component Main inherits Window {
                 form <=> root.form;
                 driver-ids: root.driver-ids;
                 driver-labels: root.driver-labels;
+                driver-clouds: root.driver-clouds;
                 driver-choice <=> root.driver-choice;
                 choose-driver(id) => { root.choose-driver(id); }
                 message: root.message;

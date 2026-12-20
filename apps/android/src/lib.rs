@@ -9,8 +9,6 @@ mod screen;
 use std::sync::Arc;
 
 use multicast::MulticastLock;
-use nvr_driver_dahua::DahuaDriver;
-use nvr_driver_xmeye::XmeyeDriver;
 use nvr_secrets::Keychain;
 use nvr_ui::android::{self, AndroidApp};
 use nvr_ui::{Platform, Videos};
@@ -38,7 +36,7 @@ fn run(app: AndroidApp) -> Result<(), Box<dyn std::error::Error>> {
     let rt = tokio::runtime::Builder::new_multi_thread().worker_threads(2).enable_all().build()?;
     let platform = Platform {
         runtime: rt.handle().clone(),
-        drivers: vec![Arc::new(XmeyeDriver), Arc::new(DahuaDriver::new())],
+        drivers: nvr_drivers::all(),
         registry,
         secrets: Arc::new(Keychain::new("caracal")),
         search_permit: Some(Box::new({

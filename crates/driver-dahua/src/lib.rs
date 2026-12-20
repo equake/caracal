@@ -40,6 +40,10 @@ impl dev::Driver for DahuaDriver {
         "dahua"
     }
 
+    fn name(&self) -> &'static str {
+        "Dahua / Intelbras"
+    }
+
     async fn connect(&self, endpoint: &dev::Endpoint) -> dev::Result<Arc<dyn dev::Device>> {
         if endpoint.host.trim().is_empty() {
             return Err(dev::Error::Protocol("the device address is empty".into()));

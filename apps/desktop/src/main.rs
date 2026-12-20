@@ -1,8 +1,8 @@
 //! Desktop app.
 //!
-//! Lists the saved devices unless CARACAL_HOST is set. Then CARACAL_PORT, CARACAL_USER (default
-//! admin) and CARACAL_PASSWORD also apply, and an optional argument starts with that
-//! channel (from 1) enlarged.
+//! Lists the saved devices unless CARACAL_HOST is set. Then CARACAL_PORT, CARACAL_USER
+//! (default admin), CARACAL_PASSWORD and CARACAL_DRIVER (xmeye, the default, or dahua) also
+//! apply, and an optional argument starts with that channel (from 1) enlarged.
 
 // Windows: do not open a console next to the window.
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
@@ -16,8 +16,6 @@ use std::sync::Arc;
 
 use anyhow::{Context, Result};
 use nvr_device::{Credentials, Endpoint};
-use nvr_driver_dahua::DahuaDriver;
-use nvr_driver_xmeye::XmeyeDriver;
 use nvr_secrets::Keychain;
 use nvr_ui::{Platform, Start, Videos};
 
@@ -35,7 +33,7 @@ fn main() -> Result<()> {
     let rt = tokio::runtime::Builder::new_multi_thread().worker_threads(2).enable_all().build()?;
     let platform = Platform {
         runtime: rt.handle().clone(),
-        drivers: vec![Arc::new(XmeyeDriver), Arc::new(DahuaDriver::new())],
+        drivers: nvr_drivers::all(),
         registry: dirs::config_dir()
             .context("no configuration folder for this user")?
             .join("caracal/devices.json"),
@@ -54,6 +52,7 @@ fn main() -> Result<()> {
 fn start(host: String) -> Result<Start> {
     let channel = |n: String| n.parse::<usize>().ok().and_then(|n| n.checked_sub(1));
     Ok(Start {
+        driver: var("CARACAL_DRIVER").ok(),
         endpoint: Endpoint {
             host,
             port: var("CARACAL_PORT")
