@@ -23,6 +23,8 @@ async fn main() -> Result<()> {
     let mut bind_ip: Option<IpAddr> = None;
     let mut advertise_ip: Option<IpAddr> = None;
     let mut no_http = false;
+    let mut playback_realtime = false;
+    let mut playback_no_clock = false;
     let mut fps: Option<u32> = None;
     let mut main_clip: Option<String> = None;
     let mut sub_clip: Option<String> = None;
@@ -62,6 +64,8 @@ async fn main() -> Result<()> {
             "--rtsp" => rtsp_port = args.next().context("--rtsp needs a port")?.parse()?,
             "--rpc2" => rpc2_port = args.next().context("--rpc2 needs a port")?.parse()?,
             "--no-http" => no_http = true,
+            "--playback-realtime" => playback_realtime = true,
+            "--playback-no-clock" => playback_no_clock = true,
             "--fps" => {
                 fps = Some(
                     args.next()
@@ -77,8 +81,9 @@ async fn main() -> Result<()> {
                 println!(
                     "usage: nvr-dahua-sim <main clip> <sub clip> [channels] [fps] [options]\n\
                      \x20      nvr-dahua-sim --main-clip PATH --sub-clip PATH [options]\n\n\
-                     options: [--profile nvr|default|modern|legacy|partial|rpc2]\n\
+                     options: [--profile nvr|default|modern|recordings|legacy|partial|rpc2]\n\
                      \x20        [--channels N] [--offline 8,9] [--fps N]\n\
+                     \x20        [--playback-realtime] [--playback-no-clock]\n\
                      \x20        [--bind-ip ADDR] [--advertise-ip ADDR]\n\
                      \x20        [--http PORT] [--rtsp PORT] [--rpc2 PORT] [--no-http]"
                 );
@@ -114,6 +119,12 @@ async fn main() -> Result<()> {
     let mut sim = match profile.as_str() {
         "nvr" | "default" => Sim::nvr(channels.unwrap_or(9)),
         "modern" => Sim::modern(),
+        "recordings" => {
+            let mut sim = Sim::modern();
+            sim.playback_realtime = false;
+            sim.playback_no_clock = false;
+            sim
+        }
         "legacy" | "intelbras" => Sim::intelbras_legacy(),
         "partial" => Sim::partial_nvr(),
         "rpc2" => {
@@ -122,6 +133,12 @@ async fn main() -> Result<()> {
         }
         other => anyhow::bail!("unknown profile: {other}"),
     };
+    if playback_realtime {
+        sim.playback_realtime = true;
+    }
+    if playback_no_clock {
+        sim.playback_no_clock = true;
+    }
     if let Some(count) = channels {
         let count = count.clamp(1, 256);
         sim.channels = (1..=count).map(|i| format!("Cam {i}")).collect();

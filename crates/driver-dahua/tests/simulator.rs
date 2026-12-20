@@ -364,6 +364,100 @@ async fn rpc2_keeps_working_after_wrong_password_attempt() {
 }
 
 #[tokio::test]
+async fn recordings_search_days_and_finite_playback() {
+    let (http_port, _, sim) = start_http_rtsp(Sim::default()).await;
+    let device =
+        DahuaDriver::default().connect(&endpoint("127.0.0.1", http_port, "secret")).await.unwrap();
+    let recordings = device.recordings().expect("recordings capability");
+    let at = |day, hour, minute, second| nvr_device::DateTime {
+        year: 2026,
+        month: 1,
+        day,
+        hour,
+        minute,
+        second,
+    };
+
+    assert_eq!(recordings.days(ChannelId(0), 2026, 1).await.unwrap(), [1, 2]);
+    assert!(recordings.days(ChannelId(0), 2026, 2).await.unwrap().is_empty());
+    assert_eq!(sim.stats.active_finders.load(std::sync::atomic::Ordering::Relaxed), 0);
+
+    let files = recordings.find(ChannelId(0), at(1, 0, 0, 0), at(2, 0, 0, 0)).await.unwrap();
+    assert_eq!(files.len(), 5, "{files:?}");
+    use nvr_device::RecordingKind::*;
+    assert_eq!(
+        files.iter().map(|file| file.kind).collect::<Vec<_>>(),
+        [Continuous, Motion, Alarm, Manual, Continuous]
+    );
+    assert_eq!(files[0].from, at(1, 8, 0, 0));
+    assert_eq!(files[4].from, at(1, 23, 59, 58));
+    assert_eq!(files[4].to, at(2, 0, 0, 2));
+    assert!(files.iter().all(|file| file.bytes.is_none()));
+    assert_eq!(sim.stats.active_finders.load(std::sync::atomic::Ordering::Relaxed), 0);
+
+    let second_day = recordings.find(ChannelId(0), at(2, 0, 0, 0), at(3, 0, 0, 0)).await.unwrap();
+    assert_eq!(second_day.len(), 2, "cross-midnight file belongs to both days");
+
+    let recording = files[0].clone();
+    let mut stream = recordings.play(ChannelId(0), &recording, recording.from).await.unwrap();
+    let mut video_frames = 0;
+    loop {
+        let packet = timeout(Duration::from_secs(3), stream.next())
+            .await
+            .expect("playback timeout")
+            .unwrap();
+        let Some(packet) = packet else { break };
+        if let nvr_device::MediaPacket::Video(video) = packet {
+            if video.keyframe {
+                assert!(video.at.is_some(), "every keyframe needs an absolute timestamp");
+            }
+            assert_eq!(video.fps, Some(15));
+            if video_frames == 0 {
+                assert!(video.keyframe);
+                assert_eq!(video.at, Some(recording.from));
+            }
+            video_frames += 1;
+        }
+        assert!(video_frames < 100, "VOD did not finish");
+    }
+    assert!(video_frames > 0);
+    drop(stream);
+    for _ in 0..100 {
+        if sim.stats.active_playbacks.load(std::sync::atomic::Ordering::Relaxed) == 0 {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    assert_eq!(sim.stats.active_playbacks.load(std::sync::atomic::Ordering::Relaxed), 0);
+}
+
+#[tokio::test]
+async fn playback_without_absolute_clock_is_unsupported() {
+    let sim = Sim { playback_no_clock: true, ..Default::default() };
+    let (http_port, _, _) = start_http_rtsp(sim).await;
+    let device =
+        DahuaDriver::default().connect(&endpoint("127.0.0.1", http_port, "secret")).await.unwrap();
+    let recordings = device.recordings().unwrap();
+    let from = nvr_device::DateTime { year: 2026, month: 1, day: 1, hour: 0, minute: 0, second: 0 };
+    let to = nvr_device::DateTime { day: 2, ..from };
+    let files = recordings.find(ChannelId(0), from, to).await.unwrap();
+    let mut stream = recordings.play(ChannelId(0), &files[0], files[0].from).await.unwrap();
+    let mut unsupported = false;
+    for _ in 0..10 {
+        match timeout(Duration::from_secs(3), stream.next()).await.unwrap() {
+            Err(Error::Unsupported) => {
+                unsupported = true;
+                break;
+            }
+            Err(e) => panic!("unexpected playback error: {e}"),
+            Ok(None) => break,
+            Ok(Some(_)) => {}
+        }
+    }
+    assert!(unsupported, "playback without a clock must not invent timestamps");
+}
+
+#[tokio::test]
 async fn discovery_reports_http_port_and_ignores_other_probe_destinations() {
     let sim_socket = UdpSocket::bind(("127.0.0.1", 0)).await.unwrap();
     let sim = Sim {

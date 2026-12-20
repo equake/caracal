@@ -428,7 +428,7 @@ mod tests {
     #[test]
     fn echoes_an_empty_opaque() {
         let Some(Challenge::Digest(d)) = parse_challenge(
-            r#"Digest realm="Login to 192.168.15.76", qop="auth", nonce="abc", opaque="""#,
+            r#"Digest realm="Login to 192.0.2.76", qop="auth", nonce="abc", opaque="""#,
         ) else {
             panic!();
         };

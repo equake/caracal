@@ -4,6 +4,7 @@
 //! framing instead of reusing `nvr-dahua`, so a bug in the client cannot cancel itself
 //! out.
 
+use std::collections::HashMap;
 use std::io;
 use std::net::{IpAddr, Ipv4Addr, SocketAddr};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
@@ -110,6 +111,31 @@ pub struct SimEvent {
     pub action: &'static str,
 }
 
+#[derive(Debug, Clone)]
+struct Recording {
+    channel: u16,
+    /// UTC milliseconds since the Unix epoch.
+    start_ms: i64,
+    /// UTC milliseconds since the Unix epoch.
+    end_ms: i64,
+    file_path: String,
+    events: Vec<&'static str>,
+    flags: Vec<&'static str>,
+}
+
+#[derive(Debug, Default)]
+struct Finder {
+    recordings: Vec<Recording>,
+    next: usize,
+}
+
+#[doc(hidden)]
+#[derive(Debug, Default)]
+pub struct FinderState {
+    next_object: u64,
+    finders: HashMap<String, Finder>,
+}
+
 #[derive(Debug, Default)]
 pub struct Stats {
     pub http_requests: AtomicUsize,
@@ -121,7 +147,11 @@ pub struct Stats {
     pub rpc2_logins: AtomicUsize,
     pub rpc2_auth_failures: AtomicUsize,
     pub rpc2_keepalives: AtomicUsize,
+    pub active_finders: AtomicUsize,
+    pub active_playbacks: AtomicUsize,
     pub ptz_commands: Mutex<Vec<PtzCommand>>,
+    #[doc(hidden)]
+    pub finder_state: Mutex<FinderState>,
 }
 
 #[derive(Debug, Clone)]
@@ -168,6 +198,12 @@ pub struct Sim {
     pub discovery_http_port: u16,
     pub discovery_private_port: u16,
     pub discovery_reported_ip: Option<String>,
+    /// Ignore `Rate-Control: no` and deliver VOD frames at their original rate.
+    pub playback_realtime: bool,
+    /// Omit clock negotiation, RTP-Info and the ONVIF replay extension.
+    pub playback_no_clock: bool,
+    /// Optional limit on concurrent VOD sessions; live sessions are not counted.
+    pub max_playbacks: Option<usize>,
     pub stats: Arc<Stats>,
 }
 
@@ -212,6 +248,9 @@ impl Default for Sim {
             discovery_http_port: 80,
             discovery_private_port: 37777,
             discovery_reported_ip: None,
+            playback_realtime: false,
+            playback_no_clock: false,
+            max_playbacks: None,
             stats: Arc::new(Stats::default()),
         }
     }
@@ -368,15 +407,255 @@ async fn write_response(
     tcp.write_all(body).await
 }
 
+fn percent_decode(input: &str) -> Option<String> {
+    let bytes = input.as_bytes();
+    let mut out = Vec::with_capacity(bytes.len());
+    let mut i = 0;
+    while i < bytes.len() {
+        match bytes[i] {
+            b'+' => {
+                out.push(b' ');
+                i += 1;
+            }
+            b'%' => {
+                let hex = bytes.get(i + 1..i + 3)?;
+                let high = (hex[0] as char).to_digit(16)?;
+                let low = (hex[1] as char).to_digit(16)?;
+                out.push(((high << 4) | low) as u8);
+                i += 3;
+            }
+            byte => {
+                out.push(byte);
+                i += 1;
+            }
+        }
+    }
+    String::from_utf8(out).ok()
+}
+
 fn query_value(target: &str, name: &str) -> Option<String> {
     let (_, query) = target.split_once('?')?;
     for pair in query.split('&') {
-        let (key, value) = pair.split_once('=')?;
+        let Some((key, value)) = pair.split_once('=') else { continue };
+        let (Some(key), Some(value)) = (percent_decode(key), percent_decode(value)) else {
+            continue;
+        };
         if key.eq_ignore_ascii_case(name) {
-            return Some(value.to_owned());
+            return Some(value);
         }
     }
     None
+}
+
+const LOCAL_UTC_OFFSET_SECONDS: i64 = -3 * 60 * 60;
+const NTP_UNIX_EPOCH_OFFSET: i64 = 2_208_988_800;
+
+fn days_from_civil(year: i64, month: u32, day: u32) -> Option<i64> {
+    if !(1..=12).contains(&month) || day == 0 {
+        return None;
+    }
+    let leap = year % 4 == 0 && (year % 100 != 0 || year % 400 == 0);
+    let month_days = match month {
+        1 | 3 | 5 | 7 | 8 | 10 | 12 => 31,
+        4 | 6 | 9 | 11 => 30,
+        2 if leap => 29,
+        2 => 28,
+        _ => return None,
+    };
+    if day > month_days {
+        return None;
+    }
+    let year = year - i64::from(month <= 2);
+    let era = if year >= 0 { year } else { year - 399 } / 400;
+    let year_of_era = year - era * 400;
+    let month_prime = i64::from(month) + if month > 2 { -3 } else { 9 };
+    let day_of_year = (153 * month_prime + 2) / 5 + i64::from(day) - 1;
+    let day_of_era = year_of_era * 365 + year_of_era / 4 - year_of_era / 100 + day_of_year;
+    Some(era * 146_097 + day_of_era - 719_468)
+}
+
+fn civil_from_days(days: i64) -> (i64, u32, u32) {
+    let days = days + 719_468;
+    let era = if days >= 0 { days } else { days - 146_096 } / 146_097;
+    let day_of_era = days - era * 146_097;
+    let year_of_era =
+        (day_of_era - day_of_era / 1460 + day_of_era / 36_524 - day_of_era / 146_096) / 365;
+    let mut year = year_of_era + era * 400;
+    let day_of_year = day_of_era - (365 * year_of_era + year_of_era / 4 - year_of_era / 100);
+    let month_prime = (5 * day_of_year + 2) / 153;
+    let day = day_of_year - (153 * month_prime + 2) / 5 + 1;
+    let month = month_prime + if month_prime < 10 { 3 } else { -9 };
+    year += i64::from(month <= 2);
+    (year, month as u32, day as u32)
+}
+
+/// Parses `YYYY-MM-DD HH:MM:SS` or `YYYY_MM_DD_HH_MM_SS` as a naive local time.
+fn parse_civil_ms(value: &str) -> Option<i64> {
+    let parts = value
+        .split(['-', '_', ' ', ':'])
+        .filter(|part| !part.is_empty())
+        .map(str::parse::<i64>)
+        .collect::<std::result::Result<Vec<_>, _>>()
+        .ok()?;
+    let [year, month, day, hour, minute, second] = parts.as_slice() else {
+        return None;
+    };
+    if !(0..=23).contains(hour) || !(0..=59).contains(minute) || !(0..=59).contains(second) {
+        return None;
+    }
+    let days = days_from_civil(*year, (*month).try_into().ok()?, (*day).try_into().ok()?)?;
+    Some(((days * 24 + hour) * 60 + minute) * 60_000 + second * 1000)
+}
+
+fn parse_local_ms(value: &str) -> Option<i64> {
+    Some(parse_civil_ms(value)? - LOCAL_UTC_OFFSET_SECONDS * 1000)
+}
+
+fn format_local(ms: i64) -> String {
+    let local_seconds = (ms + LOCAL_UTC_OFFSET_SECONDS * 1000).div_euclid(1000);
+    let days = local_seconds.div_euclid(86_400);
+    let seconds = local_seconds.rem_euclid(86_400);
+    let (year, month, day) = civil_from_days(days);
+    format!(
+        "{year:04}-{month:02}-{day:02} {:02}:{:02}:{:02}",
+        seconds / 3600,
+        seconds / 60 % 60,
+        seconds % 60
+    )
+}
+
+fn parse_clock_instant(value: &str) -> Option<i64> {
+    let value = value.strip_suffix('Z')?;
+    let (date, time) = value.split_once('T')?;
+    if date.len() != 8 || !date.bytes().all(|b| b.is_ascii_digit()) {
+        return None;
+    }
+    let (time, fraction) = time.split_once('.').map_or((time, None), |(a, b)| (a, Some(b)));
+    if time.len() != 6 || !time.bytes().all(|b| b.is_ascii_digit()) {
+        return None;
+    }
+    let year = date[0..4].parse::<i64>().ok()?;
+    let month = date[4..6].parse::<u32>().ok()?;
+    let day = date[6..8].parse::<u32>().ok()?;
+    let hour = time[0..2].parse::<i64>().ok()?;
+    let minute = time[2..4].parse::<i64>().ok()?;
+    let second = time[4..6].parse::<i64>().ok()?;
+    let civil = format!("{year}-{month}-{day} {hour}:{minute}:{second}");
+    let mut result = parse_civil_ms(&civil)?;
+    if let Some(fraction) = fraction {
+        if fraction.is_empty() || !fraction.bytes().all(|b| b.is_ascii_digit()) {
+            return None;
+        }
+        for (index, byte) in fraction.bytes().take(3).enumerate() {
+            let digit = i64::from(byte - b'0');
+            result += digit * 10_i64.pow(2 - index as u32);
+        }
+    }
+    Some(result)
+}
+
+fn parse_clock_range(value: &str) -> Option<(i64, Option<i64>)> {
+    let (kind, range) = value.trim().split_once('=')?;
+    if !kind.trim().eq_ignore_ascii_case("clock") {
+        return None;
+    }
+    let (start, end) = range.split_once('-')?;
+    let start = parse_clock_instant(start)?;
+    let end = if end.is_empty() { None } else { Some(parse_clock_instant(end)?) };
+    Some((start, end))
+}
+
+fn format_clock(ms: i64) -> String {
+    let seconds = ms.div_euclid(1000);
+    let millis = ms.rem_euclid(1000);
+    let days = seconds.div_euclid(86_400);
+    let seconds = seconds.rem_euclid(86_400);
+    let (year, month, day) = civil_from_days(days);
+    let fraction = if millis == 0 { String::new() } else { format!(".{millis:03}") };
+    format!(
+        "{year:04}{month:02}{day:02}T{:02}{:02}{:02}{fraction}Z",
+        seconds / 3600,
+        seconds / 60 % 60,
+        seconds % 60
+    )
+}
+
+fn synthetic_recording(
+    channel: u16,
+    start: &str,
+    end: &str,
+    events: &[&'static str],
+    flags: &[&'static str],
+) -> Recording {
+    let start_ms = parse_local_ms(start).expect("valid synthetic recording start");
+    let end_ms = parse_local_ms(end).expect("valid synthetic recording end");
+    let clean = |value: &str| {
+        value
+            .chars()
+            .map(|c| if matches!(c, '-' | ' ' | ':') { '.' } else { c })
+            .collect::<String>()
+    };
+    let file_path =
+        format!("/mnt/sd/{}/{channel:03}/dav/{}-{}.dav", &start[..10], clean(start), clean(end));
+    Recording {
+        channel,
+        start_ms,
+        end_ms,
+        file_path,
+        events: events.to_vec(),
+        flags: flags.to_vec(),
+    }
+}
+
+/// Short recordings on two days. The repeated motion entry is intentional, and
+/// the cross-midnight entry belongs to both days for overlap searches.
+fn synthetic_recordings(channel: u16) -> Vec<Recording> {
+    let motion = synthetic_recording(
+        channel,
+        "2026-01-01 08:05:00",
+        "2026-01-01 08:05:04",
+        &["VideoMotion"],
+        &["Timing", "Event"],
+    );
+    vec![
+        synthetic_recording(
+            channel,
+            "2026-01-01 08:00:00",
+            "2026-01-01 08:00:04",
+            &[],
+            &["Timing"],
+        ),
+        motion.clone(),
+        motion,
+        synthetic_recording(
+            channel,
+            "2026-01-01 08:10:00",
+            "2026-01-01 08:10:04",
+            &["AlarmLocal"],
+            &["Timing", "Event"],
+        ),
+        synthetic_recording(
+            channel,
+            "2026-01-01 08:15:00",
+            "2026-01-01 08:15:04",
+            &[],
+            &["Manual"],
+        ),
+        synthetic_recording(
+            channel,
+            "2026-01-01 23:59:58",
+            "2026-01-02 00:00:02",
+            &[],
+            &["Timing"],
+        ),
+        synthetic_recording(
+            channel,
+            "2026-01-02 09:00:00",
+            "2026-01-02 09:00:04",
+            &["VideoMotion"],
+            &["Timing", "Event"],
+        ),
+    ]
 }
 
 #[derive(Clone, Copy)]
@@ -670,6 +949,8 @@ async fn handle_http_connection(sim: Sim, auth: AuthServer, tcp: &mut TcpStream)
                     Some(port) => format!("table.RTSP.Enable=true\ntable.RTSP.Port={port}\n"),
                     None => "table.RTSP.Enable=false\n".into(),
                 },
+                "NTP" => "table.NTP.TimeZone=32\r\n".into(),
+                "Locales" => "table.Locales.DSTEnable=false\r\n".into(),
                 _ => return write_response(tcp, 404, "Not Found", &[], b"not found").await,
             }
         }
@@ -691,6 +972,9 @@ async fn handle_http_connection(sim: Sim, auth: AuthServer, tcp: &mut TcpStream)
                 return write_response(tcp, 404, "Not Found", &[], b"not found").await;
             }
             return write_json(tcp, &json!([{"channel": 0, "state": "OK"}])).await;
+        }
+        ("GET", "/cgi-bin/mediaFileFind.cgi") => {
+            return handle_media_file_find(&sim, target, tcp).await;
         }
         ("GET", "/cgi-bin/ptz.cgi") => {
             if sim.forbid_ptz {
@@ -743,6 +1027,149 @@ async fn handle_http_connection(sim: Sim, auth: AuthServer, tcp: &mut TcpStream)
         response.as_bytes(),
     )
     .await
+}
+
+async fn handle_media_file_find(sim: &Sim, target: &str, tcp: &mut TcpStream) -> io::Result<()> {
+    match media_file_find(sim, target) {
+        Ok(body) => {
+            write_response(
+                tcp,
+                200,
+                "OK",
+                &[("Content-Type".into(), "text/plain".into())],
+                body.as_bytes(),
+            )
+            .await
+        }
+        Err(body) => {
+            write_response(
+                tcp,
+                400,
+                "Bad Request",
+                &[("Content-Type".into(), "text/plain".into())],
+                body.as_bytes(),
+            )
+            .await
+        }
+    }
+}
+
+fn media_file_find(sim: &Sim, target: &str) -> std::result::Result<String, String> {
+    let action =
+        query_value(target, "action").ok_or_else(|| "ERROR: missing action\r\n".to_owned())?;
+    match action.as_str() {
+        "factory.create" => {
+            let mut state = sim.stats.finder_state.lock().unwrap_or_else(|e| e.into_inner());
+            state.next_object = state.next_object.wrapping_add(1).max(1);
+            let object = state.next_object.to_string();
+            state.finders.insert(object.clone(), Finder::default());
+            sim.stats.active_finders.fetch_add(1, Ordering::Relaxed);
+            Ok(format!("result={object}\r\n"))
+        }
+        "findFile" => {
+            let object = query_value(target, "object")
+                .ok_or_else(|| "ERROR: missing object\r\n".to_owned())?;
+            let channel = query_value(target, "condition.Channel")
+                .and_then(|value| value.parse::<u16>().ok())
+                .filter(|channel| {
+                    *channel > 0 && usize::from(*channel) <= sim.channels.len().max(1)
+                })
+                .ok_or_else(|| "ERROR: invalid channel\r\n".to_owned())?;
+            let start = query_value(target, "condition.StartTime")
+                .and_then(|value| parse_local_ms(&value))
+                .ok_or_else(|| "ERROR: invalid StartTime\r\n".to_owned())?;
+            let end = query_value(target, "condition.EndTime")
+                .and_then(|value| parse_local_ms(&value))
+                .ok_or_else(|| "ERROR: invalid EndTime\r\n".to_owned())?;
+            if start >= end {
+                return Err("ERROR: invalid interval\r\n".into());
+            }
+            if !query_value(target, "condition.Types[0]")
+                .is_some_and(|value| value.eq_ignore_ascii_case("dav"))
+            {
+                return Err("ERROR: unsupported type\r\n".into());
+            }
+            if !query_value(target, "condition.VideoStream")
+                .is_some_and(|value| value.eq_ignore_ascii_case("Main"))
+            {
+                return Err("ERROR: unsupported video stream\r\n".into());
+            }
+            let recordings = synthetic_recordings(channel)
+                .into_iter()
+                .filter(|recording| recording.start_ms < end && recording.end_ms > start)
+                .collect();
+            let mut state = sim.stats.finder_state.lock().unwrap_or_else(|e| e.into_inner());
+            let finder = state
+                .finders
+                .get_mut(&object)
+                .ok_or_else(|| "ERROR: unknown object\r\n".to_owned())?;
+            finder.recordings = recordings;
+            finder.next = 0;
+            Ok("OK\r\n".into())
+        }
+        "findNextFile" => {
+            let object = query_value(target, "object")
+                .ok_or_else(|| "ERROR: missing object\r\n".to_owned())?;
+            let requested = query_value(target, "count")
+                .and_then(|value| value.parse::<usize>().ok())
+                .unwrap_or(2)
+                .clamp(1, 2);
+            let mut state = sim.stats.finder_state.lock().unwrap_or_else(|e| e.into_inner());
+            let finder = state
+                .finders
+                .get_mut(&object)
+                .ok_or_else(|| "ERROR: unknown object\r\n".to_owned())?;
+            if finder.next >= finder.recordings.len() {
+                return Ok("found=0\r\n".into());
+            }
+            let remaining = finder.recordings.len() - finder.next;
+            // Real recorders can return a short page before the actual end.
+            let count =
+                if requested == 2 && finder.next == 2 { 1 } else { requested }.min(remaining);
+            let start = finder.next;
+            finder.next += count;
+            let page = finder.recordings[start..finder.next].to_vec();
+            Ok(format_find_page(&page))
+        }
+        "close" | "destroy" => {
+            let object = query_value(target, "object")
+                .ok_or_else(|| "ERROR: missing object\r\n".to_owned())?;
+            let mut state = sim.stats.finder_state.lock().unwrap_or_else(|e| e.into_inner());
+            if state.finders.remove(&object).is_some() {
+                sim.stats.active_finders.fetch_sub(1, Ordering::Relaxed);
+            }
+            // Cleanup is idempotent: clients commonly call close and then destroy.
+            Ok("OK\r\n".into())
+        }
+        _ => Err("ERROR: bad action\r\n".into()),
+    }
+}
+
+fn format_find_page(recordings: &[Recording]) -> String {
+    let mut out = format!("found={}\r\n", recordings.len());
+    for (index, recording) in recordings.iter().enumerate() {
+        out.push_str(&format!(
+            "items[{index}].Channel={}\r\n\
+             items[{index}].StartTime={}\r\n\
+             items[{index}].EndTime={}\r\n\
+             items[{index}].Type=dav\r\n\
+             items[{index}].VideoStream=Main\r\n\
+             items[{index}].FilePath={}\r\n\
+             items[{index}].Duration={}\r\n",
+            recording.channel,
+            format_local(recording.start_ms),
+            format_local(recording.end_ms),
+            recording.file_path,
+            (recording.end_ms - recording.start_ms).div_euclid(1000),
+        ));
+        for (event_index, event) in recording.events.iter().enumerate() {
+            out.push_str(&format!("items[{index}].Events[{event_index}]={event}\r\n"));
+        }
+        for (flag_index, flag) in recording.flags.iter().enumerate() {
+            out.push_str(&format!("items[{index}].Flags[{flag_index}]={flag}\r\n"));
+        }
+    }
+    out
 }
 
 async fn write_json(tcp: &mut TcpStream, value: &Value) -> io::Result<()> {
@@ -878,6 +1305,15 @@ struct RtspRequest {
     headers: Vec<(String, String)>,
     cseq: String,
     interleaved: Option<(u8, u8)>,
+}
+
+impl RtspRequest {
+    fn header(&self, name: &str) -> Option<&str> {
+        self.headers
+            .iter()
+            .find(|(key, _)| key.eq_ignore_ascii_case(name))
+            .map(|(_, value)| value.as_str())
+    }
 }
 
 async fn read_rtsp_request(tcp: &mut TcpStream) -> io::Result<Option<RtspRequest>> {
@@ -1046,6 +1482,108 @@ struct RtpTrack {
     ssrc: u32,
 }
 
+#[derive(Debug)]
+struct PlaybackSegment {
+    recording: Recording,
+    first_frame: usize,
+    frame_count: usize,
+}
+
+#[derive(Debug)]
+struct PlaybackPlan {
+    origin_ms: i64,
+    segments: Vec<PlaybackSegment>,
+}
+
+impl PlaybackPlan {
+    fn new(channel: u16, clip: &SimClip, start_ms: i64, end_ms: i64) -> Self {
+        let mut segments = Vec::new();
+        if !clip.frames.is_empty() && start_ms < end_ms {
+            let fps = i64::from(clip.fps.max(1));
+            let mut recordings = synthetic_recordings(channel);
+            recordings.dedup_by(|a, b| {
+                a.file_path == b.file_path && a.start_ms == b.start_ms && a.end_ms == b.end_ms
+            });
+            for recording in recordings {
+                if recording.start_ms >= end_ms || recording.end_ms <= start_ms {
+                    continue;
+                }
+                let segment_start = start_ms.max(recording.start_ms);
+                let segment_end = end_ms.min(recording.end_ms);
+                let requested_first =
+                    ((segment_start - recording.start_ms) * fps / 1000).max(0) as usize;
+                let end_frame =
+                    (((segment_end - recording.start_ms) * fps + 999) / 1000).max(0) as usize;
+                let mut first_frame = requested_first;
+                // Include the preceding keyframe when a seek lands between keyframes.
+                for _ in 0..clip.frames.len() {
+                    if first_frame == 0
+                        || frame_is_keyframe(clip, &clip.frames[first_frame % clip.frames.len()])
+                    {
+                        break;
+                    }
+                    first_frame -= 1;
+                }
+                let frame_count = end_frame.saturating_sub(first_frame).max(1);
+                segments.push(PlaybackSegment { recording, first_frame, frame_count });
+            }
+        }
+        let origin_ms = segments.first().map_or(start_ms, |segment| segment.recording.start_ms);
+        Self { origin_ms, segments }
+    }
+
+    fn total_frames(&self) -> usize {
+        self.segments.iter().map(|segment| segment.frame_count).sum()
+    }
+
+    fn rtp_timestamp(&self, base: u32, segment_index: usize, frame_index: usize, fps: u32) -> u32 {
+        let segment = &self.segments[segment_index];
+        let recording_offset = segment.recording.start_ms - self.origin_ms;
+        let ticks = i128::from(recording_offset) * 90
+            + frame_index as i128 * 90_000 / i128::from(fps.max(1));
+        base.wrapping_add(ticks as u32)
+    }
+
+    fn first_rtp_timestamp(&self, base: u32, fps: u32) -> u32 {
+        self.segments
+            .first()
+            .map_or(base, |segment| self.rtp_timestamp(base, 0, segment.first_frame, fps))
+    }
+}
+
+struct PlaybackGuard {
+    stats: Arc<Stats>,
+}
+
+impl Drop for PlaybackGuard {
+    fn drop(&mut self) {
+        self.stats.active_playbacks.fetch_sub(1, Ordering::Relaxed);
+    }
+}
+
+fn acquire_playback(sim: &Sim) -> Option<PlaybackGuard> {
+    let limit = sim.max_playbacks.unwrap_or(usize::MAX);
+    sim.stats
+        .active_playbacks
+        .try_update(Ordering::AcqRel, Ordering::Acquire, |active| {
+            (active < limit).then_some(active + 1)
+        })
+        .ok()?;
+    Some(PlaybackGuard { stats: sim.stats.clone() })
+}
+
+fn is_playback_uri(uri: &str) -> bool {
+    uri.split('?').next().unwrap_or_default().ends_with("/cam/playback")
+}
+
+fn playback_url_range(uri: &str) -> Option<(i64, i64)> {
+    let start = query_value(uri, "starttime").and_then(|value| parse_local_ms(&value))?;
+    let end = query_value(uri, "endtime").and_then(|value| parse_local_ms(&value))?;
+    Some((start, end))
+}
+
+const PLAYBACK_RTP_BASE: u32 = 0x1234_5678;
+
 async fn handle_rtsp_connection(sim: Sim, auth: AuthServer, mut tcp: TcpStream) -> io::Result<()> {
     let mut video_track: Option<RtpTrack> = None;
     let mut audio_track: Option<RtpTrack> = None;
@@ -1053,6 +1591,11 @@ async fn handle_rtsp_connection(sim: Sim, auth: AuthServer, mut tcp: TcpStream) 
     let mut channel = 1u16;
     let session = "simsession1";
     let mut playing = false;
+    let mut playback = false;
+    let mut url_range = None;
+    let mut playback_plan = None;
+    let mut playback_cseq = 0u8;
+    let mut _playback_guard: Option<PlaybackGuard> = None;
     while !playing {
         let Some(request) = read_rtsp_request(&mut tcp).await? else { return Ok(()) };
         sim.stats.rtsp_requests.fetch_add(1, Ordering::Relaxed);
@@ -1062,6 +1605,8 @@ async fn handle_rtsp_connection(sim: Sim, auth: AuthServer, mut tcp: TcpStream) 
         match request.method.as_str() {
             "DESCRIBE" => {
                 sim.stats.rtsp_describes.fetch_add(1, Ordering::Relaxed);
+                playback = is_playback_uri(&request.uri);
+                url_range = playback.then(|| playback_url_range(&request.uri)).flatten();
                 channel = query_value(&request.uri, "channel")
                     .and_then(|v| v.parse::<u16>().ok())
                     .unwrap_or(1);
@@ -1076,8 +1621,12 @@ async fn handle_rtsp_connection(sim: Sim, auth: AuthServer, mut tcp: TcpStream) 
                         .await?;
                     continue;
                 }
-                clip = if subtype == 0 { sim.video.clone() } else { sim.sub_video.clone() };
-                let sdp = build_sdp(&sim, &clip);
+                clip = if playback || subtype == 0 {
+                    sim.video.clone()
+                } else {
+                    sim.sub_video.clone()
+                };
+                let sdp = build_sdp(&sim, &clip, playback);
                 write_rtsp_response(
                     &mut tcp,
                     200,
@@ -1116,6 +1665,84 @@ async fn handle_rtsp_connection(sim: Sim, auth: AuthServer, mut tcp: TcpStream) 
                     b"",
                 )
                 .await?;
+            }
+            "PLAY" if playback => {
+                let from_url = playback_url_range(&request.uri).or(url_range);
+                let clock = request.header("Range").and_then(parse_clock_range);
+                let range = match (clock, from_url) {
+                    (Some((start, clock_end)), url) => {
+                        let Some(end) = clock_end.or_else(|| url.map(|(_, end)| end)) else {
+                            write_rtsp_response(
+                                &mut tcp,
+                                400,
+                                "Bad Request",
+                                &request.cseq,
+                                &[],
+                                b"",
+                            )
+                            .await?;
+                            continue;
+                        };
+                        (start, end)
+                    }
+                    (None, Some(url)) => url,
+                    _ => {
+                        write_rtsp_response(&mut tcp, 400, "Bad Request", &request.cseq, &[], b"")
+                            .await?;
+                        continue;
+                    }
+                };
+                let (start, end) = range;
+                let plan = PlaybackPlan::new(channel, &clip, start, end);
+                if start >= end || plan.total_frames() == 0 {
+                    write_rtsp_response(&mut tcp, 404, "Not Found", &request.cseq, &[], b"")
+                        .await?;
+                    continue;
+                }
+                let Some(guard) = acquire_playback(&sim) else {
+                    write_rtsp_response(
+                        &mut tcp,
+                        503,
+                        "Service Unavailable",
+                        &request.cseq,
+                        &[],
+                        b"",
+                    )
+                    .await?;
+                    continue;
+                };
+                _playback_guard = Some(guard);
+                let initial_timestamp = plan.first_rtp_timestamp(PLAYBACK_RTP_BASE, clip.fps);
+                let track = video_track.get_or_insert(RtpTrack {
+                    channel: 0,
+                    seq: 1,
+                    timestamp: initial_timestamp,
+                    ssrc: 0x11111111,
+                });
+                track.timestamp = initial_timestamp;
+                playback_cseq = request.cseq.parse::<u32>().unwrap_or(0) as u8;
+                let mut headers = vec![("Session".into(), format!("{session};timeout=60"))];
+                if clock.is_some() && !sim.playback_no_clock {
+                    headers.push((
+                        "Range".into(),
+                        format!("clock={}-{}", format_clock(start), format_clock(end)),
+                    ));
+                    headers.push((
+                        "RTP-Info".into(),
+                        format!(
+                            "url={};seq={};rtptime={}",
+                            request.uri, track.seq, track.timestamp
+                        ),
+                    ));
+                } else {
+                    headers.push((
+                        "Range".into(),
+                        format!("npt=0.000-{:.3}", (end - start) as f64 / 1000.0),
+                    ));
+                }
+                write_rtsp_response(&mut tcp, 200, "OK", &request.cseq, &headers, b"").await?;
+                playback_plan = Some(plan);
+                playing = true;
             }
             "PLAY" => {
                 write_rtsp_response(
@@ -1161,6 +1788,32 @@ async fn handle_rtsp_connection(sim: Sim, auth: AuthServer, mut tcp: TcpStream) 
             }
         }
     }
+    if playback {
+        let plan = playback_plan.expect("playback PLAY builds a plan");
+        let video_track = video_track.unwrap_or(RtpTrack {
+            channel: 0,
+            seq: 1,
+            timestamp: plan.first_rtp_timestamp(PLAYBACK_RTP_BASE, clip.fps),
+            ssrc: 0x11111111,
+        });
+        let audio_track =
+            (sim.audio != SimAudio::None).then_some(audio_track.unwrap_or(RtpTrack {
+                channel: 2,
+                seq: 1,
+                timestamp: 0,
+                ssrc: 0x22222222,
+            }));
+        return stream_playback(
+            sim,
+            clip,
+            tcp,
+            session.to_owned(),
+            (video_track, audio_track),
+            plan,
+            playback_cseq,
+        )
+        .await;
+    }
     let video_track =
         video_track.unwrap_or(RtpTrack { channel: 0, seq: 1, timestamp: 0, ssrc: 0x11111111 });
     let audio_track = (sim.audio != SimAudio::None).then_some(audio_track.unwrap_or(RtpTrack {
@@ -1172,7 +1825,7 @@ async fn handle_rtsp_connection(sim: Sim, auth: AuthServer, mut tcp: TcpStream) 
     stream_rtp(sim, clip, channel, tcp, session.to_owned(), video_track, audio_track).await
 }
 
-fn build_sdp(sim: &Sim, clip: &SimClip) -> String {
+fn build_sdp(sim: &Sim, clip: &SimClip, playback: bool) -> String {
     let (video_pt, video_name) = match clip.codec {
         SimCodec::H264 => (96, "H264"),
         SimCodec::H265 => (98, "H265"),
@@ -1183,6 +1836,9 @@ m=video 0 RTP/AVP {video_pt}\r\n\
 a=rtpmap:{video_pt} {video_name}/90000\r\n\
 a=control:trackID=0\r\n"
     );
+    if playback {
+        sdp.push_str(&format!("a=framerate:{}\r\n", clip.fps.max(1)));
+    }
     match sim.audio {
         SimAudio::None => {}
         SimAudio::PcmAlaw => {
@@ -1193,6 +1849,174 @@ a=control:trackID=0\r\n"
         }
     }
     sdp
+}
+
+#[derive(Debug, Clone, Copy)]
+struct ReplayExtension {
+    ntp: u64,
+    keyframe: bool,
+    last: bool,
+    cseq: u8,
+}
+
+fn ntp_timestamp(recording_start_ms: i64, frame_index: usize, fps: u32) -> u64 {
+    let nanos = i128::from(recording_start_ms) * 1_000_000
+        + frame_index as i128 * 1_000_000_000 / i128::from(fps.max(1));
+    let seconds = nanos.div_euclid(1_000_000_000) + i128::from(NTP_UNIX_EPOCH_OFFSET);
+    let fraction_nanos = nanos.rem_euclid(1_000_000_000);
+    let fraction = (fraction_nanos << 32) / 1_000_000_000;
+    ((seconds as u64) << 32) | fraction as u64
+}
+
+fn add_replay_extension(packet: &mut Vec<u8>, replay: ReplayExtension) {
+    let header_len = 12 + usize::from(packet[0] & 0x0f) * 4;
+    packet[0] |= 0x10;
+    let mut extension = Vec::with_capacity(16);
+    extension.extend_from_slice(&0xABACu16.to_be_bytes());
+    extension.extend_from_slice(&3u16.to_be_bytes());
+    extension.extend_from_slice(&replay.ntp.to_be_bytes());
+    let mut flags = 0u8;
+    if replay.keyframe {
+        flags |= 0x80; // C
+    }
+    if replay.last {
+        flags |= 0x40 | 0x10; // E and T
+    }
+    extension.push(flags);
+    extension.push(replay.cseq);
+    extension.extend_from_slice(&[0, 0]);
+    packet.splice(header_len..header_len, extension);
+}
+
+fn playback_video_packets(
+    clip: &SimClip,
+    frame: &[u8],
+    track: &mut RtpTrack,
+    replay: Option<ReplayExtension>,
+) -> Vec<Vec<u8>> {
+    let mut packets = video_packets(clip, frame, track);
+    if let (Some(replay), Some(first)) = (replay, packets.first_mut()) {
+        add_replay_extension(first, replay);
+    }
+    packets
+}
+
+fn frame_is_keyframe(clip: &SimClip, frame: &[u8]) -> bool {
+    split_annexb(frame).into_iter().any(|nal| {
+        let Some(header) = nal.first() else { return false };
+        match clip.codec {
+            SimCodec::H264 => header & 0x1f == 5,
+            SimCodec::H265 => matches!((header >> 1) & 0x3f, 16..=21),
+        }
+    })
+}
+
+async fn stream_playback(
+    sim: Sim,
+    clip: Arc<SimClip>,
+    tcp: TcpStream,
+    session: String,
+    tracks: (RtpTrack, Option<RtpTrack>),
+    plan: PlaybackPlan,
+    cseq: u8,
+) -> io::Result<()> {
+    let (mut video, mut audio) = tracks;
+    let (read_half, write_half) = tcp.into_split();
+    let write_half = Arc::new(tokio::sync::Mutex::new(write_half));
+    let stop = Arc::new(AtomicBool::new(false));
+    let reader = {
+        let write_half = write_half.clone();
+        let stop = stop.clone();
+        let session = session.clone();
+        tokio::spawn(async move {
+            let mut read_half = read_half;
+            loop {
+                let request = match read_rtsp_request_half(&mut read_half).await {
+                    Ok(Some(request)) => request,
+                    Ok(None) | Err(_) => break,
+                };
+                let mut write = write_half.lock().await;
+                let out = format!(
+                    "RTSP/1.0 200 OK\r\nCSeq: {}\r\nSession: {session}\r\n\r\n",
+                    request.cseq
+                );
+                if request.method == "TEARDOWN" {
+                    stop.store(true, Ordering::Relaxed);
+                }
+                if write.write_all(out.as_bytes()).await.is_err() {
+                    break;
+                }
+            }
+        })
+    };
+
+    let fps = clip.fps.max(1);
+    let frame_interval = Duration::from_secs(1) / fps;
+    let total_frames = plan.total_frames();
+    let mut global_frame = 0usize;
+    let mut audio_sample = 0u32;
+    let mut audio_due = 0u32;
+    'outer: for (segment_index, segment) in plan.segments.iter().enumerate() {
+        for frame_index in segment.first_frame..segment.first_frame + segment.frame_count {
+            if stop.load(Ordering::Relaxed) {
+                break 'outer;
+            }
+            let frame = &clip.frames[frame_index % clip.frames.len()];
+            let last = global_frame + 1 == total_frames;
+            let replay = (!sim.playback_no_clock).then_some(ReplayExtension {
+                ntp: ntp_timestamp(segment.recording.start_ms, frame_index, fps),
+                keyframe: frame_is_keyframe(&clip, frame),
+                last,
+                cseq,
+            });
+            video.timestamp =
+                plan.rtp_timestamp(PLAYBACK_RTP_BASE, segment_index, frame_index, fps);
+            let packets = playback_video_packets(&clip, frame, &mut video, replay);
+            for packet in packets {
+                if stop.load(Ordering::Relaxed) {
+                    break 'outer;
+                }
+                let mut out = Vec::with_capacity(4 + packet.len());
+                out.push(b'$');
+                out.push(video.channel);
+                out.extend_from_slice(&(packet.len() as u16).to_be_bytes());
+                out.extend_from_slice(&packet);
+                let mut write = write_half.lock().await;
+                if write.write_all(&out).await.is_err() {
+                    break 'outer;
+                }
+            }
+            audio_due += 8000 / fps;
+            if let Some(track) = audio.as_mut() {
+                while audio_due >= 320 {
+                    audio_due -= 320;
+                    let samples = tone(&mut audio_sample, 220.0, sim.audio, 320);
+                    let payload_type = match sim.audio {
+                        SimAudio::PcmAlaw => 8,
+                        SimAudio::PcmMulaw => 0,
+                        SimAudio::None => 8,
+                    };
+                    let packet = audio_packet(track, payload_type, &samples, false);
+                    let mut out = Vec::with_capacity(4 + packet.len());
+                    out.push(b'$');
+                    out.push(track.channel);
+                    out.extend_from_slice(&(packet.len() as u16).to_be_bytes());
+                    out.extend_from_slice(&packet);
+                    let mut write = write_half.lock().await;
+                    if write.write_all(&out).await.is_err() {
+                        break 'outer;
+                    }
+                }
+            }
+            global_frame += 1;
+            if sim.playback_realtime && global_frame < total_frames {
+                sleep(frame_interval).await;
+            }
+        }
+    }
+    stop.store(true, Ordering::Relaxed);
+    reader.abort();
+    Ok(())
 }
 
 async fn stream_rtp(
@@ -1764,4 +2588,199 @@ pub async fn listener() -> Result<(SocketAddr, TcpListener)> {
 pub async fn discovery_socket() -> Result<UdpSocket> {
     let socket = UdpSocket::bind((Ipv4Addr::LOCALHOST, 0)).await?;
     Ok(socket)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn query_decodes_percent_encoding_and_plus() {
+        assert_eq!(
+            percent_decode("2026-01-01+08%3A00%3A00").as_deref(),
+            Some("2026-01-01 08:00:00")
+        );
+        assert_eq!(percent_decode("bad%2"), None);
+        assert_eq!(percent_decode("bad%XZ"), None);
+        let target = "/cgi-bin/mediaFileFind.cgi?action=findFile&\
+                      condition.StartTime=2026-01-01%2008%3A00%3A00&\
+                      condition.Types%5B0%5D=dav";
+        assert_eq!(
+            query_value(target, "condition.StartTime").as_deref(),
+            Some("2026-01-01 08:00:00")
+        );
+        assert_eq!(query_value(target, "condition.Types[0]").as_deref(), Some("dav"));
+    }
+
+    #[test]
+    fn local_and_clock_times_use_their_own_epochs() {
+        let local = parse_local_ms("1970-01-01 00:00:00").unwrap();
+        assert_eq!(local, 10_800_000);
+        assert_eq!(format_local(local), "1970-01-01 00:00:00");
+        assert_eq!(parse_clock_instant("19700101T000000.250Z"), Some(250));
+        assert_eq!(format_clock(250), "19700101T000000.250Z");
+        assert_eq!(
+            parse_clock_range("clock=19700101T000000Z-19700101T000004Z"),
+            Some((0, Some(4000)))
+        );
+        let crossing = synthetic_recordings(1).pop().unwrap();
+        assert_eq!(format_local(crossing.start_ms), "2026-01-02 09:00:00");
+        let crossing = &synthetic_recordings(1)[5];
+        assert_eq!(format_local(crossing.start_ms), "2026-01-01 23:59:58");
+        assert_eq!(format_local(crossing.end_ms), "2026-01-02 00:00:02");
+    }
+
+    #[test]
+    fn finder_paginates_and_cleanup_is_idempotent() {
+        let sim = Sim::nvr(2);
+        let created =
+            media_file_find(&sim, "/cgi-bin/mediaFileFind.cgi?action=factory.create").unwrap();
+        let object = created.trim().strip_prefix("result=").unwrap();
+        assert_eq!(sim.stats.active_finders.load(Ordering::Relaxed), 1);
+        let find = format!(
+            "/cgi-bin/mediaFileFind.cgi?action=findFile&object={object}&\
+             condition.Channel=1&condition.StartTime=2026-01-01%2000%3A00%3A00&\
+             condition.EndTime=2026-01-03%2000%3A00%3A00&\
+             condition.Types[0]=dav&condition.VideoStream=Main"
+        );
+        assert_eq!(media_file_find(&sim, &find).unwrap(), "OK\r\n");
+        let mut pages = Vec::new();
+        for _ in 0..6 {
+            let page = media_file_find(
+                &sim,
+                &format!(
+                    "/cgi-bin/mediaFileFind.cgi?action=findNextFile&object={object}&count=100"
+                ),
+            )
+            .unwrap();
+            let found = page
+                .lines()
+                .next()
+                .and_then(|line| line.strip_prefix("found="))
+                .unwrap()
+                .parse::<usize>()
+                .unwrap();
+            pages.push(found);
+            if found == 0 {
+                break;
+            }
+        }
+        assert_eq!(pages, [2, 1, 2, 2, 0]);
+        assert_eq!(sim.stats.active_finders.load(Ordering::Relaxed), 1);
+        for action in ["close", "destroy"] {
+            assert_eq!(
+                media_file_find(
+                    &sim,
+                    &format!("/cgi-bin/mediaFileFind.cgi?action={action}&object={object}")
+                )
+                .unwrap(),
+                "OK\r\n"
+            );
+            assert_eq!(sim.stats.active_finders.load(Ordering::Relaxed), 0);
+        }
+    }
+
+    #[test]
+    fn finder_validates_conditions_and_respects_overlap() {
+        let sim = Sim::nvr(2);
+        let created =
+            media_file_find(&sim, "/cgi-bin/mediaFileFind.cgi?action=factory.create").unwrap();
+        let object = created.trim().strip_prefix("result=").unwrap();
+        let invalid = format!(
+            "/cgi-bin/mediaFileFind.cgi?action=findFile&object={object}&\
+             condition.Channel=0&condition.StartTime=2026-01-01%2000%3A00%3A00&\
+             condition.EndTime=2026-01-03%2000%3A00%3A00&\
+             condition.Types[0]=dav&condition.VideoStream=Main"
+        );
+        assert!(media_file_find(&sim, &invalid).is_err());
+        let find = format!(
+            "/cgi-bin/mediaFileFind.cgi?action=findFile&object={object}&\
+             condition.Channel=1&condition.StartTime=2026-01-02%2000%3A00%3A00&\
+             condition.EndTime=2026-01-03%2000%3A00%3A00&\
+             condition.Types[0]=dav&condition.VideoStream=Main"
+        );
+        media_file_find(&sim, &find).unwrap();
+        let first = media_file_find(
+            &sim,
+            &format!("/cgi-bin/mediaFileFind.cgi?action=findNextFile&object={object}&count=2"),
+        )
+        .unwrap();
+        assert!(first.starts_with("found=2\r\n"));
+        assert!(first.contains("2026-01-01 23:59:58"));
+        assert!(first.contains("2026-01-02 00:00:02"));
+        assert!(first.contains("2026-01-02 09:00:00"));
+        assert!(!first.contains("2026-01-01 08:00:00"));
+        media_file_find(
+            &sim,
+            &format!("/cgi-bin/mediaFileFind.cgi?action=destroy&object={object}"),
+        )
+        .unwrap();
+    }
+
+    #[test]
+    fn playback_plan_is_finite_and_ignores_duplicate_catalog_entries() {
+        let frame = vec![0, 0, 0, 1, 0x65, 0x88];
+        let clip = SimClip { codec: SimCodec::H264, frames: vec![frame], fps: 15 };
+        let start = parse_local_ms("2026-01-01 08:05:00").unwrap();
+        let end = parse_local_ms("2026-01-01 08:05:04").unwrap();
+        let plan = PlaybackPlan::new(1, &clip, start, end);
+        assert_eq!(plan.segments.len(), 1);
+        assert_eq!(plan.total_frames(), 60);
+        assert_eq!(plan.first_rtp_timestamp(PLAYBACK_RTP_BASE, 15), PLAYBACK_RTP_BASE);
+
+        let start = parse_local_ms("2026-01-01 00:00:00").unwrap();
+        let end = parse_local_ms("2026-01-03 00:00:00").unwrap();
+        let plan = PlaybackPlan::new(1, &clip, start, end);
+        assert_eq!(plan.segments.len(), 6);
+        assert_eq!(plan.total_frames(), 6 * 60);
+    }
+
+    #[test]
+    fn playback_limit_releases_the_slot_on_drop() {
+        let sim = Sim { max_playbacks: Some(1), ..Default::default() };
+        let guard = acquire_playback(&sim).unwrap();
+        assert_eq!(sim.stats.active_playbacks.load(Ordering::Relaxed), 1);
+        assert!(acquire_playback(&sim).is_none());
+        drop(guard);
+        assert_eq!(sim.stats.active_playbacks.load(Ordering::Relaxed), 0);
+        assert!(acquire_playback(&sim).is_some());
+    }
+
+    #[test]
+    fn replay_extension_has_ntp_flags_and_only_marks_the_first_packet() {
+        let frame = vec![
+            0, 0, 0, 1, 0x09, 0x10, // AUD
+            0, 0, 0, 1, 0x65, 0x88, // H.264 IDR
+            0, 0, 0, 1, 0x06, 0x01, // SEI
+        ];
+        let clip = SimClip { codec: SimCodec::H264, frames: vec![frame.clone()], fps: 15 };
+        let mut track = RtpTrack { channel: 0, seq: 7, timestamp: 9000, ssrc: 0x11111111 };
+        let ntp = ntp_timestamp(0, 15, 15);
+        assert_eq!(ntp >> 32, 2_208_988_801);
+        assert_eq!(ntp_timestamp(500, 0, 15) & 0xffff_ffff, 0x8000_0000);
+        let packets = playback_video_packets(
+            &clip,
+            &frame,
+            &mut track,
+            Some(ReplayExtension { ntp, keyframe: true, last: true, cseq: 0x7b }),
+        );
+        assert_eq!(packets.len(), 3);
+        let first = &packets[0];
+        assert_ne!(first[0] & 0x10, 0);
+        assert_eq!(u16::from_be_bytes([first[12], first[13]]), 0xABAC);
+        assert_eq!(u16::from_be_bytes([first[14], first[15]]), 3);
+        let extension = &first[16..28];
+        assert_eq!(u64::from_be_bytes(extension[0..8].try_into().unwrap()), ntp);
+        assert_eq!(extension[8], 0x80 | 0x40 | 0x10);
+        assert_eq!(extension[9], 0x7b);
+        assert_eq!(&extension[10..12], &[0, 0]);
+        assert_eq!(first[28], 0x09);
+        assert!(packets[1..].iter().all(|packet| packet[0] & 0x10 == 0));
+        assert_eq!(track.seq, 10);
+        assert_eq!(track.timestamp, 15_000);
+
+        let mut live_track = RtpTrack { channel: 0, seq: 1, timestamp: 0, ssrc: 0x11111111 };
+        let live = video_packets(&clip, &frame, &mut live_track);
+        assert!(live.iter().all(|packet| packet[0] & 0x10 == 0));
+    }
 }

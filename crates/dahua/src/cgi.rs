@@ -4,11 +4,29 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use crate::auth::Credentials;
 use crate::http::{HttpClient, HttpStream, encode_query_value};
+use crate::time::{DateTime, TimeZone};
 use crate::{Error, Result};
 
 pub struct Cgi {
     http: HttpClient,
 }
+
+/// A recording returned by `mediaFileFind`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct MediaFile {
+    pub start: DateTime,
+    pub end: DateTime,
+    pub path: String,
+    pub events: Vec<String>,
+    pub flags: Vec<String>,
+    /// The device's `Duration` value, without interpreting `Length` as bytes.
+    pub duration: Option<u64>,
+}
+
+const MEDIA_PAGE_SIZE: usize = 100;
+const MAX_MEDIA_PAGES: usize = 1_000;
+const MAX_MEDIA_RECORDS: usize = 100_000;
+const MAX_FACTORY_OBJECT_LENGTH: usize = 128;
 
 impl Cgi {
     pub fn new(host: impl Into<String>, port: u16, credentials: Credentials) -> Self {
@@ -98,6 +116,88 @@ impl Cgi {
     pub async fn get_config(&self, name: &str) -> Result<String> {
         let name = encode_query_value(name);
         self.get("configManager", &format!("action=getConfig&name={name}")).await
+    }
+
+    /// Reads the recorder's fixed UTC offset and its DST switch.
+    ///
+    /// Missing or unrecognised values are represented by `None`; authentication
+    /// and transport errors are still returned to the caller.
+    pub async fn time_zone(&self) -> Result<TimeZone> {
+        let ntp = self.get_config("NTP").await?;
+        let locales = self.get_config("Locales").await?;
+        Ok(parse_time_zone(&ntp, &locales))
+    }
+
+    /// Finds dav recordings on a one-based CGI channel.
+    ///
+    /// The finder is closed and destroyed after both successful and failed
+    /// searches.  Cleanup errors do not hide the original search error.
+    pub async fn media_files(
+        &self,
+        channel: u16,
+        from: DateTime,
+        to: DateTime,
+    ) -> Result<Vec<MediaFile>> {
+        let created = self.get("mediaFileFind", "action=factory.create").await?;
+        let object = parse_factory_object(&created)?;
+        let result = self.find_media_files(&object, channel, from, to).await;
+
+        // Do not use `?` here: destroy must be attempted even when close fails.
+        let close = self.media_file_action("close", &object).await;
+        let destroy = self.media_file_action("destroy", &object).await;
+        match result {
+            Err(error) => Err(error),
+            Ok(files) => {
+                close?;
+                destroy?;
+                Ok(files)
+            }
+        }
+    }
+
+    async fn find_media_files(
+        &self,
+        object: &str,
+        channel: u16,
+        from: DateTime,
+        to: DateTime,
+    ) -> Result<Vec<MediaFile>> {
+        let query = format!(
+            "action=findFile&object={}&condition.Channel={channel}&condition.StartTime={}&condition.EndTime={}&condition.Types[0]=dav&condition.VideoStream=Main",
+            encode_query_value(object),
+            encode_query_value(&from.to_cgi_string()),
+            encode_query_value(&to.to_cgi_string()),
+        );
+        let text = self.get("mediaFileFind", &query).await?;
+        ensure_ok(&text, "findFile")?;
+
+        let object = encode_query_value(object);
+        let mut files = Vec::new();
+        let mut records = 0usize;
+        for _ in 0..MAX_MEDIA_PAGES {
+            let query = format!("action=findNextFile&object={object}&count={MEDIA_PAGE_SIZE}");
+            let text = self.get("mediaFileFind", &query).await?;
+            let page = parse_media_page(&text)?;
+            if page.found == 0 {
+                sort_and_dedup_media(&mut files);
+                return Ok(files);
+            }
+            records = records
+                .checked_add(page.files.len())
+                .ok_or_else(|| Error::Protocol("mediaFileFind record count overflow".into()))?;
+            if records > MAX_MEDIA_RECORDS {
+                return Err(Error::Protocol("too many mediaFileFind records".into()));
+            }
+            files.extend(page.files);
+            // A short page is not an end marker; only found=0 terminates the search.
+        }
+        Err(Error::Protocol("too many mediaFileFind pages".into()))
+    }
+
+    async fn media_file_action(&self, action: &str, object: &str) -> Result<()> {
+        let query = format!("action={action}&object={}", encode_query_value(object));
+        let text = self.get("mediaFileFind", &query).await?;
+        ensure_ok(&text, action)
     }
 
     pub async fn rtsp_port(&self) -> Result<Option<u16>> {
@@ -192,6 +292,184 @@ impl Cgi {
     pub async fn open_stream(&self, path: &str) -> Result<HttpStream> {
         self.http.stream(path).await
     }
+}
+
+/// Parses the two configuration responses used by [`Cgi::time_zone`].
+pub fn parse_time_zone(ntp: &str, locales: &str) -> TimeZone {
+    let offset_seconds = first_value(ntp, &["table.NTP.TimeZone", "NTP.TimeZone"])
+        .and_then(|value| value.trim().parse::<i32>().ok())
+        .and_then(ntp_offset);
+    let dst_enabled = first_value(locales, &["table.Locales.DSTEnable", "Locales.DSTEnable"])
+        .and_then(|value| parse_bool(&value));
+    TimeZone { offset_seconds, dst_enabled }
+}
+
+fn parse_bool(value: &str) -> Option<bool> {
+    match value.trim().to_ascii_lowercase().as_str() {
+        "true" | "1" => Some(true),
+        "false" | "0" => Some(false),
+        _ => None,
+    }
+}
+
+/// Offsets from the NTP time-zone index table.  The integration's recorder
+/// mapping uses index 32 for GMT-03:00; unknown indices remain unknown.
+fn ntp_offset(index: i32) -> Option<i32> {
+    const OFFSETS: [i32; 40] = [
+        0, 3_600, 7_200, 10_800, 12_600, 14_400, 16_200, 18_000, 19_800, 20_700, 21_600, 23_400,
+        25_200, 28_800, 32_400, 34_200, 36_000, 39_600, 43_200, 46_800, -3_600, -7_200, -10_800,
+        -12_600, -14_400, -18_000, -21_600, -25_200, -28_800, -32_400, -36_000, -39_600, -10_800,
+        -16_200, 37_800, 50_400, -34_200, 30_600, 31_500, 45_900,
+    ];
+    usize::try_from(index).ok().and_then(|index| OFFSETS.get(index)).copied()
+}
+
+fn parse_factory_object(text: &str) -> Result<String> {
+    let object = first_value(text, &["result"])
+        .filter(|value| {
+            !value.is_empty()
+                && value.len() <= MAX_FACTORY_OBJECT_LENGTH
+                && !value.chars().any(char::is_control)
+        })
+        .ok_or_else(|| {
+            Error::Protocol("mediaFileFind factory.create returned no object ID".into())
+        })?;
+    Ok(object)
+}
+
+fn ensure_ok(text: &str, operation: &str) -> Result<()> {
+    if text.trim().eq_ignore_ascii_case("OK") {
+        Ok(())
+    } else {
+        Err(Error::Protocol(format!("mediaFileFind {operation} did not return OK")))
+    }
+}
+
+#[derive(Debug)]
+struct MediaPage {
+    found: usize,
+    files: Vec<MediaFile>,
+}
+
+#[derive(Default)]
+struct MediaItemBuilder {
+    start: Option<DateTime>,
+    end: Option<DateTime>,
+    path: Option<String>,
+    events: BTreeMap<usize, String>,
+    flags: BTreeMap<usize, String>,
+    duration: Option<u64>,
+}
+
+impl MediaItemBuilder {
+    fn finish(self, index: usize) -> Result<MediaFile> {
+        let start = self.start.ok_or_else(|| {
+            Error::Protocol(format!("mediaFileFind item {index} has no valid StartTime"))
+        })?;
+        let end = self.end.ok_or_else(|| {
+            Error::Protocol(format!("mediaFileFind item {index} has no valid EndTime"))
+        })?;
+        let path = self.path.filter(|path| !path.is_empty()).ok_or_else(|| {
+            Error::Protocol(format!("mediaFileFind item {index} has no FilePath"))
+        })?;
+        Ok(MediaFile {
+            start,
+            end,
+            path,
+            events: self.events.into_values().collect(),
+            flags: self.flags.into_values().collect(),
+            duration: self.duration,
+        })
+    }
+}
+
+fn parse_media_page(text: &str) -> Result<MediaPage> {
+    let mut found = None;
+    let mut items: BTreeMap<usize, MediaItemBuilder> = BTreeMap::new();
+    for (key, value) in parse_pairs(text) {
+        let lower = key.to_ascii_lowercase();
+        if lower == "found" {
+            let count = value.parse::<usize>().map_err(|_| {
+                Error::Protocol("mediaFileFind returned an invalid found count".into())
+            })?;
+            if count > MEDIA_PAGE_SIZE {
+                return Err(Error::Protocol("mediaFileFind page exceeds count=100".into()));
+            }
+            found = Some(count);
+            continue;
+        }
+        let Some(rest) = lower.strip_prefix("items[") else { continue };
+        let Some((index, field)) = split_indexed_field(rest) else { continue };
+        if !items.contains_key(&index) && items.len() >= MEDIA_PAGE_SIZE {
+            return Err(Error::Protocol("too many items in mediaFileFind page".into()));
+        }
+        let item = items.entry(index).or_default();
+        if let Some(event) = array_index(field, "events") {
+            item.events.insert(event, value);
+            continue;
+        }
+        if let Some(flag) = array_index(field, "flags") {
+            item.flags.insert(flag, value);
+            continue;
+        }
+        match field {
+            "starttime" => {
+                item.start = Some(DateTime::parse(&value).ok_or_else(|| {
+                    Error::Protocol(format!("mediaFileFind item {index} has invalid StartTime"))
+                })?);
+            }
+            "endtime" => {
+                item.end = Some(DateTime::parse(&value).ok_or_else(|| {
+                    Error::Protocol(format!("mediaFileFind item {index} has invalid EndTime"))
+                })?);
+            }
+            "filepath" => item.path = Some(value),
+            "duration" => {
+                item.duration = Some(value.parse::<u64>().map_err(|_| {
+                    Error::Protocol(format!("mediaFileFind item {index} has invalid Duration"))
+                })?);
+            }
+            _ => {}
+        }
+    }
+
+    let found =
+        found.ok_or_else(|| Error::Protocol("mediaFileFind response has no found count".into()))?;
+    if found == 0 {
+        return Ok(MediaPage { found, files: Vec::new() });
+    }
+    if items.is_empty() {
+        return Err(Error::Protocol("mediaFileFind found files but returned no items".into()));
+    }
+    let mut files = Vec::with_capacity(items.len());
+    for (index, item) in items {
+        files.push(item.finish(index)?);
+    }
+    Ok(MediaPage { found, files })
+}
+
+/// Splits the part after `items[` into an index and a field name.
+fn split_indexed_field(text: &str) -> Option<(usize, &str)> {
+    let close = text.find(']')?;
+    let index = text[..close].parse::<usize>().ok()?;
+    let field = text[close + 1..].strip_prefix('.')?;
+    (!field.is_empty()).then_some((index, field))
+}
+
+fn array_index(field: &str, name: &str) -> Option<usize> {
+    let rest = field.strip_prefix(name)?.strip_prefix('[')?;
+    let close = rest.find(']')?;
+    if close + 1 != rest.len() {
+        return None;
+    }
+    rest[..close].parse::<usize>().ok()
+}
+
+fn sort_and_dedup_media(files: &mut Vec<MediaFile>) {
+    files.sort_by(|a, b| {
+        a.start.cmp(&b.start).then_with(|| a.end.cmp(&b.end)).then_with(|| a.path.cmp(&b.path))
+    });
+    files.dedup_by(|a, b| a.path == b.path && a.start == b.start && a.end == b.end);
 }
 
 fn check_status(response: &crate::http::Response) -> Result<()> {
@@ -359,6 +637,9 @@ pub fn parse_camera_num(info: &BTreeMap<String, String>) -> Option<u16> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::time::Duration;
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    use tokio::net::{TcpListener, TcpStream};
 
     #[test]
     fn parses_device_identity_values() {
@@ -406,5 +687,259 @@ mod tests {
         let info: BTreeMap<_, _> =
             parse_pairs("info.cameraNum=12\ninfo.deviceType=NVR").into_iter().collect();
         assert_eq!(parse_camera_num(&info), Some(12));
+    }
+
+    #[test]
+    fn parses_time_zone_without_guessing_unknown_values() {
+        let zone = parse_time_zone("table.NTP.TimeZone=13\n", "table.Locales.DSTEnable=false\n");
+        assert_eq!(zone.offset_seconds, Some(8 * 3_600));
+        assert_eq!(zone.dst_enabled, Some(false));
+        assert_eq!(
+            parse_time_zone("table.NTP.TimeZone=32\n", "table.Locales.DSTEnable=true\n")
+                .offset_seconds,
+            Some(-3 * 3_600)
+        );
+        assert_eq!(parse_time_zone("table.NTP.TimeZone=0\n", "").offset_seconds, Some(0));
+        let unknown =
+            parse_time_zone("table.NTP.TimeZone=999\n", "table.Locales.DSTEnable=perhaps\n");
+        assert_eq!(unknown.offset_seconds, None);
+        assert_eq!(unknown.dst_enabled, None);
+        assert_eq!(parse_time_zone("", "").offset_seconds, None);
+        assert_eq!(parse_time_zone("", "").dst_enabled, None);
+    }
+
+    #[test]
+    fn parses_sparse_media_items_and_ignores_length() {
+        let page = parse_media_page(concat!(
+            "found=2\n",
+            "items[7].StartTime=2024-1-2 3:4:5\n",
+            "items[7].EndTime=2024-1-2 4:5:6\n",
+            "items[7].FilePath=/mnt/dvr/a.dav\n",
+            "items[7].Events[2]=VideoMotion\n",
+            "items[7].Events[0]=AlarmLocal\n",
+            "items[7].Flags[4]=Manual\n",
+            "items[7].Flags[1]=Timing\n",
+            "items[7].Duration=3600\n",
+            "items[7].Length=999999\n",
+            "items[2].StartTime=2024-1-2 5:0:0\n",
+            "items[2].EndTime=2024-1-2 6:0:0\n",
+            "items[2].FilePath=/mnt/dvr/b.dav\n",
+        ))
+        .unwrap();
+        assert_eq!(page.found, 2);
+        assert_eq!(page.files.len(), 2);
+        let first = page.files.iter().find(|file| file.path == "/mnt/dvr/a.dav").unwrap();
+        assert_eq!(first.start, DateTime::parse("2024-1-2 3:4:5").unwrap());
+        assert_eq!(first.end, DateTime::parse("2024-1-2 4:5:6").unwrap());
+        assert_eq!(first.events, ["AlarmLocal", "VideoMotion"]);
+        assert_eq!(first.flags, ["Timing", "Manual"]);
+        assert_eq!(first.duration, Some(3_600));
+        let second = page.files.iter().find(|file| file.path == "/mnt/dvr/b.dav").unwrap();
+        assert!(second.events.is_empty());
+        assert!(second.flags.is_empty());
+        assert_eq!(second.duration, None);
+    }
+
+    #[test]
+    fn rejects_malformed_media_pages() {
+        for text in [
+            "found=1\n",
+            "items[0].StartTime=2024-1-1 0:0:0\n",
+            "found=nope\n",
+            "found=101\n",
+            "found=1\nitems[0].StartTime=bad\nitems[0].EndTime=2024-1-1 1:0:0\nitems[0].FilePath=/a\n",
+            "found=1\nitems[0].StartTime=2024-1-1 0:0:0\nitems[0].FilePath=/a\n",
+            "found=1\nitems[0].StartTime=2024-1-1 0:0:0\nitems[0].EndTime=2024-1-1 1:0:0\n",
+            "found=1\nitems[0].StartTime=2024-1-1 0:0:0\nitems[0].EndTime=2024-1-1 1:0:0\nitems[0].FilePath=/a\nitems[0].Duration=nope\n",
+        ] {
+            assert!(matches!(parse_media_page(text), Err(Error::Protocol(_))), "{text}");
+        }
+        assert_eq!(parse_media_page("found=0\n").unwrap().files.len(), 0);
+    }
+
+    fn media(start: &str, end: &str, path: &str) -> MediaFile {
+        MediaFile {
+            start: DateTime::parse(start).unwrap(),
+            end: DateTime::parse(end).unwrap(),
+            path: path.into(),
+            events: Vec::new(),
+            flags: Vec::new(),
+            duration: None,
+        }
+    }
+
+    #[test]
+    fn sorts_and_deduplicates_media_by_path_and_times() {
+        let mut files = vec![
+            media("2024-1-2 4:0:0", "2024-1-2 5:0:0", "/b"),
+            media("2024-1-2 3:0:0", "2024-1-2 4:0:0", "/a"),
+            media("2024-1-2 4:0:0", "2024-1-2 5:0:0", "/b"),
+        ];
+        sort_and_dedup_media(&mut files);
+        assert_eq!(files.len(), 2);
+        assert_eq!(files[0].path, "/a");
+        assert_eq!(files[1].path, "/b");
+    }
+
+    #[test]
+    fn factory_errors_do_not_echo_the_object_id() {
+        let too_long = "x".repeat(MAX_FACTORY_OBJECT_LENGTH + 1);
+        let error = parse_factory_object(&format!("result={too_long}\n")).unwrap_err();
+        assert!(!format!("{error:?}").contains(&too_long));
+        assert!(parse_factory_object("result=abc\n").is_ok());
+        assert!(parse_factory_object("result=\n").is_err());
+    }
+
+    #[test]
+    fn http_auth_and_permission_errors_stay_distinct() {
+        let response = |status| crate::http::Response {
+            status,
+            reason: String::new(),
+            headers: Vec::new(),
+            body: Vec::new(),
+        };
+        assert!(matches!(check_status(&response(401)), Err(Error::Auth)));
+        assert!(matches!(check_status(&response(403)), Err(Error::Forbidden)));
+    }
+
+    async fn read_request(stream: &mut TcpStream) -> String {
+        let mut bytes = Vec::new();
+        let mut buffer = [0u8; 1024];
+        loop {
+            let read = stream.read(&mut buffer).await.unwrap();
+            if read == 0 {
+                break;
+            }
+            bytes.extend_from_slice(&buffer[..read]);
+            if bytes.windows(4).any(|window| window == b"\r\n\r\n") {
+                break;
+            }
+        }
+        String::from_utf8_lossy(&bytes).into_owned()
+    }
+
+    async fn write_response(stream: &mut TcpStream, status: u16, body: String) {
+        let reason = if status == 200 { "OK" } else { "Error" };
+        let response = format!(
+            "HTTP/1.1 {status} {reason}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+            body.len()
+        );
+        stream.write_all(response.as_bytes()).await.unwrap();
+        stream.shutdown().await.unwrap();
+    }
+
+    fn fake_server(
+        listener: TcpListener,
+        request_count: usize,
+        handler: impl Fn(usize, &str) -> (u16, String) + Send + 'static,
+    ) -> tokio::task::JoinHandle<Vec<String>> {
+        tokio::spawn(async move {
+            let mut requests = Vec::with_capacity(request_count);
+            for index in 0..request_count {
+                let (mut stream, _) = listener.accept().await.unwrap();
+                let request = read_request(&mut stream).await;
+                let (status, body) = handler(index, &request);
+                write_response(&mut stream, status, body).await;
+                requests.push(request);
+            }
+            requests
+        })
+    }
+
+    #[tokio::test]
+    async fn media_files_reads_short_pages_sorts_dedups_and_cleans_up() {
+        let listener = TcpListener::bind(("127.0.0.1", 0)).await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let server = fake_server(listener, 7, |index, _| {
+            let body = match index {
+                0 => "result=08137\n".into(),
+                1 => "OK\n".into(),
+                2 => concat!(
+                    "found=2\n",
+                    "items[4].StartTime=2024-1-2 4:0:0\n",
+                    "items[4].EndTime=2024-1-2 5:0:0\n",
+                    "items[4].FilePath=/mnt/b.dav\n",
+                    "items[4].Events[1]=VideoMotion\n",
+                    "items[4].Events[0]=AlarmLocal\n",
+                    "items[4].Flags[2]=Timing\n",
+                    "items[4].Duration=3600\n",
+                    "items[1].StartTime=2024-1-2 3:0:0\n",
+                    "items[1].EndTime=2024-1-2 3:30:0\n",
+                    "items[1].FilePath=/mnt/a.dav\n",
+                )
+                .into(),
+                3 => concat!(
+                    "found=1\n",
+                    "items[0].StartTime=2024-1-2 4:0:0\n",
+                    "items[0].EndTime=2024-1-2 5:0:0\n",
+                    "items[0].FilePath=/mnt/b.dav\n",
+                )
+                .into(),
+                4 => "found=0\n".into(),
+                5 | 6 => "OK\n".into(),
+                _ => unreachable!(),
+            };
+            (200, body)
+        });
+        let cgi = Cgi::new("127.0.0.1", port, Credentials::default());
+        let files = cgi
+            .media_files(
+                1,
+                DateTime::parse("2024-1-2 3:0:0").unwrap(),
+                DateTime::parse("2024-1-3 3:0:0").unwrap(),
+            )
+            .await
+            .unwrap();
+        let requests = tokio::time::timeout(Duration::from_secs(5), server).await.unwrap().unwrap();
+
+        assert_eq!(files.len(), 2);
+        assert_eq!(files[0].path, "/mnt/a.dav");
+        assert_eq!(files[1].path, "/mnt/b.dav");
+        assert_eq!(files[1].events, ["AlarmLocal", "VideoMotion"]);
+        assert_eq!(files[1].flags, ["Timing"]);
+        assert_eq!(files[1].duration, Some(3_600));
+        assert!(requests[0].contains("action=factory.create"));
+        assert!(requests[1].contains("action=findFile"));
+        assert!(requests[1].contains("condition.Channel=1"));
+        assert!(requests[1].contains("condition.StartTime=2024-01-02%2003%3A00%3A00"));
+        assert!(requests[1].contains("condition.EndTime=2024-01-03%2003%3A00%3A00"));
+        assert!(requests[1].contains("condition.Types[0]=dav"));
+        assert!(requests[1].contains("condition.VideoStream=Main"));
+        assert!(requests[2].contains("action=findNextFile"));
+        assert!(requests[2].contains("count=100"));
+        assert!(requests[3].contains("action=findNextFile"));
+        assert!(requests[4].contains("action=findNextFile"));
+        assert!(requests[5].contains("action=close"));
+        assert!(requests[6].contains("action=destroy"));
+    }
+
+    #[tokio::test]
+    async fn media_files_cleans_up_after_a_protocol_error() {
+        let listener = TcpListener::bind(("127.0.0.1", 0)).await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let server = fake_server(listener, 5, |index, _| {
+            let body = match index {
+                0 => "result=topsecret\n".into(),
+                1 => "OK\n".into(),
+                2 => "found=1\n".into(),
+                3 | 4 => "OK\n".into(),
+                _ => unreachable!(),
+            };
+            (200, body)
+        });
+        let cgi = Cgi::new("127.0.0.1", port, Credentials::default());
+        let error = cgi
+            .media_files(
+                1,
+                DateTime::parse("2024-1-2 3:0:0").unwrap(),
+                DateTime::parse("2024-1-3 3:0:0").unwrap(),
+            )
+            .await
+            .unwrap_err();
+        let requests = tokio::time::timeout(Duration::from_secs(5), server).await.unwrap().unwrap();
+        assert!(matches!(error, Error::Protocol(_)));
+        assert!(!format!("{error:?}").contains("topsecret"));
+        assert!(requests[3].contains("action=close"));
+        assert!(requests[4].contains("action=destroy"));
     }
 }

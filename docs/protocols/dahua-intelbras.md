@@ -5,9 +5,11 @@ Status: research notes and implementation brief. Implemented in `crates/dahua`,
 H.264/H.265 + G.711, HTTP -> HTTPS redirects with self-signed certificates,
 multipart events including chunked responses, DHIP discovery, PTZ and partial
 RPC2 fallback). The driver currently exposes
-discovery, channels, live video/audio, PTZ/presets and events; recordings and
-details/settings remain unimplemented. Hardware validation on real devices is
-still pending; the legacy binary protocol on TCP 37777 is not implemented, and
+discovery, channels, live video/audio, PTZ/presets, events and recording
+playback/download on the LAN; details/settings remain unimplemented. Dahua
+playback requires absolute keyframe timestamps and a known fixed device offset
+with DST disabled. Real-device validation is still pending; the legacy binary
+protocol on TCP 37777 is not implemented, and
 `eventManager.cgi` with `codes=[All]` may surface internal device events that
 need filtering once a real recorder can be tested.
 
@@ -409,11 +411,20 @@ rtsp://<user>:<pass>@<host>:<rtsp_port>/cam/realmonitor?channel=<N>&subtype=<S>
 
 ### Other media endpoints
 
+- Recording search: `mediaFileFind.cgi` with `factory.create`, `findFile`,
+  `findNextFile`, `close` and `destroy` (Intelbras HTTP API V3.59 §4.10.5).
+  The driver paginates until `found=0`, deduplicates and always cleans up the
+  finder. `days` searches the whole month because no official monthly calendar
+  mask was found.
 - Playback RTSP: `/cam/playback?channel=N&starttime=YYYY_MM_DD_HH_MM_SS&endtime=...`.
+  The driver also tries `Range: clock`, `Rate-Control: no` and
+  `Require: onvif-replay`, with one reconnect only for option refusal. Absolute
+  time comes from RTP extension `0xABAC` or an explicit clock/RTP-Info base;
+  missing timing returns `Unsupported`.
 - File stream: `rtsp://host:port/<absolute .dav path>`.
-- HTTP API also documents a binary "DH" stream format in the appendix; this is
-  separate from RTSP RTP and only relevant if later implementing HTTP stream
-  endpoints.
+- HTTP API also documents binary `RPC_Loadfile`/`loadfile.cgi` and a legacy "DH"
+  stream format. DHAV/DH demuxing is a separate future slice; it is not needed
+  for the current RTSP playback/download path.
 
 ## LAN discovery: DHIP over UDP 37810
 

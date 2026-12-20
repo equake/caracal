@@ -1,6 +1,8 @@
 //! Dahua/Intelbras driver: HTTP CGI + Digest, RTSP media and DHIP discovery, with a
 //! framed JSON/RPC2 fallback for devices without the HTTP CGI service.
 
+mod recordings;
+
 use std::collections::BTreeMap;
 use std::sync::Arc;
 use std::time::Duration;
@@ -169,6 +171,11 @@ impl DahuaDriver {
 
         let channel_count = channel_count(&titles, max_remote, local_inputs, &identity);
         let mut profile = Profile::detect(&identity, port, rtsp_port);
+        match tokio::time::timeout(ABOUT_TIMEOUT, cgi.time_zone()).await {
+            Ok(Ok(zone)) => profile.time_zone = zone,
+            Ok(Err(e)) => log::debug!("device time zone unavailable: {e}"),
+            Err(_) => log::debug!("device time zone took too long"),
+        }
         profile.supports_modern_json = modern;
         if let Some(swapped) = self.zoom_swapped {
             profile.zoom_swapped = swapped;
@@ -558,6 +565,11 @@ impl dev::Device for DahuaDevice {
         self.cgi.as_ref()?;
         Some(self)
     }
+
+    fn recordings(&self) -> Option<&dyn dev::Recordings> {
+        self.cgi.as_ref()?;
+        Some(self)
+    }
 }
 
 #[async_trait]
@@ -594,7 +606,7 @@ impl dev::MediaStream for LiveStream {
     async fn next(&mut self) -> dev::Result<Option<dev::MediaPacket>> {
         let packet = self.0.next_packet().await.map_err(convert_rtsp)?;
         Ok(packet.map(|packet| match packet {
-            rtsp::Packet::Video { codec, keyframe, data } => {
+            rtsp::Packet::Video { codec, keyframe, data, .. } => {
                 dev::MediaPacket::Video(dev::VideoPacket {
                     codec: match codec {
                         rtsp::VideoCodec::H264 => dev::VideoCodec::H264,

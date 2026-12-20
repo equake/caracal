@@ -17,6 +17,8 @@ tokio.workspace = true
 [dev-dependencies]
 chrono = { version = "0.4", default-features = false, features = ["clock"] }
 async-trait.workspace = true
+nvr-dahua-sim.workspace = true
+nvr-driver-dahua.workspace = true
 nvr-driver-xmeye.workspace = true
 nvr-dvrip-sim.workspace = true
 tokio = { workspace = true, features = ["test-util"] }

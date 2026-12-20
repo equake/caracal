@@ -117,8 +117,12 @@ for that time, a little before or after. Files are downloaded one at a time, and
 the list shows how far it is. If the device hangs up, it goes on from the last
 key frame; what is not finished is removed.
 
-Recordings playback and download are currently available for XMEye/Sofia devices
-only. They are not implemented for Dahua/Intelbras yet.
+Recordings playback and download are available for XMEye/Sofia and for
+Dahua/Intelbras on the local network. Dahua/Intelbras playback needs absolute
+keyframe timestamps and a known fixed device UTC offset with DST disabled;
+otherwise it reports `Unsupported` rather than inventing times. Playback speed
+depends on the recorder's rate control, and real-device validation is still
+pending.
 
 ## Events
 
@@ -185,9 +189,11 @@ a trusted network or VPN is still the safer choice. HTTP Digest/Basic
 authentication and RTSP do not encrypt video or credentials by themselves.
 
 The Dahua/Intelbras driver supports LAN discovery, channels, live video with
-audio, PTZ/presets and events. Playing or downloading recordings, the
+audio, PTZ/presets, events and recording playback/download on the LAN. The
 device/camera details screen and changing settings are not implemented yet;
-those remain XMEye/Sofia only. Repeated wrong logins can lock the account: use
+those remain XMEye/Sofia only. Intelbras Cloud login by serial/QR is not
+implemented; see [its transport constraints](protocols/intelbras-cloud.md).
+Repeated wrong logins can lock the account: use
 these protocols on a trusted network or a VPN, and never expose ports 80, 554,
 5000, 37777 or 37810 to the internet.
 

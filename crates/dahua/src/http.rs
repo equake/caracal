@@ -784,19 +784,19 @@ mod tests {
 
     #[test]
     fn follows_http_to_https_redirect() {
-        let current = Target { host: "192.168.15.76".into(), port: 80, tls: false };
+        let current = Target { host: "192.0.2.76".into(), port: 80, tls: false };
         let (target, path) = resolve_redirect(
             &current,
-            "https://192.168.15.76:443/cgi-bin/magicBox.cgi?action=getDeviceType",
+            "https://192.0.2.76:443/cgi-bin/magicBox.cgi?action=getDeviceType",
         )
         .unwrap();
-        assert_eq!(target.host, "192.168.15.76");
+        assert_eq!(target.host, "192.0.2.76");
         assert_eq!(target.port, 443);
         assert!(target.tls);
         assert_eq!(path, "/cgi-bin/magicBox.cgi?action=getDeviceType");
 
         let (target, path) = resolve_redirect(&current, "/other").unwrap();
-        assert_eq!((target.host.as_str(), target.port, target.tls), ("192.168.15.76", 80, false));
+        assert_eq!((target.host.as_str(), target.port, target.tls), ("192.0.2.76", 80, false));
         assert_eq!(path, "/other");
 
         let (target, _) = resolve_redirect(&current, "https://[fe80::1]/cgi").unwrap();
