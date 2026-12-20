@@ -133,6 +133,8 @@ fn viewer(w: &Main) {
     w.set_channels(model((0..9).map(|i| ChannelEntry {
         index: i,
         name: CAMERAS[i as usize].into(),
+        short: CAMERAS[i as usize].into(),
+        device: "".into(),
         shown: i != 8,
     })));
     w.set_has_details(true);
@@ -267,6 +269,17 @@ fn scene(w: &Main, name: &str) {
         "view" => {
             w.set_view(true);
             w.set_device_name("Entrances".into());
+            let device =
+                |i: usize| ["Home", "Shop", "Recorder of the beach house, upstairs"][i % 3];
+            let name = |i: usize| format!("{} · {}", CAMERAS[i], device(i)).into();
+            w.set_tiles(model((0..9).map(|i| Tile { name: name(i), ..tile(i) })));
+            w.set_channels(model((0..9).map(|i| ChannelEntry {
+                index: i as i32,
+                name: name(i),
+                short: CAMERAS[i].into(),
+                device: device(i).into(),
+                shown: i != 8,
+            })));
             w.set_section(Section::Channels);
         }
         "recordings" => {

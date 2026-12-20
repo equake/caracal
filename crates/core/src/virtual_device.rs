@@ -115,7 +115,7 @@ impl VirtualDevice {
             let info = members.get(member)?.connected()?.info();
             info.channels.iter().find(|c| c.id == id).cloned()
         };
-        let mut channels: Vec<Channel> = places
+        let channels = places
             .iter()
             .map(|place| match told(place) {
                 Some(channel) => Channel { id: place.id, ..channel },
@@ -128,14 +128,6 @@ impl VirtualDevice {
                 },
             })
             .collect();
-        // Many devices call their first camera the same.
-        let names: Vec<String> = channels.iter().map(|c| c.name.clone()).collect();
-        for (channel, place) in channels.iter_mut().zip(&places) {
-            let same = names.iter().filter(|n| **n == channel.name).count() > 1;
-            if let Some((member, _)) = place.from.filter(|_| same) {
-                channel.name = format!("{} · {}", channel.name, members[member].name);
-            }
-        }
         let info = DeviceInfo { model: String::new(), channels, cloud_id: None };
         Self { info, places, members }
     }
@@ -159,6 +151,11 @@ impl VirtualDevice {
 impl Device for VirtualDevice {
     fn info(&self) -> &DeviceInfo {
         &self.info
+    }
+
+    fn owner(&self, channel: ChannelId) -> Option<&str> {
+        let place = self.places.iter().find(|p| p.id == channel)?;
+        Some(&self.members.get(place.from?.0)?.name)
     }
 
     fn live(&self) -> Option<&dyn Live> {
@@ -489,7 +486,9 @@ mod tests {
         let names = |v: &VirtualDevice| {
             v.info().channels.iter().map(|c| (c.id.0, c.name.clone())).collect::<Vec<_>>()
         };
-        let expected = [(5, "CH1 · Shop"), (2, "CH1 · Home"), (3, "CH0"), (4, "Saved 4")];
+        let expected = [(5, "CH1"), (2, "CH1"), (3, "CH0"), (4, "Saved 4")];
+        let owners = [5, 2, 3, 4].map(|id| view.owner(ChannelId(id)));
+        assert_eq!(owners, [Some("Shop"), Some("Home"), Some("Home"), None]);
         assert_eq!(names(&view.refreshed()), expected.map(|(i, n)| (i, n.to_owned())));
     }
 

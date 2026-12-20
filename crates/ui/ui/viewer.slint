@@ -7,7 +7,7 @@ import { CopyPanel, Copies } from "copies.slint";
 import { OpenRaw, Raw, RawEditor } from "raw.slint";
 import { BottomBar, Dot, Rail, Section } from "nav.slint";
 import { PlaybackBar, RecordingList, Recordings } from "recordings.slint";
-import { Choice, ChoiceBox, IconButton, Message, PerPage } from "common.slint";
+import { Choice, ChoiceBox, IconButton, LongChoice, Message, PerPage } from "common.slint";
 
 export struct Tile {
     name: string,
@@ -32,6 +32,9 @@ export struct ChannelEntry {
     // Position in the device's own list.
     index: int,
     name: string,
+    // The same in two parts. Without a device, unless in a view.
+    short: string,
+    device: string,
     shown: bool,
 }
 
@@ -243,13 +246,17 @@ component MotorPad inherits Rectangle {
 
 component Caption inherits Rectangle {
     in property <string> text <=> label.text;
-    width: label.preferred-width + 10px;
+    // It takes no more than this.
+    in property <length> room: 10000px;
+    width: max(0px, min(root.room, label.preferred-width + 10px));
     height: label.preferred-height + 4px;
     border-radius: 3px;
     background: OverVideo.shade;
     label := Text {
+        width: parent.width - 10px;
         color: OverVideo.text;
         font-size: 12px;
+        overflow: elide;
     }
 }
 
@@ -352,6 +359,7 @@ component TileView inherits Rectangle {
     caption := Caption {
         x: 6px;
         y: 6px;
+        room: root.width - 12px;
         text: root.tile.name;
     }
     if root.tile.alarm != "": AlarmLabel {
@@ -534,6 +542,7 @@ component ZoomView inherits Rectangle {
         x: root.button-room ? (Shape.wide ? 64px : 68px) : 6px;
         y: root.button-room ? 8px + ((Shape.wide ? 40px : 52px) - self.height) / 2 : 6px;
         animate x, y { duration: root.pace; easing: ease-out; }
+        room: root.width - self.x - 6px;
         text: root.tile.name + (root.zoom > 1 ? "  " + round(root.zoom * 10) / 10 + "×" : "");
     }
     if root.tile.alarm != "": AlarmLabel {
@@ -856,11 +865,13 @@ component Arrange inherits Rectangle {
                                     commands: Icons.grip;
                                 }
                             }
-                            CheckBox {
-                                text: channel.name;
-                                checked: channel.shown;
+                            LongChoice {
+                                text: channel.short;
+                                note: channel.device;
+                                one-line: true;
+                                value: channel.shown;
                                 horizontal-stretch: 1;
-                                toggled => { root.toggle(channel.index); }
+                                chosen => { root.toggle(channel.index); }
                             }
                             IconButton {
                                 label: @tr("Settings of {}", channel.name);

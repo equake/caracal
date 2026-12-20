@@ -2217,12 +2217,12 @@ mod tests {
         until("the view", || w.get_page() == Page::Viewer).await;
         assert!(w.get_view() && w.get_device_name() == "Doors" && w.get_per_page() == 4);
         let names = |w: &Main| w.get_tiles().iter().map(|t| t.name.to_string()).collect::<Vec<_>>();
-        assert_eq!(names(&w), ["Cam 5", "Cam 4", "Cam 0"]);
+        assert_eq!(names(&w), ["Cam 5 · Shop", "Cam 4 · Home", "Cam 0 · Home"]);
 
         // Events and recordings come from each one. Nobody asks for pictures in tests.
         until("events", || w.get_alarms().row_count() > 0).await;
         assert_eq!(w.get_alarms().row_count(), 1, "the other cameras are not here");
-        assert_eq!(w.get_alarms().row_data(0).unwrap().name, "Cam 4");
+        assert_eq!(w.get_alarms().row_data(0).unwrap().name, "Cam 4 · Home");
         w.invoke_select(0);
         until("what the camera told", || w.get_can_move()).await;
         w.invoke_open_camera(1);
@@ -2238,7 +2238,7 @@ mod tests {
         w.invoke_configure(1);
         w.invoke_set_model("Bullet".into());
         w.invoke_move_channel(2, false);
-        let order = ["Cam 5", "Cam 0", "Cam 4"];
+        let order = ["Cam 5 · Shop", "Cam 0 · Home", "Cam 4 · Home"];
         assert_eq!(names(&w), order);
         w.invoke_select(-1);
         w.invoke_leave();
@@ -2262,7 +2262,7 @@ mod tests {
         let view = w.get_views().row_data(0).unwrap().id;
         w.invoke_open(view.clone());
         until("the view again", || w.get_page() == Page::Viewer).await;
-        assert_eq!(names(&w), order);
+        assert_eq!(names(&w), ["Cam 5", order[1], order[2]]);
         // The same button that tells about a device goes to the form, and back.
         w.invoke_open_details();
         assert!(w.get_page() == Page::Form && w.get_form().name == "Doors");
@@ -2275,7 +2275,7 @@ mod tests {
         w.invoke_choose_source(2 + 3);
         assert_eq!((sources().len(), sources()[1 + 2].place), (7, 1));
         w.invoke_save(true);
-        until("the view once more", || names(&w) == ["Cam 2", "Cam 0", "Cam 4"]).await;
+        until("the view once more", || names(&w) == ["Cam 2 · Home", order[1], order[2]]).await;
         w.invoke_open_details();
         w.invoke_remove();
         assert!(w.get_page() == Page::Devices && w.get_views().row_count() == 0);

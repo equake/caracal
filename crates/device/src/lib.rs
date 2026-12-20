@@ -254,6 +254,11 @@ pub trait Events: Send + Sync {
 pub trait Device: Send + Sync {
     fn info(&self) -> &DeviceInfo;
 
+    /// The name of the device that a channel is really of, if this one only passes it on.
+    fn owner(&self, _channel: ChannelId) -> Option<&str> {
+        None
+    }
+
     fn live(&self) -> Option<&dyn Live> {
         None
     }

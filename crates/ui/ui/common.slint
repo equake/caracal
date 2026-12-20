@@ -89,20 +89,35 @@ export component Choice inherits CheckBox {
 // The label of a check box does not wrap, and would widen the page past the window.
 export component LongChoice inherits HorizontalLayout {
     in property <string> text;
+    // Below the text, if any.
+    in property <string> note;
+    // Cuts what is too long, instead.
+    in property <bool> one-line;
     in property <bool> value;
     callback chosen(bool);
     spacing: 4px;
     Choice {
-        accessible-label: root.text;
+        accessible-label: root.note == "" ? root.text : root.text + " · " + root.note;
         value: root.value;
         toggled => { root.chosen(self.checked); }
     }
-    Text {
-        text: root.text;
-        color: Theme.text;
-        wrap: word-wrap;
-        vertical-alignment: center;
+    Rectangle {
         horizontal-stretch: 1;
+        VerticalLayout {
+            alignment: center;
+            Text {
+                text: root.text;
+                color: Theme.text;
+                wrap: root.one-line ? no-wrap : word-wrap;
+                overflow: elide;
+            }
+            if root.note != "": Text {
+                text: root.note;
+                color: Theme.text-soft;
+                font-size: 11px;
+                overflow: elide;
+            }
+        }
         TouchArea {
             mouse-cursor: pointer;
             clicked => { root.chosen(!root.value); }

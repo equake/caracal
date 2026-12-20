@@ -442,10 +442,15 @@ impl Player {
     }
 
     fn list_channels(&self, window: &Main) {
-        let entry = |(i, shown): (usize, bool)| ChannelEntry {
-            index: i as i32,
-            name: self.name(i).into(),
-            shown,
+        let entry = |(i, shown): (usize, bool)| {
+            let (short, device) = self.names(i);
+            ChannelEntry {
+                index: i as i32,
+                name: self.name(i).into(),
+                short: short.into(),
+                device: device.into(),
+                shown,
+            }
         };
         let all = self.layout.arrange(&self.channel_ids());
         window.set_channels(ModelRc::new(VecModel::from_iter(all.into_iter().map(entry))));
@@ -801,9 +806,21 @@ impl Player {
         self.sync(window);
     }
 
-    fn name(&self, channel: usize) -> &str {
-        let channels = self.device.as_ref().map(|d| &d.info().channels[..]).unwrap_or_default();
-        channels.get(channel).map_or("", |c| self.renamed.get(&c.id).unwrap_or(&c.name))
+    /// In a view, also which device it is of, as many call their cameras the same.
+    fn name(&self, channel: usize) -> String {
+        match self.names(channel) {
+            (name, "") => name.into(),
+            (name, device) => format!("{name} · {device}"),
+        }
+    }
+
+    /// Of the channel and, in a view, of its device.
+    fn names(&self, channel: usize) -> (&str, &str) {
+        let (Some(device), Some(channel)) = (&self.device, self.channel(channel)) else {
+            return ("", "");
+        };
+        let name = self.renamed.get(&channel.id).unwrap_or(&channel.name);
+        (name, device.owner(channel.id).unwrap_or_default())
     }
 
     /// Starts and stops streams so that only what is on screen is received.
