@@ -806,6 +806,8 @@ export component Main inherits Window {
     callback open-camera(/* channel */ int);
     // Also when the list is opened.
     callback alarms-changed;
+    // The main stream of the enlarged camera told its shape.
+    callback shape-learned;
 
     // What is open beside the pictures or, with little room, in their place.
     in-out property <Section> section;

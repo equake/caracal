@@ -89,6 +89,11 @@ impl Surface {
         self.0.is_none()
     }
 
+    /// Width and height of the last frame.
+    pub fn size(&self) -> Option<(u32, u32)> {
+        self.0.as_ref().map(|t| t.shape.luma)
+    }
+
     /// Uploads and converts a frame. Returns an image only when the texture was
     /// (re)created; otherwise the one already on screen was updated in place.
     ///

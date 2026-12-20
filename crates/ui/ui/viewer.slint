@@ -15,6 +15,19 @@ export struct Tile {
     // What is going on there, such as motion, or empty.
     alarm: string,
     video: image,
+    // Width over height of the main stream, or 0 if not known yet.
+    ratio: float,
+}
+
+global Proportion {
+    // Width over height to show a picture in. Many cameras squeeze the smaller stream, and
+    // most are 16:9, so that is how it starts. Square and tall ones stay as they are.
+    pure public function of(tile: Tile) -> float {
+        if (tile.ratio > 0) { return tile.ratio; }
+        if (tile.video.height <= 0) { return 16 / 9; }
+        let own = tile.video.width / tile.video.height;
+        own > 1.1 && own < 1.9 ? 16 / 9 : own
+    }
 }
 
 export struct AlarmEntry {
@@ -336,12 +349,13 @@ component TileView inherits Rectangle {
     accessible-action-default => { root.clicked(); }
 
     Image {
-        x: 1px;
-        y: 1px;
-        width: parent.width - 2px;
-        height: parent.height - 2px;
+        property <length> room-x: parent.width - 2px;
+        property <length> room-y: parent.height - 2px;
+        property <float> ratio: Proportion.of(root.tile);
+        width: min(self.room-x, self.room-y * self.ratio);
+        height: min(self.room-y, self.room-x / self.ratio);
         source: root.tile.video;
-        image-fit: contain;
+        image-fit: fill;
     }
     if root.rounded: Corners {}
     // Over the picture, so that the size of the video does not change with it.
@@ -418,8 +432,7 @@ component ZoomView inherits Rectangle {
     property <float> cy: 0.5;
     property <float> max-zoom: 12;
 
-    property <float> ratio: root.tile.video.height > 0
-        ? root.tile.video.width / root.tile.video.height : 16 / 9;
+    property <float> ratio: Proportion.of(root.tile);
     // Size of the whole picture when it just fits.
     property <length> fit-width: max(1px, min(root.width, root.height * root.ratio));
     property <length> fit-height: root.fit-width / root.ratio;

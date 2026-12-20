@@ -213,6 +213,19 @@ impl Devices {
             let this = this.clone();
             move |own| this.configure(|camera, told, models| camera.set_own(told, models, own))
         });
+        window.on_shape_learned({
+            let this = this.clone();
+            move || {
+                let (layout, models) = {
+                    let player = this.player.borrow();
+                    (player.layout().clone(), player.models().clone())
+                };
+                // Nothing the user did.
+                if let Err(e) = this.save_layout(layout, models) {
+                    log::warn!("could not keep the shape of the picture: {e}");
+                }
+            }
+        });
         window.on_set_moving({
             let this = this.clone();
             move |open| {
@@ -537,13 +550,18 @@ impl Devices {
         change(&mut layout, &mut models);
         player.change(&window, layout.clone(), models.clone());
 
-        let mut registry = self.registry.borrow_mut();
-        let Ok(registry) = registry.as_mut() else { return };
-        let id = self.current.borrow().clone().unwrap_or_default();
-        let result = registry.save_layout(&id, layout, models);
+        let result = self.save_layout(layout, models);
         let cannot_save =
             |e: std::io::Error| window.global::<Texts>().invoke_cannot_save(e.to_string().into());
         window.set_message(result.err().map(cannot_save).unwrap_or_default());
+    }
+
+    /// Of the device or view that is open.
+    fn save_layout(&self, layout: Layout, models: Models) -> std::io::Result<()> {
+        let mut registry = self.registry.borrow_mut();
+        let Ok(registry) = registry.as_mut() else { return Ok(()) };
+        let id = self.current.borrow().clone().unwrap_or_default();
+        registry.save_layout(&id, layout, models)
     }
 
     /// Lists the devices on the local network that the user can add.

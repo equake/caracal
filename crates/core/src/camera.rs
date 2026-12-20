@@ -42,6 +42,10 @@ pub struct Camera {
     pub own: Option<CameraSetup>,
     /// Whether the controls that move it are open.
     pub open: bool,
+    /// Width and height of its main stream, as last seen. Not a choice, but just as lasting:
+    /// the smaller stream is shown in the same proportion.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub shape: Option<(u32, u32)>,
 }
 
 impl Camera {

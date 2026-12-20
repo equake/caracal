@@ -90,6 +90,8 @@ fn tile(i: usize) -> Tile {
             "".into()
         },
         video: if i == 7 { Image::default() } else { picture(i as u32) },
+        // One that is not as wide as its picture.
+        ratio: if i == 4 { 4.0 / 3.0 } else { 0.0 },
     }
 }
 

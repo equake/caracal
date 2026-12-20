@@ -390,7 +390,8 @@ mod tests {
         // What is chosen for a camera in the view is for its device.
         let mut layout = reg.layout(&id);
         layout.per_page = 9;
-        layout.cameras.insert(1, Camera { open: true, ..Default::default() });
+        let camera = Camera { open: true, shape: Some((1920, 1080)), ..Default::default() };
+        layout.cameras.insert(1, camera);
         reg.save_layout(&id, layout.clone(), Models::default()).unwrap();
         let mut reg = Registry::open(&path).unwrap();
         assert_eq!(reg.layout(&id), layout);

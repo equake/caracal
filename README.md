@@ -73,6 +73,10 @@ are at most 6, with pages of their own, and only those on screen are asked of th
 camera shows over its picture when the pointer moves, or just below it on a phone. It fades in
 and out, unless the settings say otherwise.
 
+Some cameras squeeze the small pictures. They are shown in 16:9 until the camera is enlarged
+for the first time, and from then on in the proportion of the large picture, which the app
+keeps.
+
 While the window has the focus, or the app is on the screen of a phone, the screen stays on:
 there is neither screen saver nor automatic lock. The settings can turn that off. On Linux it
 takes a desktop that answers to `org.freedesktop.ScreenSaver`, such as GNOME and KDE.

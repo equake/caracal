@@ -330,7 +330,8 @@ impl Player {
         self.list_channels(window);
         for (i, channel) in self.shown[self.first..].iter().enumerate() {
             if let Some(tile) = self.tiles.row_data(i) {
-                self.tiles.set_row_data(i, Tile { name: self.name(*channel).into(), ..tile });
+                let (name, ratio) = (self.name(*channel).into(), self.ratio(*channel));
+                self.tiles.set_row_data(i, Tile { name, ratio, ..tile });
             }
         }
         if let Some(slot) = self.enlarged {
@@ -439,6 +440,27 @@ impl Player {
         let able = self.device.as_ref().is_some_and(|d| d.ptz().is_some());
         let setup = self.camera(channel).setup(channel.model.as_deref(), &self.models);
         CameraSetup { moves: Some(able && setup.moves.or(channel.moves).unwrap_or(false)), ..setup }
+    }
+
+    /// Width over height of the main stream of a channel, or 0 if it was never seen.
+    fn ratio(&self, i: usize) -> f32 {
+        let shape = self.channel(i).and_then(|c| self.layout.cameras.get(&c.id.0)?.shape);
+        shape.map_or(0.0, ratio)
+    }
+
+    /// Keeps the shape of the main stream of the enlarged channel, for the smaller one.
+    fn learn_shape(&mut self, window: &Main) {
+        let shape = self.main.as_ref().and_then(|m| m.shape);
+        let Some(shape) = shape.filter(|_| self.replay.is_none()) else { return };
+        let Some(channel) = self.enlarged_channel() else { return };
+        let id = channel.id.0;
+        let known = self.layout.cameras.get(&id).and_then(|c| c.shape);
+        if known != Some(shape) {
+            log::debug!("the picture of channel {id} is {}x{}", shape.0, shape.1);
+            self.layout.cameras.entry(id).or_default().shape = Some(shape);
+            // Saved later, as this is in the middle of a paint.
+            drop(window.as_weak().upgrade_in_event_loop(|w| w.invoke_shape_learned()));
+        }
     }
 
     fn list_channels(&self, window: &Main) {
@@ -791,8 +813,11 @@ impl Player {
         let before = std::mem::replace(&mut self.paged, channels);
         let mut kept: HashMap<usize, _> =
             before.into_iter().zip(self.tiles.iter().zip(self.grid.drain(..))).collect();
-        let tile =
-            |channel: &usize| Tile { name: self.name(*channel).into(), ..Default::default() };
+        let tile = |channel: &usize| Tile {
+            name: self.name(*channel).into(),
+            ratio: self.ratio(*channel),
+            ..Default::default()
+        };
         let (tiles, grid): (Vec<Tile>, Vec<_>) = self
             .paged
             .iter()
@@ -878,6 +903,7 @@ impl Player {
         Some(Watched {
             view,
             surface: Surface::default(),
+            shape: None,
             status: String::new(),
             grab: None,
             heard: false,
@@ -897,6 +923,7 @@ impl Player {
         Some(Watched {
             view,
             surface: Surface::default(),
+            shape: None,
             status: String::new(),
             grab: None,
             heard: false,
@@ -1031,6 +1058,7 @@ impl Player {
     pub fn draw(&mut self, window: &Main) {
         self.painted = std::time::Instant::now();
         let enlarged = self.enlarged_tile();
+        let known = self.enlarged.map_or(0.0, |slot| self.ratio(self.shown[slot]));
         let Some(gpu) = &self.gpu else { return };
         let settled = self.main.as_ref().is_some_and(Watched::settled);
         let delivered = self.main.as_ref().is_some_and(|m| !m.surface.is_empty());
@@ -1046,7 +1074,17 @@ impl Player {
             }
             if let Some(main) = &mut self.main {
                 let mut tile = window.get_focused();
+                let small = Some(tile.video.size()).filter(|s| s.width > 0);
+                let before = main.surface.size();
                 if main.refresh(gpu, encoder, &mut tile, &texts) {
+                    let size = main.surface.size();
+                    if size != before {
+                        main.shape =
+                            size.and_then(|s| shape(s, small.map(|s| (s.width, s.height))));
+                        // With nothing better to go by, as it comes.
+                        let own = size.filter(|_| known == 0.0 && small.is_none());
+                        tile.ratio = main.shape.or(own).map_or(known, ratio);
+                    }
                     // The small picture of this channel, if any, shows the same, if live.
                     let live = self.replay.is_none();
                     if let Some(i) = enlarged.filter(|_| !main.surface.is_empty() && live) {
@@ -1056,6 +1094,7 @@ impl Player {
                 }
             }
         });
+        self.learn_shape(window);
         self.give_preview();
         self.show_replay(window);
         let Some(main) = &self.main else { return };
@@ -1143,11 +1182,30 @@ fn alarm_time(alarm: &Alarm, now: chrono::DateTime<chrono::Local>, going: &str) 
     }
 }
 
+/// Width and height to show a picture of the main stream in. `None` if it may be the smaller
+/// stream, which is all that some devices send through the cloud: `small` is the size of
+/// that one, if known.
+fn shape((width, height): (u32, u32), small: Option<(u32, u32)>) -> Option<(u32, u32)> {
+    if width.max(height) < 1280 && height < 720 && small.is_none_or(|s| s == (width, height)) {
+        return None;
+    }
+    // Analog recorders save space with half of the width, as in 960x1080 and 1280x1944. No
+    // camera has these shapes, not even on its side.
+    let half = width * 9 == height * 8 || matches!((width, height), (1280 | 1296, 1944));
+    Some((if half { width * 2 } else { width }, height))
+}
+
+fn ratio((width, height): (u32, u32)) -> f32 {
+    width as f32 / height.max(1) as f32
+}
+
 type Grab = Box<dyn FnOnce(Frame)>;
 
 struct Watched {
     view: LiveView,
     surface: Surface,
+    /// To show it in, if it is the main stream for sure.
+    shape: Option<(u32, u32)>,
     status: String,
     /// What to do with the next frame, besides showing it.
     grab: Option<Grab>,
@@ -1246,6 +1304,19 @@ mod tests {
         assert_eq!(alarm_time(&alarm, tomorrow, "now"), "2026-12-17 09:05:03  ·  3 h 2 min");
         alarm.end = Some(alarm.start);
         assert_eq!(alarm_time(&alarm, start, "now"), "09:05:03  ·  1 s");
+    }
+
+    #[test]
+    fn shapes() {
+        let alone = |size| shape(size, None);
+        assert_eq!(alone((1920, 1080)), Some((1920, 1080)));
+        assert_eq!(alone((1080, 1920)), Some((1080, 1920)), "on its side");
+        assert_eq!(alone((2592, 1944)), Some((2592, 1944)), "not as wide");
+        assert_eq!(alone((960, 1080)), Some((1920, 1080)));
+        assert_eq!(alone((1296, 1944)), Some((2592, 1944)));
+        // The smaller stream, or an old camera.
+        assert_eq!((alone((704, 576)), shape((704, 576), Some((704, 576)))), (None, None));
+        assert_eq!(shape((704, 576), Some((352, 288))), Some((704, 576)));
     }
 
     #[test]
