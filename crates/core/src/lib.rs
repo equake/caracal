@@ -26,7 +26,7 @@ mod virtual_device;
 pub use address::{join_port, split_port};
 pub use alarms::{Alarm, Alarms};
 pub use backup::{Backups, shown_time};
-pub use camera::{Camera, CameraSetup, Diagonals, Models};
+pub use camera::{Camera, CameraSetup, Diagonals, Models, full_shape};
 pub use clock::local;
 pub use day::{Day, day_start};
 pub use draft::{Draft, Missing};
