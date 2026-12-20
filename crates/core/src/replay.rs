@@ -17,7 +17,7 @@ use tokio::runtime::Handle;
 use tokio::sync::{OwnedSemaphorePermit, Semaphore, mpsc};
 
 use crate::Problem;
-use crate::live::{LiveView, Shared, State, lock};
+use crate::live::{LiveView, Shared, State};
 
 /// How many times faster than recorded.
 pub const SPEEDS: [u8; 4] = [1, 2, 4, 8];
@@ -265,14 +265,14 @@ impl Session {
                         (shared.changed)();
                     }
                 }
-                Err(e @ (Error::Auth | Error::Unsupported | Error::Forbidden)) => {
+                Err(e) if e.is_final() => {
                     return shared.set_state(State::Failed(Problem::from(&e)));
                 }
                 Err(e) if retries < RETRIES => {
                     log::info!("recording: {e}");
                     retries += 1;
                     shared.set_state(State::Retrying(Problem::from(&e)));
-                    tokio::time::sleep(crate::spread(Duration::from_secs(1))).await;
+                    tokio::time::sleep(crate::retry::spread(Duration::from_secs(1))).await;
                     // From where it was.
                     let clock = pace.clock.load(Ordering::Relaxed);
                     if clock != NO_CLOCK {
@@ -308,12 +308,7 @@ impl Session {
                     if !started || pace.speed.load(Ordering::Relaxed) != 1 {
                         continue;
                     }
-                    if !shared.has_audio.swap(true, Ordering::Relaxed) {
-                        (shared.changed)();
-                    }
-                    if let Some(play) = &*lock(&shared.audio) {
-                        play(&audio);
-                    }
+                    shared.hear(&audio);
                     continue;
                 }
             };

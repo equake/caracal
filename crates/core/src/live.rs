@@ -1,27 +1,22 @@
+use std::ops::ControlFlow;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::mpsc::{Receiver, SyncSender, TrySendError, sync_channel};
 use std::sync::{Arc, Mutex, MutexGuard};
-use std::time::{Duration, Instant};
 
-use crate::Problem;
 use nvr_device::{
-    AudioPacket, ChannelId, Device, Error, MediaPacket, Result, StreamKind, VideoCodec, VideoPacket,
+    AudioPacket, ChannelId, Device, MediaPacket, StreamKind, VideoCodec, VideoPacket,
 };
 use nvr_media::{Decoder, Frame, HwDevice};
 use tokio::runtime::Handle;
 use tokio::task::JoinHandle;
 
+use crate::{Feed, Problem, feed};
+
 /// Short on purpose: falling behind must drop video, not add delay.
 const QUEUE: usize = 8;
-const RETRY_MIN: Duration = Duration::from_secs(1);
-const RETRY_MAX: Duration = Duration::from_secs(30);
-/// How often to look for a camera where there was none.
-const RECHECK_EMPTY: Duration = Duration::from_secs(300);
 /// A decoder failing this many times in a row is broken, not fed bad data. Android
 /// takes the hardware decoder away from apps when it needs it elsewhere.
 const MAX_ERRORS: u32 = 10;
-/// A stream that lived this long resets the retry delay.
-const STABLE: Duration = Duration::from_secs(30);
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum State {
@@ -75,6 +70,15 @@ impl Shared {
     pub(crate) fn set_state(&self, state: State) {
         *lock(&self.state) = state;
         (self.changed)();
+    }
+
+    pub(crate) fn hear(&self, sound: &AudioPacket) {
+        if !self.has_audio.swap(true, Ordering::Relaxed) {
+            (self.changed)();
+        }
+        if let Some(play) = &*lock(&self.audio) {
+            play(sound);
+        }
     }
 }
 
@@ -131,6 +135,7 @@ impl Drop for LiveView {
     }
 }
 
+/// Passes the packets on to the decoder and to the sound.
 async fn network_loop(
     device: Arc<dyn Device>,
     channel: ChannelId,
@@ -138,61 +143,28 @@ async fn network_loop(
     tx: SyncSender<VideoPacket>,
     shared: Arc<Shared>,
 ) {
-    let mut delay = RETRY_MIN;
-    loop {
-        let started = Instant::now();
-        let reason = match receive(&*device, channel, stream, &tx, &shared).await {
-            Ok(()) => Problem::Ended,
-            Err(e @ (Error::Auth | Error::Unsupported | Error::Forbidden | Error::Vacant)) => {
-                return shared.set_state(State::Failed(Problem::from(&e)));
-            }
-            Err(e @ (Error::NoCamera | Error::CameraOffline)) => {
-                let empty = matches!(e, Error::NoCamera);
-                shared.set_state(State::Failed(Problem::from(&e)));
-                tokio::time::sleep(crate::spread(if empty { RECHECK_EMPTY } else { RETRY_MAX }))
-                    .await;
-                delay = RETRY_MIN;
-                continue;
-            }
-            Err(e) => {
-                log::warn!("channel {}: {e}", channel.0);
-                Problem::from(&e)
-            }
-        };
-        shared.set_state(State::Retrying(reason));
-        if started.elapsed() > STABLE {
-            delay = RETRY_MIN;
-        }
-        tokio::time::sleep(crate::spread(delay)).await;
-        delay = (delay * 2).min(RETRY_MAX);
-    }
-}
-
-async fn receive(
-    device: &dyn Device,
-    channel: ChannelId,
-    stream: StreamKind,
-    tx: &SyncSender<VideoPacket>,
-    shared: &Shared,
-) -> Result<()> {
-    let mut media = device.live().ok_or(Error::Unsupported)?.open(channel, stream).await?;
     // After any gap, decoding can only restart at a key frame.
     let mut need_key = true;
-    while let Some(packet) = media.next().await? {
-        let video = match packet {
-            MediaPacket::Video(video) => video,
-            MediaPacket::Audio(audio) => {
-                if !shared.has_audio.swap(true, Ordering::Relaxed) {
-                    (shared.changed)();
-                }
-                if let Some(play) = &*lock(&shared.audio) {
-                    play(&audio);
-                }
-                continue;
+    let pass = |fed: Feed| {
+        let video = match fed {
+            Feed::Packet(MediaPacket::Video(video)) => video,
+            Feed::Packet(MediaPacket::Audio(audio)) => {
+                shared.hear(&audio);
+                return ControlFlow::Continue(());
+            }
+            Feed::Retrying(problem) => {
+                need_key = true;
+                shared.set_state(State::Retrying(problem));
+                return ControlFlow::Continue(());
+            }
+            Feed::Failed(problem) => {
+                need_key = true;
+                shared.set_state(State::Failed(problem));
+                return ControlFlow::Continue(());
             }
         };
         if need_key && !video.keyframe {
-            continue;
+            return ControlFlow::Continue(());
         }
         match tx.try_send(video) {
             Ok(()) => need_key = false,
@@ -200,10 +172,14 @@ async fn receive(
                 log::debug!("channel {}: decoder is behind, skipping to next key frame", channel.0);
                 need_key = true;
             }
-            Err(TrySendError::Disconnected(_)) => return Ok(()),
+            Err(TrySendError::Disconnected(_)) => {
+                shared.set_state(State::Failed(Problem::Other("the decoder stopped".into())));
+                return ControlFlow::Break(());
+            }
         }
-    }
-    Ok(())
+        ControlFlow::Continue(())
+    };
+    feed(&*device, channel, stream, pass).await;
 }
 
 pub(crate) fn decode_loop(rx: &Receiver<VideoPacket>, shared: &Shared, hw: Option<&HwDevice>) {

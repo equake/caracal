@@ -60,6 +60,14 @@ pub enum Error {
     Protocol(String),
 }
 
+impl Error {
+    /// Whether asking again cannot help until someone does something about it. With a
+    /// wrong password, insisting could even lock the account.
+    pub fn is_final(&self) -> bool {
+        matches!(self, Self::Auth | Self::Unsupported | Self::Forbidden | Self::Vacant)
+    }
+}
+
 pub type Result<T> = std::result::Result<T, Error>;
 
 /// Zero-based channel index.

@@ -2,7 +2,6 @@
 //! device also works with them.
 
 use std::sync::{Arc, Mutex, OnceLock};
-use std::time::Duration;
 
 use async_trait::async_trait;
 use nvr_device::{
@@ -14,10 +13,7 @@ use tokio::sync::mpsc::{UnboundedReceiver, UnboundedSender, unbounded_channel};
 use tokio::task::JoinSet;
 use tokio::time::Instant;
 
-const RETRY_MIN: Duration = Duration::from_secs(1);
-const RETRY_MAX: Duration = Duration::from_secs(30);
-/// Events that came for this long reset the retry delay.
-const STABLE: Duration = Duration::from_secs(30);
+use crate::retry::Retry;
 
 /// One of the devices, connected when first needed.
 pub struct Member {
@@ -318,21 +314,17 @@ impl Relay {
 
 /// Until insisting cannot help.
 async fn follow(member: &Member, mut relay: Relay) -> Error {
-    let mut delay = RETRY_MIN;
+    let mut retry = Retry::new();
     loop {
-        let started = Instant::now();
+        retry.start();
         let result = receive(member, &mut relay).await;
         relay.end_all();
         match result {
             Ok(()) => {}
-            Err(e @ (Error::Auth | Error::Unsupported)) => return e,
+            Err(e) if e.is_final() => return e,
             Err(e) => log::warn!("events: {e}"),
         }
-        if started.elapsed() > STABLE {
-            delay = RETRY_MIN;
-        }
-        tokio::time::sleep(crate::spread(delay)).await;
-        delay = (delay * 2).min(RETRY_MAX);
+        retry.wait().await;
     }
 }
 
@@ -348,6 +340,8 @@ async fn receive(member: &Member, relay: &mut Relay) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use std::sync::atomic::{AtomicU32, Ordering::Relaxed};
+
+    use std::time::Duration;
 
     use super::*;
 

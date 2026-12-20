@@ -406,14 +406,14 @@ async fn receive(
         };
         match result {
             Ok(_) => return Ok(()),
-            Err(e @ (Error::Auth | Error::Unsupported | Error::Forbidden)) if part == 0 => {
+            Err(e) if part == 0 && e.is_final() => {
                 return Err(e);
             }
             // From the last key frame written, if the device tells their times.
             Err(e) if retries < RETRIES && last_key.is_some() => {
                 log::info!("download, part {part}: {e}");
                 retries += 1;
-                tokio::time::sleep(crate::spread(Duration::from_secs(1))).await;
+                tokio::time::sleep(crate::retry::spread(Duration::from_secs(1))).await;
                 let last = last_key.unwrap_or_default();
                 from = time_at(last);
                 skip_until = Some(last);
