@@ -5,14 +5,15 @@ use std::sync::{Arc, Mutex, OnceLock};
 
 use async_trait::async_trait;
 use nvr_device::{
-    Change, Changed, Channel, ChannelId, DateTime, Details, Device, DeviceInfo, Driver, Endpoint,
-    Error, Event, EventKind, EventStream, Events, Group, Keep, Live, MediaStream, Ptz, PtzSession,
-    Recording, Recordings, Result, StreamKind,
+    Change, Changed, Channel, ChannelId, DateTime, Details, Device, DeviceInfo, Error, Event,
+    EventKind, EventStream, Events, Group, Keep, Live, MediaStream, Ptz, PtzSession, Recording,
+    Recordings, Result, StreamKind,
 };
 use tokio::sync::mpsc::{UnboundedReceiver, UnboundedSender, unbounded_channel};
 use tokio::task::JoinSet;
 use tokio::time::Instant;
 
+use crate::Link;
 use crate::retry::Retry;
 
 /// One of the devices, connected when first needed.
@@ -21,7 +22,7 @@ pub struct Member {
     pub id: String,
     pub name: String,
     /// How to connect, or why that is not possible, such as without its password.
-    link: Result<(Arc<dyn Driver>, Endpoint)>,
+    link: Result<Link>,
     device: OnceLock<Arc<dyn Device>>,
     /// Held while connecting, so that many channels connect once. How it last failed.
     failed: tokio::sync::Mutex<Option<(Instant, Error)>>,
@@ -33,7 +34,7 @@ impl Member {
     pub fn new(
         id: String,
         name: String,
-        link: Result<(Arc<dyn Driver>, Endpoint)>,
+        link: Result<Link>,
         connected: impl Fn() + Send + Sync + 'static,
     ) -> Self {
         let (device, failed) = (OnceLock::new(), tokio::sync::Mutex::new(None));
@@ -339,6 +340,8 @@ async fn receive(member: &Member, relay: &mut Relay) -> Result<()> {
 
 #[cfg(test)]
 mod tests {
+    use nvr_device::{Driver, Endpoint};
+
     use std::sync::atomic::{AtomicU32, Ordering::Relaxed};
 
     use std::time::Duration;

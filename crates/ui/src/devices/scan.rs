@@ -6,11 +6,12 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
+use nvr_core::{CodeCamera, Seen};
 use slint::{ComponentHandle, Image, JoinHandle, Rgb8Pixel, SharedPixelBuffer};
 use tokio::sync::mpsc;
 
 use super::Devices;
-use crate::{Camera, Form, Main, Page, Seen, Texts};
+use crate::{Form, Main, Page, Texts};
 
 /// The system does not tell when the user answers.
 const LOOK_AGAIN: Duration = Duration::from_millis(300);
@@ -35,7 +36,7 @@ impl Devices {
         });
     }
 
-    fn scan(self: &Rc<Self>, window: &Main, camera: Arc<dyn Camera>) {
+    fn scan(self: &Rc<Self>, window: &Main, camera: Arc<dyn CodeCamera>) {
         self.stop_scan();
         window.set_message("".into());
         window.set_scan_picture(Image::default());
@@ -77,7 +78,7 @@ impl Devices {
     }
 
     /// Goes on until there is a code of a device, which it puts in the form.
-    async fn read_code(&self, camera: Arc<dyn Camera>) -> Result<(), String> {
+    async fn read_code(&self, camera: Arc<dyn CodeCamera>) -> Result<(), String> {
         let hint = |of: fn(&Texts) -> slint::SharedString| {
             if let Some(window) = self.window.upgrade() {
                 window.set_scan_hint(of(&window.global::<Texts>()));
@@ -130,11 +131,7 @@ impl Devices {
     /// Connecting is left to the user, as anyone can print a code. Returns whether it is
     /// the code of a device.
     fn fill_in(&self, text: &str) -> bool {
-        let read =
-            |driver: &Arc<dyn nvr_device::Driver>| Some((driver.id(), driver.parse_qr(text)?));
-        let Some((driver, device)) = self.platform.drivers.iter().find_map(read) else {
-            return false;
-        };
+        let Some((driver, device)) = self.hub.read_code(text) else { return false };
         let Some(window) = self.window.upgrade() else { return true };
         let old = window.get_form();
         let credentials = device.credentials.unwrap_or_else(|| nvr_device::Credentials {

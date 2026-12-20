@@ -9,9 +9,9 @@ mod screen;
 use std::sync::Arc;
 
 use multicast::MulticastLock;
+use nvr_core::{Platform, Videos};
 use nvr_secrets::Keychain;
 use nvr_ui::android::{self, AndroidApp};
-use nvr_ui::{Platform, Videos};
 
 #[unsafe(no_mangle)]
 fn android_main(app: AndroidApp) {

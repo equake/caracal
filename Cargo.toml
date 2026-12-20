@@ -33,6 +33,7 @@ nvr-xmcloud = { path = "crates/xmcloud" }
 anyhow = "1"
 async-trait = "0.1"
 bytes = "1"
+chrono = { version = "0.4", default-features = false, features = ["clock"] }
 log = "0.4"
 md-5 = "0.10"
 serde = { version = "1", features = ["derive"] }

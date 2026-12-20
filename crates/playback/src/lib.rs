@@ -3,9 +3,11 @@
 //! of the app logic, in `nvr-core`, does without it.
 
 mod download;
+mod downloads;
 mod live;
 mod replay;
 
 pub use download::{Clip, Download, Progress};
+pub use downloads::{Downloads, Job};
 pub use live::{AudioSink, LiveView, State};
 pub use replay::SPEEDS;

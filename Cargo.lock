@@ -795,6 +795,7 @@ dependencies = [
  "dirs",
  "env_logger",
  "log",
+ "nvr-core",
  "nvr-device",
  "nvr-drivers",
  "nvr-secrets",
@@ -816,6 +817,7 @@ dependencies = [
  "log",
  "ndk 0.9.0",
  "ndk-sys 0.6.0+11769913",
+ "nvr-core",
  "nvr-drivers",
  "nvr-scan",
  "nvr-secrets",
@@ -3503,6 +3505,7 @@ name = "nvr-core"
 version = "0.1.0"
 dependencies = [
  "async-trait",
+ "chrono",
  "log",
  "nvr-device",
  "serde",

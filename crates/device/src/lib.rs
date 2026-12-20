@@ -20,7 +20,7 @@ pub use details::{
     RawChange, Span, Topic, Value, Word,
 };
 pub use recordings::{Recording, RecordingKind, Recordings};
-pub use time::{seconds, time_at};
+pub use time::{seconds, time_at, time_of_day};
 
 #[derive(Debug, thiserror::Error)]
 pub enum Error {

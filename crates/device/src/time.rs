@@ -37,6 +37,11 @@ pub fn time_at(seconds: i64) -> DateTime {
     }
 }
 
+/// The time of day, as `14:05:09`.
+pub fn time_of_day(t: DateTime) -> String {
+    format!("{:02}:{:02}:{:02}", t.hour, t.minute, t.second)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

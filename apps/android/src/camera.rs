@@ -13,9 +13,9 @@ use jni::{Env, JavaVM, jni_sig, jni_str};
 use ndk::media::image_reader::{AcquireResult, Image, ImageFormat, ImageReader};
 use ndk::native_window::NativeWindow;
 use ndk_sys::{self as sys, acamera_metadata_tag as Tag, camera_status_t};
+use nvr_core::{CodeCamera, Seen};
 use nvr_scan::{Luma, Square};
 use nvr_ui::android::AndroidApp;
-use nvr_ui::{Camera, Seen};
 
 // `ndk-sys` declares the functions, but does not link to them.
 #[link(name = "camera2ndk")]
@@ -50,7 +50,7 @@ impl PhoneCamera {
     }
 }
 
-impl Camera for PhoneCamera {
+impl CodeCamera for PhoneCamera {
     fn allowed(&self) -> bool {
         self.with_activity(|env, activity| {
             let permission = env.new_string(PERMISSION)?;

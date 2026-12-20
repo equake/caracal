@@ -707,7 +707,8 @@ impl Player {
             return window.invoke_show_notice(window.global::<Texts>().invoke_no_picture());
         }
         let camera = window.get_focused().name;
-        let name = picture_name(&window.get_device_name(), &camera, chrono::Local::now());
+        let now = nvr_core::local(std::time::SystemTime::now());
+        let name = nvr_core::media_name(&window.get_device_name(), &camera, now);
         let (rt, window) = (self.rt.clone(), window.as_weak());
         main.grab = Some(Box::new(move |frame| {
             rt.spawn_blocking(move || {
@@ -1159,7 +1160,7 @@ impl Player {
                 }
             });
         }
-        let time = format!("{:02}:{:02}:{:02}", clock.hour, clock.minute, clock.second);
+        let time = nvr_device::time_of_day(clock);
         if recordings.get_clock() != time.as_str() {
             recordings.set_clock(time.into());
         }
@@ -1245,18 +1246,6 @@ struct Watched {
     grab: Option<Grab>,
     /// Whether its sound goes to the speaker.
     heard: bool,
-}
-
-/// A file name, without extension. Devices choose the names of their cameras, so they
-/// must not be able to choose a folder.
-fn picture_name(device: &str, camera: &str, at: chrono::DateTime<chrono::Local>) -> String {
-    let clean = |name: &str| -> String {
-        let safe = |c: char| if c.is_alphanumeric() || " -_".contains(c) { c } else { '_' };
-        name.trim().chars().take(40).map(safe).collect()
-    };
-    format!("{} {} {}", clean(device), clean(camera), at.format("%Y-%m-%d %H-%M-%S"))
-        .trim_start()
-        .to_owned()
 }
 
 impl Watched {
@@ -1351,14 +1340,5 @@ mod tests {
         // The smaller stream, or an old camera.
         assert_eq!((alone((704, 576)), shape((704, 576), Some((704, 576)))), (None, None));
         assert_eq!(shape((704, 576), Some((352, 288))), Some((704, 576)));
-    }
-
-    #[test]
-    fn picture_names_are_safe() {
-        use chrono::TimeZone;
-        let at = chrono::Local.with_ymd_and_hms(2026, 12, 17, 9, 5, 3).unwrap();
-        assert_eq!(picture_name("Casa", "Portão 1", at), "Casa Portão 1 2026-12-17 09-05-03");
-        let name = picture_name("../..\\a", &"x/".repeat(500), at);
-        assert!(name.len() < 120 && !name.contains(['/', '\\', '.']), "{name}");
     }
 }

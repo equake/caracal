@@ -4,7 +4,7 @@ use std::fs::OpenOptions;
 use std::io::{self, ErrorKind, Write};
 use std::path::{Path, PathBuf};
 
-use crate::backup::file_name;
+use crate::names::file_name;
 use crate::private;
 
 fn path(dir: &Path, device: &str) -> PathBuf {

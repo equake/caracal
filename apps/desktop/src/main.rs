@@ -15,9 +15,10 @@ use std::env::var;
 use std::sync::Arc;
 
 use anyhow::{Context, Result};
+use nvr_core::{Platform, Videos};
 use nvr_device::{Credentials, Endpoint};
 use nvr_secrets::Keychain;
-use nvr_ui::{Platform, Start, Videos};
+use nvr_ui::Start;
 
 fn main() -> Result<()> {
     // Without a GPU, such as in a virtual machine, drawing on the CPU is better than

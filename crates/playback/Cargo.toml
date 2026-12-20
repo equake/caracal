@@ -14,7 +14,7 @@ nvr-media.workspace = true
 tokio.workspace = true
 
 [dev-dependencies]
-chrono = { version = "0.4", default-features = false, features = ["clock"] }
+chrono.workspace = true
 async-trait.workspace = true
 nvr-dahua-sim.workspace = true
 nvr-driver-dahua.workspace = true

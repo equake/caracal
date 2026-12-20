@@ -71,13 +71,13 @@ impl Devices {
         let Some(device) = self.player.borrow().device() else { return };
         self.reset_raw(&window);
         window.global::<Raw>().set_reading(true);
-        let run = self.platform.runtime.spawn({
+        let run = self.hub.run({
             let device = device.clone();
             async move { device.raw().ok_or(Error::Unsupported)?.names().await }
         });
         let this = self.clone();
         self.show(async move {
-            let result = run.await.unwrap_or_else(|e| Err(Error::Protocol(e.to_string())));
+            let result = run.await;
             let Some(window) = this.window.upgrade() else { return };
             if !this.is_shown(&device) {
                 return;
@@ -108,13 +108,13 @@ impl Devices {
         raw.set_checked(false);
         raw.set_problem("".into());
         self.raw.borrow_mut().open = None;
-        let run = self.platform.runtime.spawn({
+        let run = self.hub.run({
             let (device, name) = (device.clone(), name.clone());
             async move { device.raw().ok_or(Error::Unsupported)?.read(&name).await }
         });
         let this = self.clone();
         self.show(async move {
-            let result = run.await.unwrap_or_else(|e| Err(Error::Protocol(e.to_string())));
+            let result = run.await;
             let Some(window) = this.window.upgrade() else { return };
             let (raw, texts) = (window.global::<Raw>(), window.global::<Texts>());
             // Another one was chosen in the meantime.
@@ -172,22 +172,17 @@ impl Devices {
         let Some((name, from)) = self.raw.borrow().open.clone() else { return };
         let to = raw.get_text().to_string();
         changes.set_saving(true);
-        let (folder, whose) = self.backups(&window);
-        let run = self.platform.runtime.spawn({
+        let backups = self.backups(&window, None);
+        let run = self.hub.run({
             let device = device.clone();
             async move {
-                let keep = |kept: &str, old: &[u8]| {
-                    let at = chrono::Local::now().format("%Y-%m-%d %H-%M-%S%.3f").to_string();
-                    let path = nvr_core::keep(&folder, &whose, &at, kept, old)?;
-                    log::info!("old settings kept in {}", path.display());
-                    Ok(())
-                };
+                let keep = |kept: &str, old: &[u8]| backups.keep(kept, old);
                 device.raw().ok_or(Error::Unsupported)?.write(&name, &from, &to, &keep).await
             }
         });
         let this = self.clone();
         self.show(async move {
-            let result = run.await.unwrap_or_else(|e| Err(Error::Protocol(e.to_string())));
+            let result = run.await;
             let Some(window) = this.window.upgrade() else { return };
             let (raw, texts) = (window.global::<Raw>(), window.global::<Texts>());
             window.global::<Changes>().set_saving(false);

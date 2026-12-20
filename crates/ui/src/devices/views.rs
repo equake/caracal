@@ -4,8 +4,8 @@ use std::collections::HashMap;
 use std::rc::Rc;
 use std::sync::Arc;
 
-use nvr_core::{Member, Place, Registry, SavedDevice, SavedView, Source, VirtualDevice};
-use nvr_device::{ChannelId, Device, Driver, Endpoint, Error};
+use nvr_core::{Member, Registry, SavedDevice, SavedView, Source, VirtualDevice};
+use nvr_device::{ChannelId, Device, Error};
 use slint::{ComponentHandle, Model, SharedString, VecModel};
 
 use super::Devices;
@@ -94,8 +94,8 @@ impl Devices {
             let connecting = window.global::<Texts>().invoke_connecting();
             self.views.borrow_mut().asking.insert(id.clone(), connecting);
             let ask = async move {
-                let told = match this.link(&device, epoch).await? {
-                    Ok((driver, endpoint)) => this.connect(driver, endpoint, epoch).await?,
+                let told = match this.still(epoch, this.hub.link(&device).await)? {
+                    Ok(link) => this.connect(link, epoch).await?,
                     Err(e) => Err(e),
                 };
                 let window = this.window.upgrade()?;
@@ -234,15 +234,13 @@ impl Devices {
         window.set_message("".into());
         window.set_busy_id(view.id.as_str().into());
         window.set_busy(true);
-        let mut wanted: Vec<SavedDevice> = vec![];
-        for source in view.slots.iter().filter_map(|s| s.source.as_ref()) {
-            if wanted.iter().all(|d| d.id != source.device) {
-                wanted.extend(self.find(&source.device));
-            }
-        }
+        let wanted: Vec<SavedDevice> = {
+            let registry = self.registry.borrow();
+            view.devices(registry.as_ref().ok()?).into_iter().cloned().collect()
+        };
         let (mut members, mut locked) = (vec![], vec![]);
         for device in &wanted {
-            let link = self.link(device, epoch).await?;
+            let link = self.still(epoch, self.hub.link(device).await)?;
             if matches!(link, Err(Error::Auth)) {
                 locked.push(device.name.as_str());
             }
@@ -252,26 +250,7 @@ impl Devices {
             let (id, name) = (device.id.clone(), device.name.clone());
             members.push(Arc::new(Member::new(id, name, link, connected)));
         }
-        let places = {
-            let registry = self.registry.borrow();
-            let registry = registry.as_ref().ok()?;
-            let place = |slot: &nvr_core::Slot| {
-                let member = |s: &Source| {
-                    let i = wanted.iter().position(|d| d.id == s.device)?;
-                    Some((i, ChannelId(s.channel)))
-                };
-                Place {
-                    id: ChannelId(slot.id),
-                    name: slot
-                        .source
-                        .as_ref()
-                        .map_or_else(|| slot.was.clone(), |s| registry.channel_name(s)),
-                    from: slot.source.as_ref().and_then(member),
-                }
-            };
-            view.slots.iter().map(place).collect()
-        };
-        let device = Arc::new(VirtualDevice::new(places, members));
+        let device = Arc::new(view.device(self.registry.borrow().as_ref().ok()?, members));
         self.views.borrow_mut().open = Some(device.clone());
         window.set_weak_password(false);
         self.show_device(&window, device, Some(&view.id), &view.name, None);
@@ -281,19 +260,6 @@ impl Devices {
                 .invoke_show_notice(window.global::<Texts>().invoke_passwords_needed(names.into()));
         }
         Some(())
-    }
-
-    /// How to connect to a saved device without asking anything. `Auth` if its password is
-    /// not known.
-    async fn link(
-        &self,
-        device: &SavedDevice,
-        epoch: u64,
-    ) -> Option<Result<(Arc<dyn Driver>, Endpoint), Error>> {
-        let Some(driver) = self.driver(device) else { return Some(Err(Error::Unsupported)) };
-        let password = self.password(&device.id, epoch).await?;
-        let password = password.ok().flatten().ok_or(Error::Auth);
-        Some(password.map(|password| (driver, super::endpoint(device, password))))
     }
 
     /// One of the devices of the view connected, and told its channels.

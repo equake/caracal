@@ -1,44 +1,17 @@
-//! Recordings kept as files, one at a time, so as to ask little of the device.
+//! Asking for recordings to be kept as files, and how far that is.
 
-use std::collections::VecDeque;
 use std::rc::Rc;
-use std::sync::Arc;
 
-use nvr_device::{ChannelId, DateTime, Device};
-use nvr_playback::{Clip, Download, Progress};
+use nvr_core::media_name;
+use nvr_device::{ChannelId, time_of_day};
+use nvr_playback::{Clip, Job, Progress};
 use slint::ComponentHandle;
 
 use super::Devices;
 use crate::{Main, Recordings, Texts, language};
 
-/// In the names of files still being written, and of the parts kept beside them.
-const PARTIAL: &str = ".part.mp4";
-
-#[derive(Default)]
-pub(super) struct DownloadState {
-    current: Option<(Download, Job)>,
-    waiting: VecDeque<Job>,
-}
-
-struct Job {
-    device: Arc<dyn Device>,
-    channel: ChannelId,
-    clip: Clip,
-    /// Of the file, without extension.
-    name: String,
-    /// As shown.
-    what: String,
-}
-
 impl Devices {
     pub(super) fn attach_downloads(self: &Rc<Self>, window: &Main) {
-        // What a closed app left unfinished.
-        let partial = |e: &std::fs::DirEntry| e.file_name().to_string_lossy().contains(PARTIAL);
-        if let Ok(entries) = std::fs::read_dir(&self.platform.videos.folder) {
-            for entry in entries.flatten().filter(partial) {
-                let _ = std::fs::remove_file(entry.path());
-            }
-        }
         let recordings = window.global::<Recordings>();
         recordings.on_download({
             let this = self.clone();
@@ -65,12 +38,12 @@ impl Devices {
         recordings.on_cancel_download({
             let this = self.clone();
             move || {
-                this.downloads.borrow_mut().current = None;
+                this.downloads.borrow_mut().cancel();
                 if let Some(window) = this.window.upgrade() {
                     // How an older one went no longer matters.
                     window.global::<Recordings>().set_download_said("".into());
                 }
-                this.next_download();
+                this.show_downloads();
             }
         });
     }
@@ -100,69 +73,21 @@ impl Devices {
         };
         let camera = window.get_focused().name;
         let device_name = window.get_device_name();
-        let time = |t: &DateTime| format!("{:02}:{:02}:{:02}", t.hour, t.minute, t.second);
         let (start, end) = clip.times();
-        let what = format!("{camera} · {} – {}", time(&start), time(&end));
-        let at = format!(
-            "{:04}-{:02}-{:02} {:02}-{:02}-{:02}",
-            start.year, start.month, start.day, start.hour, start.minute, start.second
-        );
-        let name = file_name(&device_name, &camera, &at);
-        {
-            let mut state = self.downloads.borrow_mut();
-            let same = |job: &Job| job.channel == channel && job.clip == clip;
-            if state.current.as_ref().is_some_and(|(_, job)| same(job))
-                || state.waiting.iter().any(same)
-            {
-                return Some(what);
-            }
-            let shown = what.clone();
-            state.waiting.push_back(Job { device, channel, clip, name, what });
-            drop(state);
-            if self.downloads.borrow().current.is_none() {
-                self.next_download();
-            } else {
-                self.show_downloads();
-            }
-            Some(shown)
-        }
-    }
-
-    fn next_download(self: &Rc<Self>) {
-        let job = self.downloads.borrow_mut().waiting.pop_front();
-        if let Some(job) = job {
-            let videos = &self.platform.videos;
-            // Without it, the download fails and says why.
-            if let Err(e) = std::fs::create_dir_all(&videos.folder) {
-                log::warn!("{}: {e}", videos.folder.display());
-            }
-            let path = videos.folder.join(format!("{}{PARTIAL}", job.name));
-            let (keep, name) = (videos.keep.clone(), job.name.clone());
-            let weak = self.window.clone();
-            let changed = move || {
-                let _ = weak
-                    .upgrade_in_event_loop(|w| w.global::<Recordings>().invoke_download_changed());
-            };
-            let download = Download::start(
-                &self.platform.runtime,
-                job.device.clone(),
-                job.channel,
-                job.clip.clone(),
-                path,
-                move |file| keep(&name, file),
-                changed,
-            );
-            self.downloads.borrow_mut().current = Some((download, job));
-        }
+        let what = format!("{camera} · {} – {}", time_of_day(start), time_of_day(end));
+        let name = media_name(&device_name, &camera, start);
+        let job = Job { device, channel, clip, name, what: what.clone() };
+        self.downloads.borrow_mut().add(job);
         self.show_downloads();
+        Some(what)
     }
 
     /// When the download goes on, ends or fails.
     fn download_changed(self: &Rc<Self>) {
         let Some(window) = self.window.upgrade() else { return };
-        let progress = self.downloads.borrow().current.as_ref().map(|(d, _)| d.progress());
+        let ended = self.downloads.borrow_mut().advance();
         let texts = window.global::<Texts>();
-        let said = match progress {
+        let said = match ended {
             Some(Progress::Done(place)) => {
                 texts.invoke_video_saved(place.display().to_string().into())
             }
@@ -173,46 +98,16 @@ impl Devices {
         };
         window.global::<Recordings>().set_download_said(said.clone());
         window.invoke_show_notice(said);
-        self.downloads.borrow_mut().current = None;
-        self.next_download();
+        self.show_downloads();
     }
 
     fn show_downloads(&self) {
         let Some(window) = self.window.upgrade() else { return };
         let recordings = window.global::<Recordings>();
-        let state = self.downloads.borrow();
-        let (what, done) = match &state.current {
-            Some((download, job)) => {
-                let done = match download.progress() {
-                    Progress::Running(done) => done,
-                    _ => 1.0,
-                };
-                (job.what.clone(), done)
-            }
-            None => (String::new(), 0.0),
-        };
+        let downloads = self.downloads.borrow();
+        let (what, done) = downloads.current().unwrap_or_default();
         recordings.set_download_what(what.into());
         recordings.set_download_done(done);
-        recordings.set_download_waiting(state.waiting.len() as i32);
-    }
-}
-
-/// Of the device, the camera and when it was recorded, as file names take them.
-fn file_name(device: &str, camera: &str, at: &str) -> String {
-    let clean = |name: &str| -> String {
-        let safe = |c: char| if c.is_alphanumeric() || " -_".contains(c) { c } else { '_' };
-        name.trim().chars().take(40).map(safe).collect()
-    };
-    format!("{} {} {at}", clean(device), clean(camera)).trim_start().to_owned()
-}
-
-#[cfg(test)]
-mod tests {
-    #[test]
-    fn file_names_are_safe() {
-        let at = "2026-12-17 09-05-03";
-        assert_eq!(super::file_name("Casa", "Portão 1", at), "Casa Portão 1 2026-12-17 09-05-03");
-        let name = super::file_name("../..\\a", &"x/".repeat(500), at);
-        assert!(name.len() < 120 && !name.contains(['/', '\\', '.']), "{name}");
+        recordings.set_download_waiting(downloads.waiting() as i32);
     }
 }
