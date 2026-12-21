@@ -8,11 +8,11 @@ publish.workspace = true
 
 [dependencies]
 base64.workspace = true
-nvr-dahua.workspace = true
 log.workspace = true
 sha1.workspace = true
 thiserror.workspace = true
 tokio.workspace = true
 
 [dev-dependencies]
+nvr-dahua.workspace = true
 nvr-dahua-sim.workspace = true

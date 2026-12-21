@@ -140,11 +140,11 @@ impl Cloud {
     async fn open(&self, port: u16) -> Result<Box<dyn IoStream>, Fault> {
         match self {
             Self::Intelbras(tunnel) => match tunnel.open(port).await {
-                Ok(stream) => Ok(Box::new(stream)),
+                Ok(stream) => Ok(Box::new(stream) as Box<dyn IoStream>),
                 Err(e) => Err(Fault::of_intelbras(&e)),
             },
             Self::Dahua(tunnel) => match tunnel.open(port).await {
-                Ok(stream) => Ok(Box::new(stream)),
+                Ok(stream) => Ok(Box::new(stream) as Box<dyn IoStream>),
                 Err(e) => Err(Fault::of_dahua(&e)),
             },
         }

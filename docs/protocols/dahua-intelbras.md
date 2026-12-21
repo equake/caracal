@@ -27,9 +27,16 @@ Each transport is optional behind the same capability model. A device that
 only offers a subset of the features must still be usable; unsupported features
 are reported through `nvr-device` as `None` or `Error::Unsupported`.
 
-## Intelbras Cloud por serial/QR
+## Through the maker's cloud
 
-O login real pela Intelbras Cloud não está implementado. A análise estática do Guardian identificou T2U/VVEye + túnel local + NetSDK privado no fluxo NVD comum, com identidade de cliente e especificação ausentes; Easy4IP/DoLynk/Mibo são perfis separados. Veja [Intelbras Cloud: situação e limites](intelbras-cloud.md) antes de propor uma implementação.
+The driver reaches a device by its serial number through the maker's cloud, when
+the local network does not answer or no address is given. An Intelbras
+recorder uses **Intelbras Cloud** (T2U CONNECT) and a Dahua one **Easy4IP**;
+both are asked at once. Through either tunnel the same HTTP CGI and RTSP are
+spoken to the device's ports, with the device's own user and password. No
+account is needed. See [Intelbras Cloud](intelbras-cloud.md) and
+[Easy4IP](easy4ip.md) for the protocols and their limits. Neither has been
+validated on real hardware by this project yet.
 
 ## Background
 

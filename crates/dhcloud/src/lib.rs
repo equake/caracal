@@ -23,8 +23,6 @@ mod signal;
 #[cfg(test)]
 mod tests;
 
-use std::io;
-use std::pin::Pin;
 use std::sync::Arc;
 
 use tokio::sync::Mutex;
@@ -104,32 +102,3 @@ impl Tunnel {
         }
     }
 }
-
-/// What `nvr-dahua` needs to speak to the device through this tunnel.
-impl nvr_dahua::Tunnel for Tunnel {
-    fn open(
-        &self,
-        port: u16,
-    ) -> Pin<Box<dyn Future<Output = io::Result<Box<dyn nvr_dahua::IoStream>>> + Send + '_>> {
-        Box::pin(async move {
-            let stream = self.open(port).await.map_err(as_io)?;
-            Ok(Box::new(stream) as Box<dyn nvr_dahua::IoStream>)
-        })
-    }
-}
-
-fn as_io(error: Error) -> io::Error {
-    use io::ErrorKind;
-    match error {
-        Error::Io(e) => e,
-        Error::NoAnswer | Error::NoWayThrough | Error::Lost => {
-            io::Error::new(ErrorKind::TimedOut, error.to_string())
-        }
-        Error::Offline => io::Error::new(ErrorKind::ConnectionRefused, error.to_string()),
-        Error::Password | Error::Refused(_) | Error::Unsupported => {
-            io::Error::new(ErrorKind::PermissionDenied, error.to_string())
-        }
-    }
-}
-
-use std::future::Future;

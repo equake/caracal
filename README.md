@@ -18,7 +18,7 @@ It runs on Linux, macOS, Windows and Android.
 | Events | Yes | Yes; event behavior still needs validation on real devices |
 | Recording playback and download | Yes | Yes, on LAN; real-device validation pending |
 | Device and camera details/settings | Yes | Not implemented yet |
-| Access through the maker's cloud | Experimental | Not implemented |
+| Access through the maker's cloud | Experimental (XMEye) | Experimental (Intelbras Cloud, Easy4IP) |
 
 Manual entry lets you choose a protocol when the build includes more than one
 driver. Discovered devices and QR codes carry the driver that matched them.
