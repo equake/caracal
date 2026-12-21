@@ -8,9 +8,10 @@ use std::time::Duration;
 
 use serde_json::{Value, json};
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWriteExt};
-use tokio::net::TcpStream;
 use tokio::time::timeout;
 
+use crate::Tunnel;
+use crate::link::{BoxIoStream, dial};
 use crate::{Error, Result};
 
 pub const HEADER_LEN: usize = 32;
@@ -94,7 +95,7 @@ pub fn trim_json(bytes: &[u8]) -> &[u8] {
 }
 
 pub struct DhipConnection {
-    tcp: TcpStream,
+    tcp: BoxIoStream,
     pub session: u32,
     next_id: u32,
     pub keepalive_interval: Duration,
@@ -102,11 +103,18 @@ pub struct DhipConnection {
 
 impl DhipConnection {
     pub async fn connect(host: &str, port: u16) -> Result<Self> {
-        let tcp = timeout(CONNECT_TIMEOUT, TcpStream::connect((host, port)))
-            .await
-            .map_err(|_| Error::Timeout("connecting to device"))??;
-        tcp.set_nodelay(true)?;
-        Ok(Self { tcp, session: 0, next_id: 1, keepalive_interval: Duration::from_secs(30) })
+        let tcp = dial(None, host, port, CONNECT_TIMEOUT, "connecting to device").await?;
+        Ok(Self::on(tcp))
+    }
+
+    /// To the same port of the device, but through a tunnel: see [`Tunnel`].
+    pub async fn through(tunnel: &dyn Tunnel, port: u16) -> Result<Self> {
+        let tcp = dial(Some(tunnel), "", port, CONNECT_TIMEOUT, "connecting to device").await?;
+        Ok(Self::on(tcp))
+    }
+
+    fn on(tcp: BoxIoStream) -> Self {
+        Self { tcp, session: 0, next_id: 1, keepalive_interval: Duration::from_secs(30) }
     }
 
     pub async fn login(&mut self, username: &str, password: &str) -> Result<()> {

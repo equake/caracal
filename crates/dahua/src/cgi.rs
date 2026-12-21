@@ -1,11 +1,12 @@
 //! Typed wrappers for the Dahua/Intelbras HTTP CGI API.
 
 use std::collections::{BTreeMap, BTreeSet};
+use std::sync::Arc;
 
 use crate::auth::Credentials;
 use crate::http::{HttpClient, HttpStream, encode_query_value};
 use crate::time::{DateTime, TimeZone};
-use crate::{Error, Result};
+use crate::{Error, Result, Tunnel};
 
 pub struct Cgi {
     http: HttpClient,
@@ -31,6 +32,12 @@ const MAX_FACTORY_OBJECT_LENGTH: usize = 128;
 impl Cgi {
     pub fn new(host: impl Into<String>, port: u16, credentials: Credentials) -> Self {
         Self { http: HttpClient::new(host, port, credentials) }
+    }
+
+    /// As [`Cgi::new`], to the same port of the device but through a tunnel: see
+    /// [`Tunnel`].
+    pub fn through(tunnel: Arc<dyn Tunnel>, port: u16, credentials: Credentials) -> Self {
+        Self { http: HttpClient::through(tunnel, port, credentials) }
     }
 
     async fn get(&self, file: &str, query: &str) -> Result<String> {

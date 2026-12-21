@@ -41,13 +41,18 @@ impl Draft {
             "" => host.clone(),
             name => name.to_owned(),
         };
+        let cloud = Some(cloud).filter(|c| !c.is_empty());
+        // Another device may be on another cloud.
+        let same = |old: &&SavedDevice| old.driver == self.driver && old.cloud == cloud;
+        let cloud_via = old.filter(same).and_then(|old| old.cloud_via.clone());
         Ok(SavedDevice {
             name,
             driver: self.driver,
             host,
             port,
             username: self.username.trim().to_owned(),
-            cloud: Some(cloud).filter(|c| !c.is_empty()),
+            cloud,
+            cloud_via,
             use_cloud: self.use_cloud,
             ..old.cloned().unwrap_or_default()
         })

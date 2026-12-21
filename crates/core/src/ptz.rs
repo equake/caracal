@@ -212,7 +212,12 @@ mod tests {
 
     impl Fake {
         fn new(failures: u32) -> Self {
-            let info = DeviceInfo { model: String::new(), channels: vec![], cloud_id: None };
+            let info = DeviceInfo {
+                model: String::new(),
+                channels: vec![],
+                cloud_id: None,
+                cloud_via: None,
+            };
             let (failures, log) = (Mutex::new(failures), Mutex::default());
             Self(Arc::new(Inner { info, failures, log }))
         }

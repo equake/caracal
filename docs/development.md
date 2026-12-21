@@ -138,6 +138,10 @@ To try the cloud from the command line, set `CARACAL_SERIAL` (with or without
 `CARACAL_HOST`). From the local network, `CARACAL_CLOUD_OUTSIDE=1` skips the
 local addresses, as from elsewhere: on most routers that ends at the relay.
 
+The Intelbras Cloud and Easy4IP tunnels are tested with a cloud on the same
+machine (`crates/ibcloud/src/fake.rs`, `crates/dhcloud/src/fake.rs`) and the
+Dahua simulator behind it, with lost datagrams in the Easy4IP case.
+
 ## Adding a language
 
 The interface is in English and Portuguese. To add a language:

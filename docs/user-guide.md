@@ -191,29 +191,48 @@ and add its name to `crates/ui/ui/settings.slint` and
 
 ## Through the cloud
 
-Cloud access is currently experimental and available only for XMEye/Sofia
-devices.
+Cloud access is experimental, for XMEye/Sofia and for Dahua/Intelbras devices.
 
-In the form of a device, *Also through the XMEye cloud* takes its cloud number,
-which is the serial number on its label; connecting once on the local network
-fills it in. When the address does not answer, the app then asks the maker's
-servers where the device is, by that number alone, with no account and no key of
-the maker's app. Both ends then say hello to each other at once, which opens a
-way through their routers. Where none opens, as on many mobile networks, a
-server of the maker passes everything on: slower, and through it devices send
-only the smaller stream, which the enlarged camera then shows. The way that
-worked is tried first the next time.
+In the form of a device, *Also through the XMEye cloud* or *Also through the
+Intelbras Cloud / Easy4IP cloud* takes its cloud number, which is the serial
+number on its label; connecting once on the local network fills it in. No
+account and no key of the maker's app are needed in any of them. When the
+address does not answer, the app then asks the maker's servers where the device
+is, by that number alone.
+
+For XMEye, both ends say hello to each other at once, which opens a way through
+their routers. Where none opens, as on many mobile networks, a server of the
+maker passes everything on: slower, and through it devices send only the
+smaller stream, which the enlarged camera then shows. The way that worked is
+tried first the next time.
+
+For Dahua/Intelbras, an Intelbras recorder is looked for on Intelbras Cloud and
+a Dahua one on Easy4IP, both at once, as which one a device uses cannot be
+known before reaching it. The tunnel always goes through the servers of the
+maker; it reaches the same HTTP and RTSP ports of the device, so channels, live
+video, PTZ, events and recordings work as on the local network. Through it the
+smaller stream is the better choice. Some devices ask for a password for cloud
+access, which is not supported yet. Neither cloud has been tested on real
+hardware by this project yet.
+
+The cloud that reached the device is remembered with it: the connections after
+the first take that same one directly, without asking the other. The app
+chooses again when the cloud number changes, or when the device is removed and
+added back.
 
 On Android, *Read the QR code of the device* fills in the form from the code on
 its label. Newer codes also hold the user and password, so do not share a
 picture of yours. Nothing the camera sees is kept or sent, and connecting is up
 to you.
 
-What goes through is DVRIP as on the local network, with the device's own user
-and password, and no more protection: anyone on the way, the maker's servers
-included, could see the video. Use a strong password. The servers belong to the
-maker and may change at any time; a VPN is the sure way. Learned from
-[xmeye-cloud](https://github.com/derivia/xmeye-cloud) (MIT, Lorran).
+What goes through is the device's own protocol as on the local network, with
+its own user and password, and no more protection: anyone on the way, the
+maker's servers included, could see the video. Use a strong password. The
+servers belong to the maker and may change at any time; a VPN is the sure way.
+Learned from [xmeye-cloud](https://github.com/derivia/xmeye-cloud) (MIT,
+Lorran), [homebridge-intelbras-cloud](https://github.com/italofialho/homebridge-intelbras-cloud)
+(Apache-2.0), [dahua-p2p-bridge](https://github.com/ducdt1298/dahua-p2p-bridge)
+(MIT) and [dh-p2p](https://github.com/khoanguyen-3fc/dh-p2p) (MIT).
 
 ## Security and network
 
@@ -233,10 +252,12 @@ a trusted network or VPN is still the safer choice. HTTP Digest/Basic
 authentication and RTSP do not encrypt video or credentials by themselves.
 
 The Dahua/Intelbras driver supports LAN discovery, channels, live video with
-audio, PTZ/presets, events and recording playback/download on the LAN. The
+audio, PTZ/presets, events and recording playback/download on the LAN, and the
+same through Intelbras Cloud or Easy4IP by the device's serial number. The
 device/camera details screen and changing settings are not implemented yet;
-those remain XMEye/Sofia only. Intelbras Cloud login by serial/QR is not
-implemented; see [its transport constraints](protocols/intelbras-cloud.md).
+those remain XMEye/Sofia only. See the [Intelbras Cloud](protocols/intelbras-cloud.md)
+and [Easy4IP](protocols/easy4ip.md) notes for how each tunnel works and its
+limits.
 Repeated wrong logins can lock the account: use
 these protocols on a trusted network or a VPN, and never expose ports 80, 554,
 5000, 37777 or 37810 to the internet.

@@ -7,10 +7,11 @@ use std::time::Duration;
 use base64::Engine as _;
 use bytes::{Buf, Bytes, BytesMut};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
-use tokio::net::TcpStream;
 use tokio::time::{Instant, timeout};
 
+use crate::Tunnel;
 use crate::auth::{AuthState, Credentials, Tries};
+use crate::link::{BoxIoStream, dial};
 use crate::rtp::{AudioDepacketizer, Depacketizer};
 use crate::time::DateTime;
 use crate::{Error, Result};
@@ -80,7 +81,22 @@ pub async fn connect(
     path_query: &str,
     credentials: Credentials,
 ) -> Result<RtspSession> {
-    connect_inner(host, port, path_query, credentials, None).await.map_err(ConnectError::into_error)
+    connect_inner(None, host, port, path_query, credentials, None)
+        .await
+        .map_err(ConnectError::into_error)
+}
+
+/// As [`connect`], to the same port of the device but through a tunnel: see [`Tunnel`].
+pub async fn connect_through(
+    tunnel: &dyn Tunnel,
+    host: &str,
+    port: u16,
+    path_query: &str,
+    credentials: Credentials,
+) -> Result<RtspSession> {
+    connect_inner(Some(tunnel), host, port, path_query, credentials, None)
+        .await
+        .map_err(ConnectError::into_error)
 }
 
 /// Connects and starts a recorded session, optionally at an RTSP `clock` range.
@@ -94,13 +110,41 @@ pub async fn connect_playback(
     let onvif_replay =
         range_clock.as_deref().is_some_and(|value| value.trim_start().starts_with("clock="));
     let options = PlaybackConnect { range_clock: range_clock.as_deref(), onvif_replay };
-    let result = connect_inner(host, port, path_query, credentials.clone(), Some(options)).await;
-    if !onvif_replay {
+    connect_with(None, host, port, path_query, credentials, options).await
+}
+
+/// As [`connect_playback`], to the same port of the device but through a tunnel.
+pub async fn connect_playback_through(
+    tunnel: &dyn Tunnel,
+    host: &str,
+    port: u16,
+    path_query: &str,
+    credentials: Credentials,
+    range_clock: Option<String>,
+) -> Result<RtspSession> {
+    let onvif_replay =
+        range_clock.as_deref().is_some_and(|value| value.trim_start().starts_with("clock="));
+    let options = PlaybackConnect { range_clock: range_clock.as_deref(), onvif_replay };
+    connect_with(Some(tunnel), host, port, path_query, credentials, options).await
+}
+
+async fn connect_with(
+    tunnel: Option<&dyn Tunnel>,
+    host: &str,
+    port: u16,
+    path_query: &str,
+    credentials: Credentials,
+    options: PlaybackConnect<'_>,
+) -> Result<RtspSession> {
+    let result =
+        connect_inner(tunnel, host, port, path_query, credentials.clone(), Some(options)).await;
+    if !options.onvif_replay {
         return result.map_err(ConnectError::into_error);
     }
     match result {
         Err(ConnectError::Play(Error::Status { code: 400 | 405 | 501 | 551, .. })) => {
             connect_inner(
+                tunnel,
                 host,
                 port,
                 path_query,
@@ -146,6 +190,7 @@ impl From<io::Error> for ConnectError {
 }
 
 async fn connect_inner(
+    tunnel: Option<&dyn Tunnel>,
     host: &str,
     port: u16,
     path_query: &str,
@@ -153,11 +198,7 @@ async fn connect_inner(
     playback: Option<PlaybackConnect<'_>>,
 ) -> std::result::Result<RtspSession, ConnectError> {
     let base_url = url(host, port, path_query);
-    let address = (host, port);
-    let tcp = timeout(CONNECT_TIMEOUT, TcpStream::connect(address))
-        .await
-        .map_err(|_| Error::Timeout("connecting to RTSP"))??;
-    tcp.set_nodelay(true)?;
+    let tcp = dial(tunnel, host, port, CONNECT_TIMEOUT, "connecting to RTSP").await?;
     let mut session = RtspSession {
         conn: Conn { tcp, buf: BytesMut::new() },
         base_url,
@@ -506,7 +547,7 @@ impl RtspSession {
 }
 
 struct Conn {
-    tcp: TcpStream,
+    tcp: BoxIoStream,
     buf: BytesMut,
 }
 

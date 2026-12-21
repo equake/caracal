@@ -124,7 +124,8 @@ mod tests {
     }
 
     async fn followed(answers: Vec<Result<u8>>, most: usize) -> Vec<String> {
-        let info = DeviceInfo { model: String::new(), channels: vec![], cloud_id: None };
+        let info =
+            DeviceInfo { model: String::new(), channels: vec![], cloud_id: None, cloud_via: None };
         let fake = Fake(info, Mutex::new(answers.into()));
         let mut all = vec![];
         feed(&fake, ChannelId(0), StreamKind::Main, |fed| {

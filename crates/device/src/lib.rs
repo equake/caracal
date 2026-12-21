@@ -170,6 +170,10 @@ pub struct DeviceInfo {
     pub channels: Vec<Channel>,
     /// What names it in the maker's cloud, if it tells: see [`Endpoint::cloud`].
     pub cloud_id: Option<String>,
+    /// Which cloud it was reached through, with the name the driver knows it by, so
+    /// that the next time the same one is taken; `None` on the local network, or when
+    /// it is not known.
+    pub cloud_via: Option<String>,
 }
 
 /// Dropping the stream closes it on the device.
@@ -320,6 +324,9 @@ pub struct Endpoint {
     /// What names the device in the maker's cloud, for drivers that can reach it there,
     /// such as a serial number: used when `host` does not answer. Kept out of logs.
     pub cloud: Option<String>,
+    /// The cloud to take, as last told by [`DeviceInfo::cloud_via`], when a driver has
+    /// more than one; `None` leaves the choice to the driver.
+    pub cloud_via: Option<String>,
 }
 
 // Keeps the cloud id out of logs: with it and a weak password, anyone could get in.
@@ -329,6 +336,7 @@ impl std::fmt::Debug for Endpoint {
             .field("host", &self.host)
             .field("port", &self.port)
             .field("cloud", &self.cloud.as_ref().map(|_| "…"))
+            .field("cloud_via", &self.cloud_via)
             .finish_non_exhaustive()
     }
 }

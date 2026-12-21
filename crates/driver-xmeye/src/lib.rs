@@ -93,7 +93,12 @@ impl dev::Driver for XmeyeDriver {
             })
             .collect();
         Ok(Arc::new(XmeyeDevice {
-            info: dev::DeviceInfo { model: conn.info().device_type.clone(), channels, cloud_id },
+            info: dev::DeviceInfo {
+                model: conn.info().device_type.clone(),
+                channels,
+                cloud_id,
+                cloud_via: None,
+            },
             endpoint: endpoint.clone(),
             doubtful: Arc::new(Mutex::new(doubtful)),
             spare: Mutex::new(Some((conn, Instant::now()))),

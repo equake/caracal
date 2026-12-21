@@ -41,6 +41,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             password: var("CARACAL_PASSWORD").unwrap_or_default(),
         },
         cloud: None,
+        cloud_via: None,
     };
     let device = driver.connect(&endpoint).await?;
     println!("{}, on {}", device.info().model, listener.local_addr()?);

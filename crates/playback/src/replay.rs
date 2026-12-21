@@ -491,7 +491,12 @@ mod tests {
         let rt = tokio::runtime::Runtime::new().unwrap();
         let log = Arc::new(Mutex::new(vec![]));
         let device = Arc::new(Fake {
-            info: DeviceInfo { model: "fake".into(), channels: vec![], cloud_id: None },
+            info: DeviceInfo {
+                model: "fake".into(),
+                channels: vec![],
+                cloud_id: None,
+                cloud_via: None,
+            },
             log: log.clone(),
         });
         let start =

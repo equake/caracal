@@ -42,6 +42,7 @@ async fn shows_several_recorders() {
             port: Some(port),
             credentials: Credentials { username: "admin".into(), password: "".into() },
             cloud: None,
+            cloud_via: None,
         };
         let link = Ok((Arc::new(XmeyeDriver) as _, endpoint));
         Arc::new(Member::new(i.to_string(), format!("Recorder {i}"), link, || {}))

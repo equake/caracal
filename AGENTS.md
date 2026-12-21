@@ -29,6 +29,8 @@ before changing code.
 | `crates/driver-dahua` | `device` on top of `dahua` |
 | `crates/drivers` | The list of every driver: the only place that names them all |
 | `crates/xmcloud` | XMEye cloud: a device by its serial number, from anywhere |
+| `crates/ibcloud` | Intelbras Cloud: a device by its serial number, from anywhere |
+| `crates/dhcloud` | Dahua Easy4IP cloud: a device by its serial number, from anywhere |
 | `crates/media` | FFmpeg decoding, GPU with software fallback |
 | `crates/audio` | Plays the sound of a camera |
 | `crates/core` | Saved devices, sessions and reconnection, shared by every front end, with or without pictures: no FFmpeg |

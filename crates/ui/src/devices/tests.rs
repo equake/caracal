@@ -338,7 +338,12 @@ impl Driver for FakeDriver {
                     presets: if i == 5 { vec![1, 4] } else { vec![] },
                 };
                 let channels = (0..6).map(channel).collect();
-                Ok(Arc::new(FakeDevice(DeviceInfo { model: "".into(), channels, cloud_id: None })))
+                Ok(Arc::new(FakeDevice(DeviceInfo {
+                    model: "".into(),
+                    channels,
+                    cloud_id: None,
+                    cloud_via: None,
+                })))
             }
             _ => Err(Error::Auth),
         }

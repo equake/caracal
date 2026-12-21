@@ -40,6 +40,10 @@ pub struct SavedDevice {
     /// Whether to reach it through the cloud when `host` does not answer.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub use_cloud: bool,
+    /// Which cloud reached it, as the driver named it: the same one is taken next
+    /// time, until the number in `cloud` changes or the device is removed.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cloud_via: Option<String>,
     #[serde(default, skip_serializing_if = "Layout::is_default")]
     pub layout: Layout,
     /// As the device told the last time, to choose from without connecting.
@@ -55,6 +59,7 @@ impl SavedDevice {
             credentials: Credentials { username: self.username.clone(), password },
             // If the user chose to reach it there.
             cloud: self.cloud.clone().filter(|c| self.use_cloud && !c.is_empty()),
+            cloud_via: self.cloud_via.clone().filter(|v| !v.is_empty()),
         }
     }
 }
@@ -181,6 +186,7 @@ impl Registry {
         let new = SavedDevice {
             channels: info.channels.iter().map(channel).collect(),
             cloud: old.cloud.clone().or_else(|| info.cloud_id.clone()),
+            cloud_via: old.cloud_via.clone().or_else(|| info.cloud_via.clone()),
             ..old.clone()
         };
         if new == *old { Ok(()) } else { self.save(new).map(drop) }
@@ -378,7 +384,11 @@ mod tests {
         };
         let channels = vec![channel(0, "Gate"), channel(1, "Yard")];
         let cloud_id = Some("0123456789".to_owned());
-        reg.learn(&a, &nvr_device::DeviceInfo { model: "".into(), channels, cloud_id }).unwrap();
+        reg.learn(
+            &a,
+            &nvr_device::DeviceInfo { model: "".into(), channels, cloud_id, cloud_via: None },
+        )
+        .unwrap();
         assert_eq!(reg.device(&a).unwrap().cloud.as_deref(), Some("0123456789"));
 
         let source = |device: &String, channel| Source { device: device.clone(), channel };
@@ -428,6 +438,62 @@ mod tests {
         std::fs::write(dir.path().join("file"), "in the way").unwrap();
         assert!(reg.save(device("a")).is_err());
         assert!(reg.devices().is_empty());
+    }
+
+    #[test]
+    fn keeps_the_cloud_that_worked_until_removed() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("devices.json");
+        let mut reg = Registry::open(&path).unwrap();
+        let mut saved = device("a");
+        saved.cloud = Some("0123456789".into());
+        saved.use_cloud = true;
+        let id = reg.save(saved).unwrap();
+        let info = |via: Option<&str>| nvr_device::DeviceInfo {
+            model: String::new(),
+            channels: vec![],
+            cloud_id: None,
+            cloud_via: via.map(str::to_owned),
+        };
+        // Reached through Easy4IP, or on the local network: no cloud is remembered.
+        reg.learn(&id, &info(Some("easy4ip"))).unwrap();
+        reg.learn(&id, &info(None)).unwrap();
+        let learned = reg.device(&id).unwrap();
+        assert_eq!(learned.cloud_via.as_deref(), Some("easy4ip"));
+        let endpoint = learned.endpoint("secret".into());
+        assert_eq!(endpoint.cloud_via.as_deref(), Some("easy4ip"));
+        // Editing the device keeps it.
+        let draft = crate::Draft {
+            driver: learned.driver.clone(),
+            address: "10.0.0.2".into(),
+            cloud: "0123456789".into(),
+            use_cloud: true,
+            ..Default::default()
+        };
+        let edited = draft.check(Some(learned)).unwrap();
+        assert_eq!(edited.cloud_via.as_deref(), Some("easy4ip"));
+        // Unless it became another device.
+        let draft = |driver: &str, cloud: &str| crate::Draft {
+            driver: driver.into(),
+            cloud: cloud.into(),
+            use_cloud: true,
+            ..Default::default()
+        };
+        let other = draft(&learned.driver, "9876543210").check(Some(learned)).unwrap();
+        assert_eq!(other.cloud_via, None);
+        let other = draft("another", "0123456789").check(Some(learned)).unwrap();
+        assert_eq!(other.cloud_via, None);
+        // Removed and added again, it is chosen anew.
+        reg.remove(&id).unwrap();
+        let again = crate::Draft {
+            driver: "dahua".into(),
+            cloud: "0123456789".into(),
+            use_cloud: true,
+            ..Default::default()
+        }
+        .check(None)
+        .unwrap();
+        assert_eq!(again.cloud_via, None);
     }
 
     #[cfg(unix)]
