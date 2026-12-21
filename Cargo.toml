@@ -30,6 +30,7 @@ nvr-ui = { path = "crates/ui" }
 nvr-dahua-sim = { path = "tools/dahua-sim" }
 nvr-dvrip-sim = { path = "tools/dvrip-sim" }
 nvr-xmcloud = { path = "crates/xmcloud" }
+nvr-ibcloud = { path = "crates/ibcloud" }
 anyhow = "1"
 async-trait = "0.1"
 bytes = "1"

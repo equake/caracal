@@ -3621,6 +3621,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "nvr-ibcloud"
+version = "0.1.0"
+dependencies = [
+ "log",
+ "nvr-dahua",
+ "nvr-dahua-sim",
+ "thiserror 2.0.21",
+ "tokio",
+]
+
+[[package]]
 name = "nvr-media"
 version = "0.1.0"
 dependencies = [
