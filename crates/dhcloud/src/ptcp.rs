@@ -28,7 +28,7 @@ pub(crate) const HEADER: usize = 24;
 const MAGIC: &[u8; 4] = b"PTCP";
 pub(crate) const SYNC_BODY: [u8; 4] = [0x00, 0x03, 0x01, 0x00];
 pub(crate) const PID_SYNC: u32 = 0x0002_FFFF;
-/// What we tell the device of our room, which is not limited.
+/// The most we tell the device of our room.
 pub(crate) const ROOM: u32 = 0xFFFF;
 
 pub(crate) fn encode(head: &Head, body: &[u8]) -> Vec<u8> {

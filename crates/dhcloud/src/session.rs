@@ -1,18 +1,23 @@
 //! One session with the device over UDP: what is written is sent again until the other
 //! end confirms it, and what arrives out of order is kept until its turn comes. Many
 //! connections travel on it, each known by a number of its own.
+//!
+//! All of them share one stream, so holding the device back holds every one. That is done
+//! only when a connection is alone in its session, as a recording is, which is read at the
+//! pace it is shown. Where there are others, the one read too slowly is ended.
 
 use std::collections::{BTreeMap, HashMap, VecDeque};
 use std::io;
 use std::net::SocketAddr;
 use std::pin::Pin;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::task::{Context, Poll};
 use std::time::Duration;
 
 use tokio::io::{AsyncRead, AsyncWrite, ReadBuf};
 use tokio::net::UdpSocket;
-use tokio::sync::{mpsc, oneshot};
+use tokio::sync::{Notify, mpsc, oneshot};
 use tokio::time::{Instant, MissedTickBehavior, interval};
 
 use crate::find::Met;
@@ -32,19 +37,39 @@ const PIECE: usize = 1200;
 const WINDOW: usize = 64 * 1024;
 /// Received ahead of its turn, at most, past which it is left to come again.
 const AHEAD: usize = 8 * 1024 * 1024;
-/// Between the session and the reader of a connection.
-const ROOM: usize = 256;
+/// Bytes waiting for the reader of a connection, at most: as many as can come at once
+/// when what was missing arrives.
+#[cfg(not(test))]
+const ROOM: usize = AHEAD;
+#[cfg(test)]
+pub(crate) const ROOM: usize = 256 * 1024;
+/// Past that, for what was on its way when the device was told there is no more room.
+const SLACK: usize = 64 * 1024;
 /// For the device to say a connection is open.
 const OPENED_IN: Duration = Duration::from_secs(10);
+/// For the device to confirm the last that was sent, once nobody uses the session.
+const CLOSED_IN: Duration = Duration::from_secs(3);
+
+/// What waits for the reader of a connection.
+struct Waiting {
+    bytes: AtomicUsize,
+    /// The device ended the connection, rather than the session losing it.
+    ended: AtomicBool,
+    /// Tells the session that there is room again.
+    read: Arc<Notify>,
+}
 
 /// A connection to one port of the device. Dropping it closes it.
 pub struct Stream {
     /// What the device sent. It ends when the device or the session ends the connection.
-    from_device: Option<mpsc::Receiver<Vec<u8>>>,
+    from_device: mpsc::UnboundedReceiver<Vec<u8>>,
+    waiting: Arc<Waiting>,
     /// What is written goes here, with the number of the connection.
     written: mpsc::UnboundedSender<(u32, Vec<u8>)>,
     realm: u32,
     ahead: VecDeque<u8>,
+    /// Which lasts as long as its connections.
+    _session: Arc<Session>,
 }
 
 impl AsyncRead for Stream {
@@ -59,18 +84,23 @@ impl AsyncRead for Stream {
             self.ahead.drain(..n);
             return Poll::Ready(Ok(()));
         }
-        let Some(from_device) = self.from_device.as_mut() else { return Poll::Ready(Ok(())) };
-        match from_device.poll_recv(cx) {
+        match self.from_device.poll_recv(cx) {
             Poll::Ready(Some(bytes)) => {
+                let before = self.waiting.bytes.fetch_sub(bytes.len(), Ordering::AcqRel);
+                if before > ROOM / 2 && before - bytes.len() <= ROOM / 2 {
+                    self.waiting.read.notify_one();
+                }
                 let n = buf.remaining().min(bytes.len());
                 buf.put_slice(&bytes[..n]);
                 self.ahead.extend(&bytes[n..]);
                 Poll::Ready(Ok(()))
             }
-            Poll::Ready(None) => {
-                self.from_device = None;
-                Poll::Ready(Ok(()))
-            }
+            Poll::Ready(None) if self.waiting.ended.load(Ordering::Acquire) => Poll::Ready(Ok(())),
+            // Not the end of what the device had to say.
+            Poll::Ready(None) => Poll::Ready(Err(io::Error::new(
+                io::ErrorKind::ConnectionReset,
+                "the connection through the cloud was lost",
+            ))),
             Poll::Pending => Poll::Pending,
         }
     }
@@ -113,23 +143,23 @@ type Written = (u32, Vec<u8>);
 
 /// What the application asks of the session.
 enum Order {
-    /// A connection to a port of the device: what the device sends goes back on the
-    /// first channel, and what is written comes on the second until the connection
-    /// ends.
-    Open { realm: u32, port: u16, to_app: mpsc::Sender<Vec<u8>>, opened: oneshot::Sender<()> },
+    /// A connection to a port of the device.
+    Open { realm: u32, port: u16, connection: Connection },
 }
 
 struct Connection {
-    to_app: mpsc::Sender<Vec<u8>>,
+    to_app: mpsc::UnboundedSender<Vec<u8>>,
+    waiting: Arc<Waiting>,
     /// Told once the device says `CONN`.
     opened: Option<oneshot::Sender<()>>,
 }
 
 /// One session with the device. Dropping it ends it.
 pub struct Session {
-    orders: Option<mpsc::Sender<Order>>,
+    orders: mpsc::Sender<Order>,
     /// What the applications write to their connections.
     written: mpsc::UnboundedSender<Written>,
+    read: Arc<Notify>,
 }
 
 impl Session {
@@ -137,31 +167,41 @@ impl Session {
     pub fn start(met: Met) -> Self {
         let (orders, from_app) = mpsc::channel::<Order>(64);
         let (written, from_writers) = mpsc::unbounded_channel();
+        let read = Arc::new(Notify::new());
+        let was_read = read.clone();
         tokio::spawn(async move {
-            if let Err(e) = run(met, from_app, from_writers).await {
+            if let Err(e) = run(met, from_app, from_writers, was_read).await {
                 log::debug!("cloud: {e}");
             }
         });
-        Self { orders: Some(orders), written }
+        Self { orders, written, read }
     }
 
     /// A connection to one port of the device, once the device says it is connected.
-    pub async fn open(&self, port: u16) -> Result<Stream> {
-        let Some(orders) = &self.orders else { return Err(Error::Lost) };
+    pub async fn open(self: &Arc<Self>, port: u16) -> Result<Stream> {
         // Not 0, which the device may take for no connection.
         let realm = u32::from_be_bytes(fresh::bytes(4).try_into().unwrap()).max(1);
-        let (to_app, from_device) = mpsc::channel::<Vec<u8>>(ROOM);
+        let (to_app, from_device) = mpsc::unbounded_channel::<Vec<u8>>();
         let (opened, is_open) = oneshot::channel();
-        orders.send(Order::Open { realm, port, to_app, opened }).await.map_err(|_| Error::Lost)?;
+        let waiting = Arc::new(Waiting {
+            bytes: AtomicUsize::new(0),
+            ended: AtomicBool::new(false),
+            read: self.read.clone(),
+        });
+        let connection = Connection { to_app, waiting: waiting.clone(), opened: Some(opened) };
+        self.orders.send(Order::Open { realm, port, connection }).await.map_err(|_| Error::Lost)?;
         let stream = Stream {
-            from_device: Some(from_device),
+            from_device,
+            waiting,
             written: self.written.clone(),
             realm,
             ahead: VecDeque::new(),
+            _session: self.clone(),
         };
         match tokio::time::timeout(OPENED_IN, is_open).await {
             Ok(Ok(())) => Ok(stream),
-            // The session ended, or the device never said the connection is open.
+            _ if self.orders.is_closed() => Err(Error::Lost),
+            // The device refused, or never said the connection is open.
             _ => Err(Error::NoWayThrough),
         }
     }
@@ -190,6 +230,8 @@ struct Live {
     /// Received before its turn, by first byte.
     ahead: BTreeMap<u32, Vec<u8>>,
     ahead_bytes: usize,
+    /// What comes next has to wait for the only connection to be read.
+    held: bool,
     /// Ours in each datagram, and the device's last.
     mid: u32,
     their_mid: u32,
@@ -207,12 +249,27 @@ impl Live {
         let head = Head {
             seq,
             ack: self.expecting,
-            pid: ptcp::ROOM,
+            pid: self.room(),
             lmid: self.mid,
             rmid: self.their_mid,
         };
         self.socket.send_to(&ptcp::encode(&head, body), self.agent).await.map_err(Error::Io)?;
         Ok(())
+    }
+
+    /// What the device is told it can still send.
+    fn room(&self) -> u32 {
+        match self.only() {
+            Some(connection) => {
+                let left = ROOM.saturating_sub(connection.waiting.bytes.load(Ordering::Acquire));
+                ptcp::ROOM.min(left as u32)
+            }
+            None => ptcp::ROOM,
+        }
+    }
+
+    fn only(&self) -> Option<&Connection> {
+        self.connections.values().next().filter(|_| self.connections.len() == 1)
     }
 
     /// Puts what to send after what was sent, in its place in the stream.
@@ -274,22 +331,44 @@ impl Live {
         if body.is_empty() {
             return Ok(false);
         }
-        if head.seq == self.expecting {
-            self.expecting = self.expecting.wrapping_add(body.len() as u32);
-            self.deliver(body).await?;
-            while let Some(bytes) = self.ahead.remove(&self.expecting) {
-                self.ahead_bytes -= bytes.len();
-                self.expecting = self.expecting.wrapping_add(bytes.len() as u32);
-                self.deliver(&bytes).await?;
+        // Ahead of its turn: kept, unless too much is already waiting for it.
+        let next = head.seq == self.expecting;
+        let kept = before(self.expecting, head.seq) && self.ahead_bytes + body.len() <= AHEAD;
+        if (next || kept) && !self.ahead.contains_key(&head.seq) {
+            self.ahead_bytes += body.len();
+            self.ahead.insert(head.seq, body.to_vec());
+        }
+        self.pass_on();
+        Ok(true)
+    }
+
+    /// Gives to the connections what came in its turn, while there is room for it.
+    fn pass_on(&mut self) {
+        self.held = false;
+        while let Some(body) = self.ahead.remove(&self.expecting) {
+            if !self.deliver(&body) {
+                self.ahead.insert(self.expecting, body);
+                self.held = true;
+                return;
             }
-        } else if before(self.expecting, head.seq) {
-            // Ahead of its turn: kept, unless too much is already waiting for it.
-            if self.ahead_bytes + body.len() <= AHEAD && !self.ahead.contains_key(&head.seq) {
-                self.ahead_bytes += body.len();
-                self.ahead.insert(head.seq, body.to_vec());
+            self.ahead_bytes -= body.len();
+            self.expecting = self.expecting.wrapping_add(body.len() as u32);
+        }
+    }
+
+    /// What was written to a connection, or that its reader was dropped.
+    fn write(&mut self, (realm, bytes): Written) {
+        if bytes.is_empty() {
+            if self.connections.remove(&realm).is_some() {
+                self.queue(ptcp::state(realm, false));
+            }
+        } else if self.connections.contains_key(&realm) {
+            // Also before the device says `CONN`: the connection is asked for already,
+            // and what is written to it is sent after that.
+            for piece in bytes.chunks(PIECE) {
+                self.queue(ptcp::data(realm, piece));
             }
         }
-        Ok(true)
     }
 
     fn confirmed(&mut self, ack: u32) {
@@ -317,15 +396,24 @@ impl Live {
         }
     }
 
-    async fn deliver(&mut self, body: &[u8]) -> Result<()> {
+    /// Whether it was taken: not while the only connection has no room.
+    fn deliver(&mut self, body: &[u8]) -> bool {
         match ptcp::parse(body) {
             Body::Data { realm, bytes } => {
                 if let Some(connection) = self.connections.get(&realm) {
-                    // A reader that is too slow loses its connection, not the session.
-                    if connection.to_app.try_send(bytes.to_vec()).is_err() {
+                    if connection.waiting.bytes.load(Ordering::Acquire) >= ROOM + SLACK {
+                        if self.connections.len() == 1 {
+                            return false;
+                        }
+                        // A reader that is too slow loses its connection, not the others.
+                        log::debug!("cloud: a connection is read too slowly, and was ended");
                         self.connections.remove(&realm);
                         self.queue(ptcp::state(realm, false));
+                        return true;
                     }
+                    connection.waiting.bytes.fetch_add(bytes.len(), Ordering::AcqRel);
+                    // Of one that was dropped, the session is about to be told.
+                    connection.to_app.send(bytes.to_vec()).ok();
                 }
             }
             Body::State { realm, connected } => {
@@ -335,14 +423,15 @@ impl Live {
                     {
                         let _ = opened.send(());
                     }
-                } else if self.connections.remove(&realm).is_some() {
+                } else if let Some(connection) = self.connections.remove(&realm) {
+                    connection.waiting.ended.store(true, Ordering::Release);
                     // The device ended it: told so, for its records.
                     self.queue(ptcp::state(realm, false));
                 }
             }
             Body::Heartbeat | Body::Sync | Body::Bind { .. } | Body::Other | Body::Empty => {}
         }
-        Ok(())
+        true
     }
 }
 
@@ -350,6 +439,7 @@ async fn run(
     met: Met,
     mut from_app: mpsc::Receiver<Order>,
     mut from_writers: mpsc::UnboundedReceiver<Written>,
+    read: Arc<Notify>,
 ) -> Result<()> {
     let Met { socket, agent, their_mid } = met;
     // Both Syncs are behind: the stream starts after them.
@@ -362,6 +452,7 @@ async fn run(
         expecting: 4,
         ahead: BTreeMap::new(),
         ahead_bytes: 0,
+        held: false,
         mid: 1,
         their_mid,
         again_after: AGAIN_AFTER,
@@ -373,7 +464,13 @@ async fn run(
     heartbeat.set_missed_tick_behavior(MissedTickBehavior::Delay);
     heartbeat.tick().await;
     let mut buf = vec![0u8; 65_536];
+    // Once nobody uses the session, until when the device has to confirm its end.
+    let mut closing: Option<Instant> = None;
     loop {
+        if closing.is_some_and(|by| live.sent.is_empty() || Instant::now() >= by) {
+            return Ok(());
+        }
+        let wake = closing.map_or_else(|| when(&live), |by| by.min(when(&live)));
         tokio::select! {
             got = live.socket.recv_from(&mut buf) => {
                 let Ok((len, from)) = got else { continue };
@@ -387,34 +484,39 @@ async fn run(
                 }
                 live.send_waiting().await?;
             }
-            order = from_app.recv() => {
-                // The last holder of the session let go of it.
-                let Some(Order::Open { realm, port, to_app, opened }) = order else { return Ok(()) };
-                live.queue(ptcp::bind(realm, port));
-                live.connections.insert(realm, Connection { to_app, opened: Some(opened) });
-                live.send_waiting().await?;
-            }
-            // What was written to a connection.
-            Some((realm, bytes)) = from_writers.recv() => {
-                if bytes.is_empty() {
-                    // Its reader was dropped: the connection ends.
-                    if live.connections.remove(&realm).is_some() {
-                        live.queue(ptcp::state(realm, false));
+            order = from_app.recv(), if closing.is_none() => {
+                match order {
+                    Some(Order::Open { realm, port, connection }) => {
+                        live.queue(ptcp::bind(realm, port));
+                        live.connections.insert(realm, connection);
                     }
-                } else if live.connections.contains_key(&realm) {
-                    // Also before the device says `CONN`: the connection is asked for
-                    // already, and what is written to it is sent after that.
-                    for piece in bytes.chunks(PIECE) {
-                        live.queue(ptcp::data(realm, piece));
+                    // The last holder of the session let go of it: the device is told, as
+                    // it only plays so many at once.
+                    None => {
+                        while let Ok(written) = from_writers.try_recv() {
+                            live.write(written);
+                        }
+                        closing = Some(Instant::now() + CLOSED_IN);
                     }
                 }
                 live.send_waiting().await?;
             }
-            _ = heartbeat.tick() => {
+            // There is room again: the device is told, even if nothing was held.
+            _ = read.notified() => {
+                live.pass_on();
+                live.send(live.next, &[]).await?;
+                live.send_waiting().await?;
+            }
+            // What was written to a connection.
+            Some(written) = from_writers.recv() => {
+                live.write(written);
+                live.send_waiting().await?;
+            }
+            _ = heartbeat.tick(), if closing.is_none() => {
                 live.queue(ptcp::heartbeat());
                 live.send_waiting().await?;
             }
-            _ = tokio::time::sleep_until(when(&live)) => {
+            _ = tokio::time::sleep_until(wake) => {
                 if live.heard.elapsed() >= GONE_AFTER {
                     return Err(Error::Lost);
                 }
@@ -422,6 +524,15 @@ async fn run(
                     live.again_after = (live.again_after * 2).min(Duration::from_secs(8));
                     live.send_again().await?;
                 }
+            }
+        }
+        // The only connection may have ended, or be the only one no more.
+        if live.held {
+            let before = live.expecting;
+            live.pass_on();
+            if live.expecting != before {
+                live.send(live.next, &[]).await?;
+                live.send_waiting().await?;
             }
         }
     }

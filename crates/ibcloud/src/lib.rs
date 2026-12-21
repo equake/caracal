@@ -129,6 +129,12 @@ impl Tunnel {
         }
     }
 
+    /// Finds the device, whatever its ports. That the cloud tells where to meet it does not
+    /// say yet that it answers there.
+    pub async fn reach(&self) -> Result<()> {
+        self.endpoint().await.map(drop)
+    }
+
     async fn endpoint(&self) -> Result<Endpoint> {
         if let Some((endpoint, at)) =
             self.endpoint.lock().unwrap_or_else(|e| e.into_inner()).as_ref()

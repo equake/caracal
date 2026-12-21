@@ -5,6 +5,7 @@
 use std::future::Future;
 use std::io;
 use std::pin::Pin;
+use std::sync::Arc;
 use std::time::Duration;
 
 use tokio::io::{AsyncRead, AsyncWrite};
@@ -20,15 +21,28 @@ impl<T: AsyncRead + AsyncWrite + Unpin + Send> IoStream for T {}
 
 pub type BoxIoStream = Box<dyn IoStream>;
 
+/// What [`Tunnel::apart`] gives, once the device is reached.
+pub type Apart<'a> = Pin<Box<dyn Future<Output = Option<Arc<dyn Tunnel>>> + Send + 'a>>;
+
+/// For a tunnel to open a connection. It may have to find the device again, and gives up
+/// by itself before this.
+const TUNNEL_TIMEOUT: Duration = Duration::from_secs(45);
+
 /// A way to the TCP ports of a device that is not its address on the network.
 pub trait Tunnel: Send + Sync {
     /// A connection to one port of the device. Dropping it closes it.
     fn open(&self, port: u16)
     -> Pin<Box<dyn Future<Output = io::Result<BoxIoStream>> + Send + '_>>;
+
+    /// Another tunnel to the same device, for a connection read at its own pace. `None`
+    /// when such a connection does not hold back the others of this one.
+    fn apart(&self) -> Apart<'_> {
+        Box::pin(async { None })
+    }
 }
 
-/// A connection to `port` of the device at `host`, or through the tunnel, giving up
-/// after `wait`.
+/// A connection to `port` of the device at `host`, giving up after `wait`, or through the
+/// tunnel, which takes longer.
 pub(crate) async fn dial(
     tunnel: Option<&dyn Tunnel>,
     host: &str,
@@ -37,7 +51,8 @@ pub(crate) async fn dial(
     what: &'static str,
 ) -> Result<BoxIoStream> {
     if let Some(tunnel) = tunnel {
-        return Ok(timeout(wait, tunnel.open(port)).await.map_err(|_| Error::Timeout(what))??);
+        let opened = timeout(TUNNEL_TIMEOUT, tunnel.open(port));
+        return Ok(opened.await.map_err(|_| Error::Timeout(what))??);
     }
     let tcp = timeout(wait, TcpStream::connect((host, port)))
         .await
@@ -75,6 +90,28 @@ mod tests {
     use super::*;
 
     const WAIT: Duration = Duration::from_millis(300);
+
+    /// Finds the device again before opening, which takes longer than a connection.
+    struct Finding(Table);
+
+    impl Tunnel for Finding {
+        fn open(
+            &self,
+            port: u16,
+        ) -> Pin<Box<dyn Future<Output = io::Result<BoxIoStream>> + Send + '_>> {
+            Box::pin(async move {
+                tokio::time::sleep(WAIT * 2).await;
+                self.0.open(port).await
+            })
+        }
+    }
+
+    #[tokio::test]
+    async fn a_tunnel_has_time_to_find_the_device_again() {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let tunnel = Finding(Table(vec![(80, listener.local_addr().unwrap())]));
+        assert!(dial(Some(&tunnel), "", 80, WAIT, "test").await.is_ok());
+    }
 
     #[tokio::test]
     async fn goes_by_the_address_or_by_the_tunnel() {

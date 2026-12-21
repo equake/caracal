@@ -340,6 +340,13 @@ async fn no_http_falls_back_to_rpc2_and_keeps_rtsp() {
     let packet = timeout(Duration::from_secs(3), stream.next()).await.unwrap().unwrap().unwrap();
     assert!(matches!(packet, nvr_device::MediaPacket::Video(_)));
 
+    // Also when it could be looked for on a cloud, where this number is not.
+    let mut with_cloud = endpoint("127.0.0.1", rpc_addr.port(), "secret");
+    with_cloud.cloud = Some("no-such-number".into());
+    let device = driver.connect(&with_cloud).await.unwrap();
+    assert_eq!(device.info().channels.len(), 4);
+    assert_eq!(device.info().cloud_via, None);
+
     // Keepalive is part of the RPC2 session layer.
     let mut conn = DhipConnection::connect("127.0.0.1", rpc_addr.port()).await.unwrap();
     conn.login("admin", "secret").await.unwrap();

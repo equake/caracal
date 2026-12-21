@@ -14,14 +14,13 @@ use rustls::{DigitallySignedStruct, SignatureScheme};
 #[cfg(not(target_os = "ios"))]
 use std::sync::OnceLock;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
-use tokio::net::TcpStream;
 use tokio::time::timeout;
 #[cfg(not(target_os = "ios"))]
 use tokio_rustls::TlsConnector;
 
 use crate::Tunnel;
 use crate::auth::{AuthState, Credentials, Tries};
-use crate::link::BoxIoStream;
+use crate::link::{BoxIoStream, dial};
 use crate::{Error, Result};
 
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
@@ -180,7 +179,8 @@ impl HttpClient {
     /// To the same port of the device, but through a tunnel: see [`Tunnel`].
     pub fn through(tunnel: Arc<dyn Tunnel>, port: u16, credentials: Credentials) -> Self {
         Self {
-            target: Mutex::new(Target { host: String::new(), port, tls: port == 443 }),
+            // As the device is for itself: the requests have to name a host.
+            target: Mutex::new(Target { host: "127.0.0.1".into(), port, tls: port == 443 }),
             tunnel: Some(tunnel),
             credentials,
             auth: Mutex::new(AuthState::default()),
@@ -333,21 +333,9 @@ impl HttpClient {
     /// To the device, over TCP or through the tunnel. What redirects to HTTPS is
     /// encrypted over either.
     async fn connect(&self, target: &Target) -> Result<BoxIoStream> {
-        let io = match &self.tunnel {
-            Some(tunnel) => timeout(CONNECT_TIMEOUT, tunnel.open(target.port))
-                .await
-                .map_err(|_| Error::Timeout("connecting to device"))??,
-            None => {
-                let tcp = timeout(
-                    CONNECT_TIMEOUT,
-                    TcpStream::connect((target.host.as_str(), target.port)),
-                )
-                .await
-                .map_err(|_| Error::Timeout("connecting to device"))??;
-                tcp.set_nodelay(true)?;
-                Box::new(tcp) as BoxIoStream
-            }
-        };
+        let tunnel = self.tunnel.as_deref();
+        let what = "connecting to device";
+        let io = dial(tunnel, &target.host, target.port, CONNECT_TIMEOUT, what).await?;
         if target.tls { tls_connect(io, &target.host).await } else { Ok(io) }
     }
 

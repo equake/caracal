@@ -16,12 +16,11 @@ use nvr_dahua::cgi::Cgi;
 use nvr_dahua::events::EventAction;
 use nvr_dahua::profile::{Identity, Profile};
 use nvr_device as dev;
+use tokio::net::TcpStream;
 
 use cloud::Link;
 use convert::{convert, convert_rtsp, credentials, event_kind, from_dahua, media};
 
-/// Not worth delaying the connection for longer.
-const ABOUT_TIMEOUT: Duration = Duration::from_secs(3);
 /// On the local network a device answers at once; from elsewhere its address does not.
 const LOCAL_TIMEOUT: Duration = Duration::from_secs(3);
 const SEARCH_TIME: Duration = Duration::from_secs(4);
@@ -59,41 +58,31 @@ impl dev::Driver for DahuaDriver {
         if host.is_empty() && cloud.is_none() {
             return Err(dev::Error::Protocol("the device address is empty".into()));
         }
-        let via = endpoint.cloud_via.as_deref();
-        let link = if host.is_empty() {
-            let found = cloud::through_cloud(cloud.unwrap_or_default(), via).await?;
-            Link::through(found.clone(), Some(found.id()), "")
-        } else if let Some(serial) = cloud {
-            // On the local network first, as on the XMEye driver: the device answers at
-            // once there, and from elsewhere its address does not.
-            let probe = Link::local(host).cgi(endpoint.port.unwrap_or(80), credentials(endpoint));
-            match tokio::time::timeout(LOCAL_TIMEOUT, probe.device_type()).await {
-                Ok(Ok(_)) => Link::local(host),
-                Ok(Err(e @ dahua::Error::Auth)) => {
-                    log::debug!("Dahua HTTP authentication rejected: {e}");
-                    return Err(dev::Error::Auth);
-                }
-                Ok(Err(e @ dahua::Error::Forbidden)) => {
-                    log::debug!("Dahua HTTP user without permission: {e}");
-                    return Err(dev::Error::Forbidden);
-                }
-                Ok(Err(e)) => {
-                    log::debug!("not on the local network ({e}): through the cloud");
-                    let found = cloud::through_cloud(serial, via).await?;
-                    Link::through(found.clone(), Some(found.id()), host)
-                }
-                Err(_) => {
-                    log::debug!(
-                        "the device takes too long on the local network: through the cloud"
-                    );
-                    let found = cloud::through_cloud(serial, via).await?;
-                    Link::through(found.clone(), Some(found.id()), host)
-                }
-            }
-        } else {
-            Link::local(host)
+        let Some(serial) = cloud else {
+            return self.connect_on(endpoint, Link::local(host)).await;
         };
-        self.connect_on(endpoint, link).await
+        // On the local network first, as on the XMEye driver.
+        let port = endpoint.port.unwrap_or(80);
+        let mut local_error = None;
+        if !host.is_empty() && is_there(host, port).await {
+            match self.connect_on(endpoint, Link::local(host)).await {
+                // A refused login is not tried another way: it could lock the account.
+                done @ (Ok(_) | Err(dev::Error::Auth | dev::Error::Forbidden)) => return done,
+                Err(e) => local_error = Some(e),
+            }
+        }
+        match &local_error {
+            Some(e) => log::debug!("not on the local network ({e}): through the cloud"),
+            None => log::debug!("not on the local network: through the cloud"),
+        }
+        match cloud::through_cloud(serial, endpoint.cloud_via.as_deref(), port).await {
+            Ok(found) => {
+                let via = found.id();
+                self.connect_on(endpoint, Link::through(found, Some(via), host)).await
+            }
+            // What answered at the address tells more than not being on the cloud.
+            Err(e) => Err(local_error.unwrap_or(e)),
+        }
     }
 
     async fn discover(&self, found: &(dyn Fn(dev::Found) + Send + Sync)) -> dev::Result<()> {
@@ -117,6 +106,16 @@ fn can_fall_back(error: &dahua::Error) -> bool {
         | dahua::Error::Unsupported => true,
         dahua::Error::Status { code, .. } => !matches!(code, 401 | 403),
         dahua::Error::Json(_) => true,
+    }
+}
+
+/// Whether something answers at the address, even if only to refuse the port: the device
+/// may have others.
+async fn is_there(host: &str, port: u16) -> bool {
+    match tokio::time::timeout(LOCAL_TIMEOUT, TcpStream::connect((host, port))).await {
+        Ok(Ok(_)) => true,
+        Ok(Err(e)) => e.kind() == std::io::ErrorKind::ConnectionRefused,
+        Err(_) => false,
     }
 }
 
@@ -165,6 +164,7 @@ impl DahuaDriver {
         cgi: Cgi,
         device_type: String,
     ) -> dev::Result<Arc<dyn dev::Device>> {
+        let about_timeout = link.about_timeout();
         let identity_future = async {
             let (hw, sw, serial, machine, class, vendor, api) = tokio::join!(
                 cgi.hardware_version(),
@@ -187,7 +187,7 @@ impl DahuaDriver {
                 system_info: BTreeMap::new(),
             }
         };
-        let mut identity = match tokio::time::timeout(ABOUT_TIMEOUT, identity_future).await {
+        let mut identity = match tokio::time::timeout(about_timeout, identity_future).await {
             Ok(identity) => identity,
             Err(_) => {
                 log::warn!("the device takes too long to tell about itself");
@@ -195,7 +195,7 @@ impl DahuaDriver {
             }
         };
 
-        let rtsp_port = match tokio::time::timeout(ABOUT_TIMEOUT, cgi.rtsp_port()).await {
+        let rtsp_port = match tokio::time::timeout(about_timeout, cgi.rtsp_port()).await {
             Ok(Ok(port)) => port,
             Ok(Err(e)) => {
                 log::debug!("RTSP config unavailable: {e}");
@@ -203,7 +203,7 @@ impl DahuaDriver {
             }
             Err(_) => None,
         };
-        let titles = match tokio::time::timeout(ABOUT_TIMEOUT, cgi.channel_titles()).await {
+        let titles = match tokio::time::timeout(about_timeout, cgi.channel_titles()).await {
             Ok(Ok(titles)) => titles,
             Ok(Err(e)) => {
                 log::debug!("channel titles unavailable: {e}");
@@ -212,7 +212,7 @@ impl DahuaDriver {
             Err(_) => Vec::new(),
         };
         let (max_remote, local_inputs, system_info, modern) =
-            tokio::time::timeout(ABOUT_TIMEOUT, async {
+            tokio::time::timeout(about_timeout, async {
                 let (remote, local, info, modern) = tokio::join!(
                     cgi.product_definition("MaxRemoteInputChannels"),
                     cgi.local_video_inputs(),
@@ -229,7 +229,7 @@ impl DahuaDriver {
 
         let channel_count = channel_count(&titles, max_remote, local_inputs, &identity);
         let mut profile = Profile::detect(&identity, port, rtsp_port);
-        match tokio::time::timeout(ABOUT_TIMEOUT, cgi.time_zone()).await {
+        match tokio::time::timeout(about_timeout, cgi.time_zone()).await {
             Ok(Ok(zone)) => profile.time_zone = zone,
             Ok(Err(e)) => log::debug!("device time zone unavailable: {e}"),
             Err(_) => log::debug!("device time zone took too long"),
@@ -268,12 +268,12 @@ impl DahuaDriver {
         // A single camera can tell whether it moves; a recorder cannot tell for its
         // channels, so there `moves` stays `None` and the UI asks the user.
         if channel_count == 1 {
-            let caps = tokio::time::timeout(ABOUT_TIMEOUT, cgi.ptz_protocol_caps(1)).await;
+            let caps = tokio::time::timeout(about_timeout, cgi.ptz_protocol_caps(1)).await;
             let caps = match caps {
                 Ok(Ok(text)) => parse_ptz_caps(&text),
                 _ => None,
             };
-            let presets = match tokio::time::timeout(ABOUT_TIMEOUT, cgi.ptz_presets(1)).await {
+            let presets = match tokio::time::timeout(about_timeout, cgi.ptz_presets(1)).await {
                 Ok(Ok(presets)) => presets,
                 _ => Vec::new(),
             };

@@ -34,9 +34,8 @@ pub use signal::{APP_ID, APP_KEY, SERVER};
 pub struct Tunnel {
     server: String,
     serial: String,
-    /// The session with the device, opened when first needed. `None` in the error
-    /// when it could not be.
-    session: Mutex<Option<Arc<session::Session>>>,
+    /// The session with the device, opened when first needed.
+    session: Arc<Mutex<Option<Arc<session::Session>>>>,
 }
 
 #[derive(Debug, thiserror::Error)]
@@ -76,26 +75,48 @@ impl Tunnel {
 
     /// To the device with this serial number, as the cloud at `host:port` knows it.
     pub fn at(server: impl Into<String>, serial: impl Into<String>) -> Self {
-        Self { server: server.into(), serial: serial.into(), session: Mutex::new(None) }
+        Self { server: server.into(), serial: serial.into(), session: Arc::default() }
+    }
+
+    /// To the same device, with a session of its own: for a connection that is read at
+    /// its own pace, which would hold back the others.
+    pub fn apart(&self) -> Self {
+        Self::at(&self.server, &self.serial)
+    }
+
+    /// Finds the device and opens the session with it, whatever its ports.
+    pub async fn reach(&self) -> Result<()> {
+        self.session().await.map(drop)
     }
 
     async fn session(&self) -> Result<Arc<session::Session>> {
-        let mut held = self.session.lock().await;
+        let mut held = self.session.clone().lock_owned().await;
         if let Some(session) = held.as_ref() {
             return Ok(session.clone());
         }
-        let met = find::find(&self.server, &self.serial).await?;
-        let session = Arc::new(session::Session::start(met));
-        *held = Some(session.clone());
-        Ok(session)
+        let (server, serial) = (self.server.clone(), self.serial.clone());
+        // On its own, so that whoever gives up waiting leaves it for the next to ask.
+        let finding = tokio::spawn(async move {
+            let met = find::find(&server, &serial).await?;
+            let session = Arc::new(session::Session::start(met));
+            *held = Some(session.clone());
+            Ok(session)
+        });
+        finding.await.unwrap_or(Err(Error::Lost))
     }
 
     /// A connection to one port of the device. When the session was lost, the device
     /// is looked for again, once.
     pub async fn open(&self, port: u16) -> Result<session::Stream> {
-        match self.session().await?.open(port).await {
+        let session = self.session().await?;
+        match session.open(port).await {
             Err(Error::Lost) => {
-                *self.session.lock().await = None;
+                // Unless another connection already found it again.
+                let mut held = self.session.lock().await;
+                if held.as_ref().is_some_and(|now| Arc::ptr_eq(now, &session)) {
+                    *held = None;
+                }
+                drop(held);
                 self.session().await?.open(port).await
             }
             other => other,

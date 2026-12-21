@@ -41,7 +41,7 @@ pub struct SavedDevice {
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub use_cloud: bool,
     /// Which cloud reached it, as the driver named it: the same one is taken next
-    /// time, until the device is removed and added again.
+    /// time, until the number in `cloud` changes or the device is removed.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub cloud_via: Option<String>,
     #[serde(default, skip_serializing_if = "Layout::is_default")]
@@ -472,6 +472,17 @@ mod tests {
         };
         let edited = draft.check(Some(learned)).unwrap();
         assert_eq!(edited.cloud_via.as_deref(), Some("easy4ip"));
+        // Unless it became another device.
+        let draft = |driver: &str, cloud: &str| crate::Draft {
+            driver: driver.into(),
+            cloud: cloud.into(),
+            use_cloud: true,
+            ..Default::default()
+        };
+        let other = draft(&learned.driver, "9876543210").check(Some(learned)).unwrap();
+        assert_eq!(other.cloud_via, None);
+        let other = draft("another", "0123456789").check(Some(learned)).unwrap();
+        assert_eq!(other.cloud_via, None);
         // Removed and added again, it is chosen anew.
         reg.remove(&id).unwrap();
         let again = crate::Draft {

@@ -32,7 +32,11 @@ are reported through `nvr-device` as `None` or `Error::Unsupported`.
 The driver reaches a device by its serial number through the maker's cloud, when
 the local network does not answer or no address is given. An Intelbras
 recorder uses **Intelbras Cloud** (T2U CONNECT) and a Dahua one **Easy4IP**;
-both are asked at once. Through either tunnel the same HTTP CGI and RTSP are
+both are asked at once, and one that opens the configured HTTP port is
+preferred to one that only finds the device, which may answer on other ports.
+The local network counts as answering when a TCP connection is accepted or
+refused within 3 s; everything there is then tried, RPC2 included, before the
+cloud. A refused login never goes on to the cloud. Through either tunnel the same HTTP CGI and RTSP are
 spoken to the device's ports, with the device's own user and password. No
 account is needed. See [Intelbras Cloud](intelbras-cloud.md) and
 [Easy4IP](easy4ip.md) for the protocols and their limits. Neither has been

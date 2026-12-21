@@ -19,7 +19,7 @@ pub mod rtsp;
 pub mod time;
 
 pub use auth::{Credentials, DigestChallenge};
-pub use link::{IoStream, Tunnel};
+pub use link::{Apart, IoStream, Tunnel};
 pub use profile::{Identity, Profile, Vendor};
 
 #[derive(Debug, thiserror::Error)]

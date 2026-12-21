@@ -114,6 +114,104 @@ async fn carries_a_stream_through_a_lossy_network() {
     assert!(back == data, "what came back differs");
 }
 
+/// Sends this much to each connection, and then ends it.
+const MUCH: usize = 4 * crate::session::ROOM;
+
+fn nth(i: usize) -> u8 {
+    ((i as u32).wrapping_mul(2_654_435_761) >> 13) as u8
+}
+
+async fn sender() -> SocketAddr {
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let address = listener.local_addr().unwrap();
+    tokio::spawn(async move {
+        while let Ok((mut tcp, _)) = listener.accept().await {
+            tokio::spawn(async move {
+                let much: Vec<u8> = (0..MUCH).map(nth).collect();
+                let _ = tcp.write_all(&much).await;
+                // Until it is told that the connection ended.
+                let _ = tcp.read(&mut [0; 1]).await;
+            });
+        }
+    });
+    address
+}
+
+/// As a recording that is paused.
+#[tokio::test(flavor = "multi_thread")]
+async fn holds_the_device_back_while_nobody_reads() {
+    let one = async |ignores_room| {
+        let manner = Manner { ignores_room, ..Manner::default() };
+        let cloud = fake::start(vec![(554, sender().await)], manner).await;
+        let mut stream = Tunnel::at(&cloud.server, SERIAL).open(554).await.unwrap();
+        tokio::time::sleep(Duration::from_secs(3)).await;
+        let mut got = vec![0; MUCH];
+        tokio::time::timeout(Duration::from_secs(30), stream.read_exact(&mut got))
+            .await
+            .expect("the device was not told to go on")
+            .unwrap();
+        assert!(got.iter().enumerate().all(|(i, b)| *b == nth(i)), "what came differs");
+        // The tunnel is gone by now: its connection kept the session, and ends with it.
+        assert_eq!(cloud.ended.load(std::sync::atomic::Ordering::Relaxed), 0);
+        drop(stream);
+        tokio::time::sleep(Duration::from_secs(1)).await;
+        assert_eq!(cloud.ended.load(std::sync::atomic::Ordering::Relaxed), 1);
+    };
+    tokio::join!(one(false), one(true));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn one_that_is_not_read_does_not_hold_the_others() {
+    let ports = vec![(80, echo(b"").await), (554, sender().await)];
+    let cloud = fake::start(ports, Manner::default()).await;
+    let tunnel = Tunnel::at(&cloud.server, SERIAL);
+    let mut other = tunnel.open(80).await.unwrap();
+    let mut slow = tunnel.open(554).await.unwrap();
+    let mut back = [0; 5];
+    for _ in 0..15 {
+        tokio::time::sleep(Duration::from_millis(200)).await;
+        other.write_all(b"hello").await.unwrap();
+        tokio::time::timeout(Duration::from_secs(5), other.read_exact(&mut back))
+            .await
+            .expect("held by the other")
+            .unwrap();
+        assert_eq!(&back, b"hello");
+    }
+    // It is told that something was lost, and not that this was all.
+    let mut got = Vec::new();
+    let end = tokio::time::timeout(Duration::from_secs(10), slow.read_to_end(&mut got)).await;
+    assert_eq!(end.unwrap().unwrap_err().kind(), std::io::ErrorKind::ConnectionReset);
+    assert!(got.len() < MUCH);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn one_apart_can_wait_without_holding_the_others() {
+    let ports = vec![(80, echo(b"").await), (554, sender().await)];
+    let cloud = fake::start(ports, Manner::default()).await;
+    let tunnel = Tunnel::at(&cloud.server, SERIAL);
+    let mut other = tunnel.open(80).await.unwrap();
+    let mut paused = tunnel.apart().open(554).await.unwrap();
+    tokio::time::sleep(Duration::from_secs(2)).await;
+    other.write_all(b"hello").await.unwrap();
+    let mut back = [0; 5];
+    let answer = other.read_exact(&mut back);
+    tokio::time::timeout(Duration::from_secs(5), answer).await.unwrap().unwrap();
+    let mut got = vec![0; MUCH];
+    let rest = paused.read_exact(&mut got);
+    tokio::time::timeout(Duration::from_secs(30), rest).await.unwrap().unwrap();
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn keeps_looking_after_who_asked_gave_up() {
+    let slow = Duration::from_millis(600);
+    let (cloud, _) = start(Manner { slow, ..Manner::default() }).await;
+    let tunnel = Tunnel::at(&cloud.server, SERIAL);
+    assert!(tokio::time::timeout(slow / 3, tunnel.open(80)).await.is_err());
+    tunnel.open(80).await.unwrap();
+    let reached = cloud.reached.lock().await;
+    assert_eq!(reached.iter().filter(|path| *path == "/relay/agent").count(), 1);
+}
+
 /// The tunnel as `nvr-dahua` sees it.
 struct To(Arc<Tunnel>);
 

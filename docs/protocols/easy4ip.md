@@ -102,6 +102,23 @@ What matters for a long stream:
 - Through the relay, about 0.7 % of datagrams arrived out of order in the
   reference's tests; all were recovered with the out-of-order buffer.
 
+### One stream for all the connections
+
+There is no flow control for each realm: holding the device back holds the whole
+session. So:
+
+- Each recording played or downloaded has a session of its own, with its own
+  handshake, and the rest share one. If that session cannot be opened, the
+  shared one is used.
+- A connection alone in its session holds the device back when 8 MiB wait to be
+  read: `pid` tells the room left, down to 0, and what comes regardless is not
+  acknowledged until there is room.
+- Where there are others, the connection that far behind is closed with an
+  error, so that they go on.
+
+That devices mind `pid`, and how long they wait with no room, was only seen in
+the simulated cloud. If one hangs up, playback asks again from where it was.
+
 ## What is not covered
 
 - Direct (hole-punched) mode.

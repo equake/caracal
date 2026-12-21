@@ -18,6 +18,9 @@ use crate::signal::{self, Request};
 
 pub(crate) const SERIAL: &str = "9F0A1B2C3D4E5F60";
 
+/// Sent by the device and not yet confirmed, at most.
+const WINDOW: usize = 32 * 1024;
+
 #[derive(Clone, Copy, Default)]
 pub(crate) struct Manner {
     /// The cloud does not know the device.
@@ -28,6 +31,10 @@ pub(crate) struct Manner {
     pub no_sync: bool,
     /// Of every so many datagrams one is lost, each way.
     pub lose_every: u64,
+    /// The device sends whatever the room it is told of.
+    pub ignores_room: bool,
+    /// How long the cloud takes to answer the first request.
+    pub slow: Duration,
 }
 
 pub(crate) struct Cloud {
@@ -36,6 +43,8 @@ pub(crate) struct Cloud {
     pub reached: Arc<Mutex<Vec<String>>>,
     /// How many connections to the device were asked for.
     pub binds: Arc<AtomicUsize>,
+    /// And how many of them the client ended.
+    pub ended: Arc<AtomicUsize>,
 }
 
 pub(crate) async fn start(ports: Vec<(u16, SocketAddr)>, manner: Manner) -> Cloud {
@@ -43,8 +52,10 @@ pub(crate) async fn start(ports: Vec<(u16, SocketAddr)>, manner: Manner) -> Clou
     let reached = Arc::new(Mutex::new(Vec::new()));
     let binds = Arc::new(AtomicUsize::new(0));
     let server = socket.local_addr().unwrap();
-    tokio::spawn(serve(socket.clone(), ports, manner, reached.clone(), binds.clone()));
-    Cloud { server: server.to_string(), reached, binds }
+    let ended = Arc::new(AtomicUsize::new(0));
+    let counts = (binds.clone(), ended.clone());
+    tokio::spawn(serve(socket.clone(), ports, manner, reached.clone(), counts));
+    Cloud { server: server.to_string(), reached, binds, ended }
 }
 
 async fn serve(
@@ -52,12 +63,13 @@ async fn serve(
     ports: Vec<(u16, SocketAddr)>,
     manner: Manner,
     reached: Arc<Mutex<Vec<String>>>,
-    binds: Arc<AtomicUsize>,
+    (binds, ended): (Arc<AtomicUsize>, Arc<AtomicUsize>),
 ) {
     let server = socket.local_addr().unwrap();
     let ports = Arc::new(ports);
     let mut buf = [0u8; 8192];
-    let mut device_: Option<mpsc::UnboundedSender<Vec<u8>>> = None;
+    // By client: each session is with one.
+    let mut devices: HashMap<SocketAddr, mpsc::UnboundedSender<Vec<u8>>> = HashMap::new();
     let mut count = 0u64;
     while let Ok((len, from)) = socket.recv_from(&mut buf).await {
         let got = buf[..len].to_vec();
@@ -66,7 +78,7 @@ async fn serve(
             if manner.lose_every > 0 && count.is_multiple_of(manner.lose_every) {
                 continue;
             }
-            if let Some(device) = device_.as_ref() {
+            if let Some(device) = devices.get(&from) {
                 let _ = device.send(got);
             }
             continue;
@@ -76,7 +88,10 @@ async fn serve(
         let answer = |status: u16, body: &str| signal::answer(cseq, status, body);
         let myself = server.to_string();
         let reply = match path.as_str() {
-            "/probe/p2psrv" => answer(200, ""),
+            "/probe/p2psrv" => {
+                tokio::time::sleep(manner.slow).await;
+                answer(200, "")
+            }
             "/online/relay" => answer(200, &format!("<body><Address>{myself}</Address></body>")),
             p if p.starts_with("/online/p2psrv/") || p.starts_with("/probe/device/") => {
                 if manner.unknown {
@@ -97,8 +112,8 @@ async fn serve(
                     )
                     .await;
                 let (to_device, mut from_cloud) = mpsc::unbounded_channel::<Vec<u8>>();
-                let mut device =
-                    Device::new(socket.clone(), from, ports.clone(), binds.clone(), manner);
+                let counts = (binds.clone(), ended.clone());
+                let mut device = Device::new(socket.clone(), from, ports.clone(), counts, manner);
                 tokio::spawn(async move {
                     // Each datagram of the client, then what the device's ports have said.
                     let mut passing = tokio::time::interval(Duration::from_millis(20));
@@ -113,7 +128,7 @@ async fn serve(
                         }
                     }
                 });
-                device_ = Some(to_device);
+                devices.insert(from, to_device);
                 continue;
             }
             p if p.starts_with("/relay/start/") => answer(200, ""),
@@ -138,7 +153,10 @@ struct Device {
     client: SocketAddr,
     ports: Arc<Vec<(u16, SocketAddr)>>,
     binds: Arc<AtomicUsize>,
+    ended: Arc<AtomicUsize>,
     manner: Manner,
+    /// What the client told it can take.
+    room: usize,
     /// By realm: what tells the task reading the device's port to stop.
     open: HashMap<u32, mpsc::UnboundedSender<()>>,
     /// By realm: the half of the connection that the device's port is written through.
@@ -162,7 +180,7 @@ impl Device {
         socket: Arc<UdpSocket>,
         client: SocketAddr,
         ports: Arc<Vec<(u16, SocketAddr)>>,
-        binds: Arc<AtomicUsize>,
+        (binds, ended): (Arc<AtomicUsize>, Arc<AtomicUsize>),
         manner: Manner,
     ) -> Self {
         let (to_said, said) = mpsc::unbounded_channel();
@@ -171,7 +189,9 @@ impl Device {
             client,
             ports,
             binds,
+            ended,
             manner,
+            room: WINDOW,
             open: HashMap::new(),
             writing: HashMap::new(),
             said,
@@ -217,6 +237,7 @@ impl Device {
     async fn heard(&mut self, got: &[u8]) {
         let Some((head, body)) = ptcp::decode(got) else { return };
         self.their_mid = head.lmid;
+        self.room = if self.manner.ignores_room { WINDOW } else { head.pid as usize };
         // What the client confirmed comes off the list of what is sent again.
         // Whether this datagram is the next of the client's stream: one sent again
         // because it was lost is not, and is only acknowledged.
@@ -273,6 +294,7 @@ impl Device {
             }
             ptcp::Body::State { realm, connected: false } => {
                 if let Some(stop) = self.open.remove(&realm) {
+                    self.ended.fetch_add(1, Ordering::Relaxed);
                     let _ = stop.send(());
                     self.writing.remove(&realm);
                     self.say(ptcp::state(realm, false)).await;
@@ -296,7 +318,10 @@ impl Device {
     /// Passes on what the device's ports have said since the last time, and again what
     /// the client has not confirmed.
     async fn pass_on(&mut self) {
-        while let Ok((realm, bytes)) = self.said.try_recv() {
+        while self.unconfirmed.iter().map(|(_, body)| body.len()).sum::<usize>()
+            < self.room.min(WINDOW)
+            && let Ok((realm, bytes)) = self.said.try_recv()
+        {
             self.say(ptcp::data(realm, &bytes)).await;
         }
         self.say_again().await;

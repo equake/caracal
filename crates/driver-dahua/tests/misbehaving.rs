@@ -69,6 +69,52 @@ async fn a_wrong_password_is_sent_once() {
     assert_eq!(logins.load(Ordering::Relaxed), 1);
 }
 
+/// With a cloud to go to: the number is one no cloud is asked for.
+fn with_cloud(port: u16) -> nvr_device::Endpoint {
+    nvr_device::Endpoint {
+        host: "127.0.0.1".into(),
+        port: Some(port),
+        credentials: nvr_device::Credentials { username: "admin".into(), password: "wrong".into() },
+        cloud: Some("no-such-number".into()),
+        cloud_via: None,
+    }
+}
+
+#[tokio::test]
+async fn a_refused_login_does_not_go_to_the_cloud() {
+    let challenge = "WWW-Authenticate: Digest realm=\"r\", qop=\"auth\", nonce=\"n\"\r\n";
+    let refusal = format!("HTTP/1.1 401 Unauthorized\r\n{challenge}Content-Length: 0\r\n\r\n");
+    let (port, logins) = device(refusal).await;
+    let result = DahuaDriver::new().connect(&with_cloud(port)).await;
+    assert!(matches!(result, Err(nvr_device::Error::Auth)));
+    assert_eq!(logins.load(Ordering::Relaxed), 1);
+}
+
+/// Slower than it takes to tell that nothing is at an address.
+#[tokio::test]
+async fn a_slow_device_is_still_on_the_local_network() {
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let port = listener.local_addr().unwrap().port();
+    tokio::spawn(async move {
+        while let Ok((mut tcp, _)) = listener.accept().await {
+            tokio::spawn(async move {
+                let Ok(1..) = tcp.read(&mut [0; 4096]).await else { return };
+                tokio::time::sleep(Duration::from_millis(3500)).await;
+                let answer = b"HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\n\r\n";
+                let _ = tcp.write_all(answer).await;
+            });
+        }
+    });
+    // What it answered is told, and not that it is not on the cloud.
+    let result = DahuaDriver::new().connect(&with_cloud(port)).await;
+    assert!(matches!(result, Err(nvr_device::Error::Unsupported)), "{:?}", result.err());
+    // Where nothing answers, the cloud is what is left.
+    let mut away = with_cloud(port);
+    away.host = String::new();
+    let result = DahuaDriver::new().connect(&away).await;
+    assert!(matches!(result, Err(nvr_device::Error::NotInCloud)));
+}
+
 /// Otherwise nobody would learn that a camera was not told to stop.
 #[tokio::test]
 async fn silence_is_not_waited_for_ever() {

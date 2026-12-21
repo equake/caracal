@@ -9,12 +9,17 @@ use std::time::Duration;
 use nvr_dahua::binary::DhipConnection;
 use nvr_dahua::cgi::Cgi;
 use nvr_dahua::rtsp::{self, RtspSession};
-use nvr_dahua::{Credentials, IoStream, Tunnel};
+use nvr_dahua::{Apart, Credentials, IoStream, Tunnel};
 use nvr_device as dev;
 use tokio::sync::mpsc;
 
 /// To find the device on the cloud and open the way to it.
 const CLOUD_TIMEOUT: Duration = Duration::from_secs(30);
+/// For what the device tells about itself when it connects: not worth delaying the
+/// connection for longer.
+const ABOUT_TIMEOUT: Duration = Duration::from_secs(3);
+/// The same through a cloud, where each question opens a connection of its own.
+const ABOUT_THROUGH_CLOUD: Duration = Duration::from_secs(15);
 
 /// The device, either at its address on the network or through a tunnel to its ports.
 #[derive(Clone)]
@@ -40,6 +45,11 @@ impl Link {
     /// Which cloud the device was reached through, if any.
     pub(crate) fn cloud_via(&self) -> Option<&'static str> {
         self.via
+    }
+
+    /// How long to wait for each thing the device tells about itself.
+    pub(crate) fn about_timeout(&self) -> Duration {
+        if self.tunnel.is_some() { ABOUT_THROUGH_CLOUD } else { ABOUT_TIMEOUT }
     }
 
     pub(crate) fn cgi(&self, port: u16, credentials: Credentials) -> Cgi {
@@ -72,8 +82,10 @@ impl Link {
     ) -> nvr_dahua::Result<RtspSession> {
         match &self.tunnel {
             Some(cloud) => {
+                // Read at the pace it is shown, and not at all while paused.
+                let apart = cloud.apart().await;
                 rtsp::connect_playback_through(
-                    cloud.as_ref(),
+                    apart.as_deref().unwrap_or(cloud.as_ref()),
                     &self.host,
                     port,
                     path,
@@ -156,6 +168,13 @@ impl Cloud {
         }
     }
 
+    async fn reach(&self) -> Result<(), Fault> {
+        match self {
+            Self::Intelbras(tunnel) => tunnel.reach().await.map_err(|e| Fault::of_intelbras(&e)),
+            Self::Dahua(tunnel) => tunnel.reach().await.map_err(|e| Fault::of_dahua(&e)),
+        }
+    }
+
     async fn open(&self, port: u16) -> Result<Box<dyn IoStream>, Fault> {
         match self {
             Self::Intelbras(tunnel) => match tunnel.open(port).await {
@@ -181,10 +200,25 @@ impl Tunnel for Cloud {
                 .map_err(|fault| io::Error::new(io::ErrorKind::TimedOut, format!("{fault:?}")))
         })
     }
+
+    /// On Easy4IP all the connections share one stream. On Intelbras Cloud each has its own.
+    fn apart(&self) -> Apart<'_> {
+        Box::pin(async move {
+            let Self::Dahua(tunnel) = self else { return None };
+            let apart = Self::Dahua(tunnel.apart());
+            match apart.reach().await {
+                Ok(()) => Some(Arc::new(apart) as Arc<dyn Tunnel>),
+                Err(fault) => {
+                    log::debug!("cloud: no session apart ({fault:?}): on the one there is");
+                    None
+                }
+            }
+        })
+    }
 }
 
 /// The clouds to ask for the device. When it was reached through one before, only that
-/// one is asked: the same is kept until the device is removed and added again.
+/// one is asked: the same is kept while the device has the same serial number.
 fn clouds_for(serial: &str, via: Option<&str>) -> Vec<Arc<Cloud>> {
     let both = || {
         [
@@ -204,49 +238,128 @@ fn clouds_for(serial: &str, via: Option<&str>) -> Vec<Arc<Cloud>> {
 }
 
 /// Finds the device by its serial number on the maker's cloud. When none was kept before,
-/// both are asked at once and the first that opens the way is taken.
-pub(crate) async fn through_cloud(serial: &str, via: Option<&str>) -> dev::Result<Arc<Cloud>> {
+/// both are asked at once and the first that opens the way to `port` is taken. A device may
+/// have nothing on that port and still answer on others, so one that only finds it will do
+/// if neither opens it.
+pub(crate) async fn through_cloud(
+    serial: &str,
+    via: Option<&str>,
+    port: u16,
+) -> dev::Result<Arc<Cloud>> {
     let clouds = clouds_for(serial, via);
-    if let [only] = clouds.as_slice() {
-        log::debug!("cloud: the device was reached through {} before", only.name());
-    }
+    let alone = clouds.len() == 1;
+    let asked = clouds.into_iter().map(|cloud| async move {
+        cloud.reach().await.map_err(|fault| (cloud.name(), fault))?;
+        // With no other to choose, the ports are for the connection to try.
+        let way = if alone || cloud.open(port).await.is_ok() { Way::Open } else { Way::Found };
+        log::debug!("cloud: the device is on {}, port {port}: {way:?}", cloud.name());
+        Ok((cloud, way))
+    });
+    first_way(asked).await.map_err(|faults| why_not(&faults))
+}
+
+/// How far a cloud led to the device.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Way {
+    Open,
+    /// It is there, but the port did not open.
+    Found,
+}
+
+type Faults = Vec<(&'static str, Fault)>;
+
+/// The first that opened the way or, when none did, the first that found the device.
+async fn first_way<T: Send + 'static>(
+    asked: impl IntoIterator<
+        Item = impl Future<Output = Result<(T, Way), (&'static str, Fault)>> + Send + 'static,
+    >,
+) -> Result<T, Faults> {
     let (tx, mut rx) = mpsc::channel(2);
-    for cloud in &clouds {
-        let (cloud, tx) = (cloud.clone(), tx.clone());
+    for asking in asked {
+        let tx = tx.clone();
         tokio::spawn(async move {
-            // Opening a port is what finds the device and opens the way to it.
-            let answer = cloud.open(80).await;
-            let _ = tx.send((cloud, answer)).await;
+            let _ = tx.send(asking.await).await;
         });
     }
     drop(tx);
-    let mut faults = Vec::new();
-    while let Ok(Some((cloud, answer))) = tokio::time::timeout(CLOUD_TIMEOUT, rx.recv()).await {
+    let by = tokio::time::Instant::now() + CLOUD_TIMEOUT;
+    let (mut found, mut faults) = (None, Vec::new());
+    while let Ok(Some(answer)) = tokio::time::timeout_at(by, rx.recv()).await {
         match answer {
-            Ok(probe) => {
-                drop(probe);
-                log::debug!("cloud: the device is on {}", cloud.name());
-                return Ok(cloud);
-            }
-            Err(fault) => faults.push((cloud.name(), fault)),
+            Ok((cloud, Way::Open)) => return Ok(cloud),
+            Ok((cloud, Way::Found)) => found = found.or(Some(cloud)),
+            Err(fault) => faults.push(fault),
         }
     }
+    found.ok_or(faults)
+}
+
+fn why_not(faults: &Faults) -> dev::Error {
     log::debug!("cloud: no way to the device: {faults:?}");
     let has = |wanted: Fault| faults.iter().any(|(_, fault)| *fault == wanted);
     if has(Fault::Password) {
-        Err(dev::Error::Protocol(
-            "the device asks for a cloud password, which is not supported".into(),
-        ))
+        dev::Error::Protocol("the device asks for a cloud password, which is not supported".into())
     } else if faults.iter().all(|(_, fault)| *fault == Fault::NoAnswer) {
-        Err(dev::Error::Timeout("the cloud does not answer"))
+        dev::Error::Timeout("the cloud does not answer")
     } else {
-        Err(dev::Error::NotInCloud)
+        dev::Error::NotInCloud
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Opens nothing, and says which it is.
+    struct Shut(&'static str);
+
+    impl Tunnel for Shut {
+        fn open(
+            &self,
+            _: u16,
+        ) -> Pin<Box<dyn Future<Output = io::Result<Box<dyn IoStream>>> + Send + '_>> {
+            Box::pin(async { Err(io::Error::other(self.0)) })
+        }
+
+        fn apart(&self) -> Apart<'_> {
+            Box::pin(async { Some(Arc::new(Shut("apart")) as Arc<dyn Tunnel>) })
+        }
+    }
+
+    #[tokio::test]
+    async fn recordings_go_apart_from_the_rest() {
+        let link = Link::through(Arc::new(Shut("shared")), None, "");
+        let login = || Credentials { username: "admin".into(), password: "secret".into() };
+        let live = link.live(554, "/", login()).await.err().unwrap();
+        assert_eq!(live.to_string(), "shared");
+        let playback = link.playback(554, "/", login(), None).await.err().unwrap();
+        assert_eq!(playback.to_string(), "apart");
+        // What it tells about itself takes longer through a cloud.
+        assert!(link.about_timeout() > Link::local("10.0.0.2").about_timeout());
+    }
+
+    #[tokio::test]
+    async fn takes_the_cloud_that_leads_furthest() {
+        type Told = Result<Way, Fault>;
+        let ask = async |first: Told, second: Told| {
+            let told = [("first", first), ("second", second)];
+            first_way(told.into_iter().enumerate().map(|(n, (name, told))| async move {
+                tokio::time::sleep(Duration::from_millis(50 * n as u64)).await;
+                told.map(|way| (name, way)).map_err(|fault| (name, fault))
+            }))
+            .await
+        };
+        let (open, found) = (Ok(Way::Open), Ok(Way::Found));
+        assert_eq!(ask(open, open).await, Ok("first"));
+        assert_eq!(ask(found, open).await, Ok("second"));
+        // Nothing on that port, but it may answer on another.
+        assert_eq!(ask(found, Err(Fault::Offline)).await, Ok("first"));
+        assert_eq!(ask(Err(Fault::NoAnswer), found).await, Ok("second"));
+        let faults = ask(Err(Fault::NoAnswer), Err(Fault::Offline)).await.unwrap_err();
+        assert!(matches!(why_not(&faults), dev::Error::NotInCloud));
+        let faults = ask(Err(Fault::NoAnswer), Err(Fault::NoAnswer)).await.unwrap_err();
+        assert!(matches!(why_not(&faults), dev::Error::Timeout(_)));
+    }
 
     #[test]
     fn keeps_the_cloud_that_reached_it() {
