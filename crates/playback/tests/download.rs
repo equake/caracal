@@ -35,6 +35,7 @@ async fn start(settings: Settings, data: &[u8]) -> Arc<dyn Device> {
         port: Some(port),
         credentials: Credentials { username: "admin".into(), password: "".into() },
         cloud: None,
+        cloud_via: None,
     };
     XmeyeDriver.connect(&endpoint).await.unwrap()
 }
@@ -325,6 +326,7 @@ async fn real_day() -> (Arc<dyn Device>, ChannelId, Vec<Recording>) {
         },
         // To reach it through the cloud, with or without the address.
         cloud: std::env::var("CARACAL_SERIAL").ok(),
+        cloud_via: None,
     };
     let device = XmeyeDriver.connect(&endpoint).await.unwrap();
     let channel = ChannelId(var("CARACAL_CHANNEL").parse().unwrap_or(0));

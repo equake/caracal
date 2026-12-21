@@ -59,8 +59,10 @@ impl dev::Driver for DahuaDriver {
         if host.is_empty() && cloud.is_none() {
             return Err(dev::Error::Protocol("the device address is empty".into()));
         }
+        let via = endpoint.cloud_via.as_deref();
         let link = if host.is_empty() {
-            Link::through(cloud::through_cloud(cloud.unwrap_or_default()).await?, "")
+            let found = cloud::through_cloud(cloud.unwrap_or_default(), via).await?;
+            Link::through(found.clone(), Some(found.id()), "")
         } else if let Some(serial) = cloud {
             // On the local network first, as on the XMEye driver: the device answers at
             // once there, and from elsewhere its address does not.
@@ -77,13 +79,15 @@ impl dev::Driver for DahuaDriver {
                 }
                 Ok(Err(e)) => {
                     log::debug!("not on the local network ({e}): through the cloud");
-                    Link::through(cloud::through_cloud(serial).await?, host)
+                    let found = cloud::through_cloud(serial, via).await?;
+                    Link::through(found.clone(), Some(found.id()), host)
                 }
                 Err(_) => {
                     log::debug!(
                         "the device takes too long on the local network: through the cloud"
                     );
-                    Link::through(cloud::through_cloud(serial).await?, host)
+                    let found = cloud::through_cloud(serial, via).await?;
+                    Link::through(found.clone(), Some(found.id()), host)
                 }
             }
         } else {
@@ -289,10 +293,11 @@ impl DahuaDriver {
             .map(str::trim)
             .filter(|serial| !serial.is_empty())
             .map(str::to_owned);
+        let cloud_via = link.cloud_via().map(str::to_owned);
         Ok(Arc::new(DahuaDevice {
             endpoint: endpoint.clone(),
             link,
-            info: dev::DeviceInfo { model, channels, cloud_id },
+            info: dev::DeviceInfo { model, channels, cloud_id, cloud_via },
             profile,
             cgi: Some(Arc::new(cgi)),
         }))
@@ -473,10 +478,11 @@ async fn rpc2_device(
     log::info!(
         "Dahua device reached through RPC2 on {port} (HTTP CGI unavailable); partial capabilities"
     );
+    let cloud_via = link.cloud_via().map(str::to_owned);
     Ok(Arc::new(DahuaDevice {
         endpoint: endpoint.clone(),
         link: link.clone(),
-        info: dev::DeviceInfo { model, channels, cloud_id: None },
+        info: dev::DeviceInfo { model, channels, cloud_id: None, cloud_via },
         profile,
         cgi: None,
     }))
@@ -790,12 +796,13 @@ mod tests {
         let serial = sim.serial.clone();
         tokio::spawn(nvr_dahua_sim::serve_http(sim.clone(), http_listener));
         tokio::spawn(nvr_dahua_sim::serve_rtsp(sim, rtsp_listener));
-        let link = Link::through(Arc::new(Table(vec![(80, http), (554, rtsp)])), "");
+        let link = Link::through(Arc::new(Table(vec![(80, http), (554, rtsp)])), None, "");
         let endpoint = dev::Endpoint {
             host: String::new(),
             port: None,
             credentials: dev::Credentials { username: "admin".into(), password: "secret".into() },
             cloud: None,
+            cloud_via: None,
         };
         let device = DahuaDriver::new().connect_on(&endpoint, link).await.unwrap();
         // What names the device on the maker's cloud is the serial it tells.

@@ -21,18 +21,25 @@ const CLOUD_TIMEOUT: Duration = Duration::from_secs(30);
 pub(crate) struct Link {
     /// When set, the device is reached only through it.
     tunnel: Option<Arc<dyn Tunnel>>,
+    /// Of the clouds, the one it was reached through, by the name it is known by.
+    via: Option<&'static str>,
     /// Where the device is, as URLs say it.
     host: String,
 }
 
 impl Link {
     pub(crate) fn local(host: &str) -> Self {
-        Self { tunnel: None, host: host.to_owned() }
+        Self { tunnel: None, via: None, host: host.to_owned() }
     }
 
-    pub(crate) fn through(cloud: Arc<dyn Tunnel>, host: &str) -> Self {
+    pub(crate) fn through(cloud: Arc<dyn Tunnel>, via: Option<&'static str>, host: &str) -> Self {
         let host = if host.trim().is_empty() { "127.0.0.1" } else { host.trim() };
-        Self { tunnel: Some(cloud), host: host.to_owned() }
+        Self { tunnel: Some(cloud), via, host: host.to_owned() }
+    }
+
+    /// Which cloud the device was reached through, if any.
+    pub(crate) fn cloud_via(&self) -> Option<&'static str> {
+        self.via
     }
 
     pub(crate) fn cgi(&self, port: u16, credentials: Credentials) -> Cgi {
@@ -122,6 +129,10 @@ impl Fault {
     }
 }
 
+/// The names of the clouds, as they are kept with a saved device.
+pub(crate) const INTELBRAS: &str = "intelbras";
+pub(crate) const EASY4IP: &str = "easy4ip";
+
 /// Either cloud: an Intelbras recorder is on Intelbras Cloud and a Dahua one on Easy4IP,
 /// and which it is cannot be known before reaching it.
 pub(crate) enum Cloud {
@@ -134,6 +145,14 @@ impl Cloud {
         match self {
             Self::Intelbras(_) => "Intelbras Cloud",
             Self::Dahua(_) => "Easy4IP",
+        }
+    }
+
+    /// The name the cloud is kept by with a saved device.
+    pub(crate) fn id(&self) -> &'static str {
+        match self {
+            Self::Intelbras(_) => INTELBRAS,
+            Self::Dahua(_) => EASY4IP,
         }
     }
 
@@ -164,13 +183,33 @@ impl Tunnel for Cloud {
     }
 }
 
-/// Finds the device by its serial number on the maker's cloud: both are asked at once,
-/// and the first that opens the way is taken.
-pub(crate) async fn through_cloud(serial: &str) -> dev::Result<Arc<Cloud>> {
-    let clouds = [
-        Arc::new(Cloud::Intelbras(nvr_ibcloud::Tunnel::new(serial))),
-        Arc::new(Cloud::Dahua(nvr_dhcloud::Tunnel::new(serial))),
-    ];
+/// The clouds to ask for the device. When it was reached through one before, only that
+/// one is asked: the same is kept until the device is removed and added again.
+fn clouds_for(serial: &str, via: Option<&str>) -> Vec<Arc<Cloud>> {
+    let both = || {
+        [
+            Arc::new(Cloud::Intelbras(nvr_ibcloud::Tunnel::new(serial))),
+            Arc::new(Cloud::Dahua(nvr_dhcloud::Tunnel::new(serial))),
+        ]
+    };
+    let Some(via) = via else { return both().to_vec() };
+    let both = both();
+    let chosen: Vec<Arc<Cloud>> = both.iter().filter(|cloud| cloud.id() == via).cloned().collect();
+    if chosen.is_empty() {
+        log::debug!("cloud: no cloud is named {via:?}; asking both");
+        both.to_vec()
+    } else {
+        chosen
+    }
+}
+
+/// Finds the device by its serial number on the maker's cloud. When none was kept before,
+/// both are asked at once and the first that opens the way is taken.
+pub(crate) async fn through_cloud(serial: &str, via: Option<&str>) -> dev::Result<Arc<Cloud>> {
+    let clouds = clouds_for(serial, via);
+    if let [only] = clouds.as_slice() {
+        log::debug!("cloud: the device was reached through {} before", only.name());
+    }
     let (tx, mut rx) = mpsc::channel(2);
     for cloud in &clouds {
         let (cloud, tx) = (cloud.clone(), tx.clone());
@@ -202,5 +241,22 @@ pub(crate) async fn through_cloud(serial: &str) -> dev::Result<Arc<Cloud>> {
         Err(dev::Error::Timeout("the cloud does not answer"))
     } else {
         Err(dev::Error::NotInCloud)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn keeps_the_cloud_that_reached_it() {
+        let both = clouds_for("9F0A1B2C3D4E5F60", None);
+        assert_eq!(both.iter().map(|c| c.id()).collect::<Vec<_>>(), [INTELBRAS, EASY4IP]);
+        let only = clouds_for("9F0A1B2C3D4E5F60", Some("easy4ip"));
+        assert_eq!(only.iter().map(|c| c.id()).collect::<Vec<_>>(), [EASY4IP]);
+        let only = clouds_for("9F0A1B2C3D4E5F60", Some("intelbras"));
+        assert_eq!(only.iter().map(|c| c.id()).collect::<Vec<_>>(), [INTELBRAS]);
+        // A name from another version: better to ask both than to lose the device.
+        assert_eq!(clouds_for("9F0A1B2C3D4E5F60", Some("other")).len(), 2);
     }
 }

@@ -215,6 +215,10 @@ smaller stream is the better choice. Some devices ask for a password for cloud
 access, which is not supported yet. Neither cloud has been tested on real
 hardware by this project yet.
 
+The cloud that reached the device is remembered with it: the connections after
+the first take that same one directly, without asking the other. To have the
+app choose again, remove the device and add it back.
+
 On Android, *Read the QR code of the device* fills in the form from the code on
 its label. Newer codes also hold the user and password, so do not share a
 picture of yours. Nothing the camera sees is kept or sent, and connecting is up

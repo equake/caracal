@@ -21,6 +21,7 @@ fn endpoint(host: &str, port: u16, password: &str) -> Endpoint {
         port: Some(port),
         credentials: Credentials { username: "admin".into(), password: password.into() },
         cloud: None,
+        cloud_via: None,
     }
 }
 

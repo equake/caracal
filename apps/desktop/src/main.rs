@@ -66,6 +66,7 @@ fn start(host: String) -> Result<Start> {
                 password: var("CARACAL_PASSWORD").unwrap_or_default(),
             },
             cloud: var("CARACAL_SERIAL").ok(),
+            cloud_via: None,
         },
         focus: std::env::args().nth(1).map(|n| channel(n).context("channel number")).transpose()?,
     })

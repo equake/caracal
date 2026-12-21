@@ -36,6 +36,7 @@ async fn start(settings: Settings) -> Arc<dyn Device> {
         port: Some(port),
         credentials: Credentials { username: "admin".into(), password: "".into() },
         cloud: None,
+        cloud_via: None,
     };
     XmeyeDriver.connect(&endpoint).await.unwrap()
 }
@@ -240,6 +241,7 @@ async fn real_device() -> Arc<dyn Device> {
         },
         // To reach it through the cloud, with or without the address.
         cloud: std::env::var("CARACAL_SERIAL").ok(),
+        cloud_via: None,
     };
     XmeyeDriver.connect(&endpoint).await.unwrap()
 }

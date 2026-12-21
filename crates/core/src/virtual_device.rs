@@ -125,7 +125,7 @@ impl VirtualDevice {
                 },
             })
             .collect();
-        let info = DeviceInfo { model: String::new(), channels, cloud_id: None };
+        let info = DeviceInfo { model: String::new(), channels, cloud_id: None, cloud_via: None };
         Self { info, places, members }
     }
 
@@ -384,7 +384,12 @@ mod tests {
                 presets: vec![i as u8],
             };
             let channels = vec![channel(0), channel(1)];
-            Ok(Arc::new(FakeDevice(DeviceInfo { model: "".into(), channels, cloud_id: None })))
+            Ok(Arc::new(FakeDevice(DeviceInfo {
+                model: "".into(),
+                channels,
+                cloud_id: None,
+                cloud_via: None,
+            })))
         }
     }
 

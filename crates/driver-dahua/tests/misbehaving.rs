@@ -56,6 +56,7 @@ async fn a_wrong_password_is_sent_once() {
         port: Some(port),
         credentials: nvr_device::Credentials { username: "admin".into(), password: "wrong".into() },
         cloud: None,
+        cloud_via: None,
     };
     let result = DahuaDriver::new().connect(&endpoint).await;
     assert!(matches!(result, Err(nvr_device::Error::Auth)));
