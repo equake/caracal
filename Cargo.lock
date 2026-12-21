@@ -3584,6 +3584,8 @@ dependencies = [
  "nvr-dahua",
  "nvr-dahua-sim",
  "nvr-device",
+ "nvr-dhcloud",
+ "nvr-ibcloud",
  "serde_json",
  "tokio",
 ]

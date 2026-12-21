@@ -1,6 +1,7 @@
 //! Dahua/Intelbras driver: HTTP CGI + Digest, RTSP media and DHIP discovery, with a
 //! framed JSON/RPC2 fallback for devices without the HTTP CGI service.
 
+mod cloud;
 mod convert;
 mod recordings;
 
@@ -11,17 +12,18 @@ use std::time::Duration;
 use async_trait::async_trait;
 use nvr_dahua as dahua;
 use nvr_dahua::Credentials;
-use nvr_dahua::binary::DhipConnection;
 use nvr_dahua::cgi::Cgi;
 use nvr_dahua::events::EventAction;
 use nvr_dahua::profile::{Identity, Profile};
-use nvr_dahua::rtsp;
 use nvr_device as dev;
 
+use cloud::Link;
 use convert::{convert, convert_rtsp, credentials, event_kind, from_dahua, media};
 
 /// Not worth delaying the connection for longer.
 const ABOUT_TIMEOUT: Duration = Duration::from_secs(3);
+/// On the local network a device answers at once; from elsewhere its address does not.
+const LOCAL_TIMEOUT: Duration = Duration::from_secs(3);
 const SEARCH_TIME: Duration = Duration::from_secs(4);
 const MAX_CHANNELS: u16 = 256;
 
@@ -47,36 +49,47 @@ impl dev::Driver for DahuaDriver {
         "Dahua / Intelbras"
     }
 
+    fn cloud(&self) -> Option<&'static str> {
+        Some("Intelbras Cloud / Easy4IP")
+    }
+
     async fn connect(&self, endpoint: &dev::Endpoint) -> dev::Result<Arc<dyn dev::Device>> {
-        if endpoint.host.trim().is_empty() {
+        let cloud = endpoint.cloud.as_deref().map(str::trim).filter(|c| !c.is_empty());
+        let host = endpoint.host.trim();
+        if host.is_empty() && cloud.is_none() {
             return Err(dev::Error::Protocol("the device address is empty".into()));
         }
-        let port = endpoint.port.unwrap_or(80);
-        let credentials = credentials(endpoint);
-        let cgi = Cgi::new(endpoint.host.clone(), port, credentials.clone());
-        match cgi.device_type().await {
-            Ok(device_type) => self.connect_http(endpoint, port, cgi, device_type).await,
-            Err(e @ dahua::Error::Auth) => {
-                log::debug!("Dahua HTTP authentication rejected: {e}");
-                Err(dev::Error::Auth)
-            }
-            Err(e @ dahua::Error::Forbidden) => {
-                log::debug!("Dahua HTTP user without permission: {e}");
-                Err(dev::Error::Forbidden)
-            }
-            Err(http_error) if can_fall_back(&http_error) => {
-                log::debug!("Dahua HTTP unavailable ({http_error}); trying RPC2");
-                match connect_rpc2(endpoint, credentials).await {
-                    Ok(device) => Ok(device),
-                    Err(dev::Error::Auth) => Err(dev::Error::Auth),
-                    Err(e) => {
-                        log::debug!("Dahua RPC2 fallback failed: {e}");
-                        Err(convert(http_error))
-                    }
+        let link = if host.is_empty() {
+            Link::through(cloud::through_cloud(cloud.unwrap_or_default()).await?, "")
+        } else if let Some(serial) = cloud {
+            // On the local network first, as on the XMEye driver: the device answers at
+            // once there, and from elsewhere its address does not.
+            let probe = Link::local(host).cgi(endpoint.port.unwrap_or(80), credentials(endpoint));
+            match tokio::time::timeout(LOCAL_TIMEOUT, probe.device_type()).await {
+                Ok(Ok(_)) => Link::local(host),
+                Ok(Err(e @ dahua::Error::Auth)) => {
+                    log::debug!("Dahua HTTP authentication rejected: {e}");
+                    return Err(dev::Error::Auth);
+                }
+                Ok(Err(e @ dahua::Error::Forbidden)) => {
+                    log::debug!("Dahua HTTP user without permission: {e}");
+                    return Err(dev::Error::Forbidden);
+                }
+                Ok(Err(e)) => {
+                    log::debug!("not on the local network ({e}): through the cloud");
+                    Link::through(cloud::through_cloud(serial).await?, host)
+                }
+                Err(_) => {
+                    log::debug!(
+                        "the device takes too long on the local network: through the cloud"
+                    );
+                    Link::through(cloud::through_cloud(serial).await?, host)
                 }
             }
-            Err(e) => Err(convert(e)),
-        }
+        } else {
+            Link::local(host)
+        };
+        self.connect_on(endpoint, link).await
     }
 
     async fn discover(&self, found: &(dyn Fn(dev::Found) + Send + Sync)) -> dev::Result<()> {
@@ -104,9 +117,46 @@ fn can_fall_back(error: &dahua::Error) -> bool {
 }
 
 impl DahuaDriver {
+    async fn connect_on(
+        &self,
+        endpoint: &dev::Endpoint,
+        link: Link,
+    ) -> dev::Result<Arc<dyn dev::Device>> {
+        let port = endpoint.port.unwrap_or(80);
+        let credentials = credentials(endpoint);
+        let cgi = link.cgi(port, credentials.clone());
+        match cgi.device_type().await {
+            // Boxed: the future of a full connection is large in a debug build.
+            Ok(device_type) => {
+                Box::pin(self.connect_http(endpoint, link, port, cgi, device_type)).await
+            }
+            Err(e @ dahua::Error::Auth) => {
+                log::debug!("Dahua HTTP authentication rejected: {e}");
+                Err(dev::Error::Auth)
+            }
+            Err(e @ dahua::Error::Forbidden) => {
+                log::debug!("Dahua HTTP user without permission: {e}");
+                Err(dev::Error::Forbidden)
+            }
+            Err(http_error) if can_fall_back(&http_error) => {
+                log::debug!("Dahua HTTP unavailable ({http_error}); trying RPC2");
+                match connect_rpc2(endpoint, credentials, &link).await {
+                    Ok(device) => Ok(device),
+                    Err(dev::Error::Auth) => Err(dev::Error::Auth),
+                    Err(e) => {
+                        log::debug!("Dahua RPC2 fallback failed: {e}");
+                        Err(convert(http_error))
+                    }
+                }
+            }
+            Err(e) => Err(convert(e)),
+        }
+    }
+
     async fn connect_http(
         &self,
         endpoint: &dev::Endpoint,
+        link: Link,
         port: u16,
         cgi: Cgi,
         device_type: String,
@@ -232,9 +282,17 @@ impl DahuaDriver {
             model = "Dahua".into();
         }
 
+        // The serial number is what names the device on the maker's cloud.
+        let cloud_id = identity
+            .serial
+            .as_deref()
+            .map(str::trim)
+            .filter(|serial| !serial.is_empty())
+            .map(str::to_owned);
         Ok(Arc::new(DahuaDevice {
             endpoint: endpoint.clone(),
-            info: dev::DeviceInfo { model, channels, cloud_id: None },
+            link,
+            info: dev::DeviceInfo { model, channels, cloud_id },
             profile,
             cgi: Some(Arc::new(cgi)),
         }))
@@ -304,6 +362,7 @@ fn parse_ptz_caps(text: &str) -> Option<bool> {
 async fn connect_rpc2(
     endpoint: &dev::Endpoint,
     credentials: Credentials,
+    link: &Link,
 ) -> dev::Result<Arc<dyn dev::Device>> {
     let mut ports = Vec::new();
     let mut add = |port: u16| {
@@ -320,7 +379,7 @@ async fn connect_rpc2(
 
     let mut last_error = dev::Error::Protocol("no RPC2 port answered".into());
     for port in ports {
-        let mut conn = match DhipConnection::connect(&endpoint.host, port).await {
+        let mut conn = match link.rpc2(port).await {
             Ok(conn) => conn,
             Err(e) => {
                 last_error = convert(e);
@@ -336,7 +395,7 @@ async fn connect_rpc2(
                 }
             };
         }
-        let device = rpc2_device(endpoint, &mut conn, port).await?;
+        let device = rpc2_device(endpoint, link, &mut conn, port).await?;
         return Ok(device);
     }
     Err(last_error)
@@ -344,7 +403,8 @@ async fn connect_rpc2(
 
 async fn rpc2_device(
     endpoint: &dev::Endpoint,
-    conn: &mut DhipConnection,
+    link: &Link,
+    conn: &mut nvr_dahua::binary::DhipConnection,
     port: u16,
 ) -> dev::Result<Arc<dyn dev::Device>> {
     let mut identity = Identity::default();
@@ -415,6 +475,7 @@ async fn rpc2_device(
     );
     Ok(Arc::new(DahuaDevice {
         endpoint: endpoint.clone(),
+        link: link.clone(),
         info: dev::DeviceInfo { model, channels, cloud_id: None },
         profile,
         cgi: None,
@@ -496,6 +557,7 @@ fn parse_rpc_titles(reply: &serde_json::Value) -> Vec<String> {
 
 struct DahuaDevice {
     endpoint: dev::Endpoint,
+    link: Link,
     info: dev::DeviceInfo,
     profile: Profile,
     cgi: Option<Arc<Cgi>>,
@@ -542,15 +604,16 @@ impl dev::Live for DahuaDevice {
         };
         let path = self.profile.rtsp_path(channel.0, subtype);
         let credentials = credentials(&self.endpoint);
-        let session =
-            rtsp::connect(&self.endpoint.host, self.profile.rtsp_port, &path, credentials)
-                .await
-                .map_err(convert_rtsp)?;
+        let session = self
+            .link
+            .live(self.profile.rtsp_port, &path, credentials)
+            .await
+            .map_err(convert_rtsp)?;
         Ok(Box::new(LiveStream(session)))
     }
 }
 
-struct LiveStream(rtsp::RtspSession);
+struct LiveStream(nvr_dahua::rtsp::RtspSession);
 
 #[async_trait]
 impl dev::MediaStream for LiveStream {
@@ -674,6 +737,84 @@ impl dev::EventStream for EventStream {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A tunnel that is only a table of local addresses, one for each port of the device.
+    struct Table(Vec<(u16, std::net::SocketAddr)>);
+
+    impl nvr_dahua::Tunnel for Table {
+        fn open(
+            &self,
+            port: u16,
+        ) -> std::pin::Pin<
+            Box<
+                dyn std::future::Future<Output = std::io::Result<Box<dyn nvr_dahua::IoStream>>>
+                    + Send
+                    + '_,
+            >,
+        > {
+            Box::pin(async move {
+                let address =
+                    self.0.iter().find(|(p, _)| *p == port).map(|(_, a)| *a).ok_or_else(|| {
+                        std::io::Error::new(std::io::ErrorKind::ConnectionRefused, "no such port")
+                    })?;
+                let tcp = tokio::net::TcpStream::connect(address).await?;
+                tcp.set_nodelay(true)?;
+                Ok(Box::new(tcp) as Box<dyn nvr_dahua::IoStream>)
+            })
+        }
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn reaches_a_device_through_a_tunnel() {
+        // On a task of its own: the future is large in a debug build.
+        tokio::spawn(async {
+            reaches_through_a_tunnel().await;
+        })
+        .await
+        .unwrap();
+    }
+
+    async fn reaches_through_a_tunnel() {
+        let (http, http_listener) = nvr_dahua_sim::listener().await.unwrap();
+        let (rtsp, rtsp_listener) = nvr_dahua_sim::listener().await.unwrap();
+        let clip = Arc::new(
+            nvr_dahua_sim::SimClip::parse(include_bytes!("../../media/tests/data/red.h264"), 10)
+                .unwrap(),
+        );
+        let sim = nvr_dahua_sim::Sim {
+            rtsp_port: Some(554),
+            video: clip.clone(),
+            sub_video: clip,
+            ..Default::default()
+        };
+        let serial = sim.serial.clone();
+        tokio::spawn(nvr_dahua_sim::serve_http(sim.clone(), http_listener));
+        tokio::spawn(nvr_dahua_sim::serve_rtsp(sim, rtsp_listener));
+        let link = Link::through(Arc::new(Table(vec![(80, http), (554, rtsp)])), "");
+        let endpoint = dev::Endpoint {
+            host: String::new(),
+            port: None,
+            credentials: dev::Credentials { username: "admin".into(), password: "secret".into() },
+            cloud: None,
+        };
+        let device = DahuaDriver::new().connect_on(&endpoint, link).await.unwrap();
+        // What names the device on the maker's cloud is the serial it tells.
+        assert_eq!(device.info().cloud_id.as_deref(), Some(serial.as_str()));
+        assert_eq!(device.info().channels.len(), 4);
+        assert_eq!(device.info().channels[0].name, "Front");
+        let mut live =
+            device.live().unwrap().open(dev::ChannelId(0), dev::StreamKind::Main).await.unwrap();
+        let mut frames = 0;
+        let until = tokio::time::Instant::now() + Duration::from_secs(20);
+        while frames < 5 {
+            assert!(tokio::time::Instant::now() < until, "no video through the tunnel");
+            if let Some(dev::MediaPacket::Video(packet)) = live.next().await.unwrap()
+                && packet.keyframe
+            {
+                frames += 1;
+            }
+        }
+    }
 
     #[test]
     fn event_names() {

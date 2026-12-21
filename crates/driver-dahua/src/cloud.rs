@@ -1,0 +1,206 @@
+//! How the device is reached: on the local network, or through the maker's cloud.
+
+use std::future::Future;
+use std::io;
+use std::pin::Pin;
+use std::sync::Arc;
+use std::time::Duration;
+
+use nvr_dahua::binary::DhipConnection;
+use nvr_dahua::cgi::Cgi;
+use nvr_dahua::rtsp::{self, RtspSession};
+use nvr_dahua::{Credentials, IoStream, Tunnel};
+use nvr_device as dev;
+use tokio::sync::mpsc;
+
+/// To find the device on the cloud and open the way to it.
+const CLOUD_TIMEOUT: Duration = Duration::from_secs(30);
+
+/// The device, either at its address on the network or through a tunnel to its ports.
+#[derive(Clone)]
+pub(crate) struct Link {
+    /// When set, the device is reached only through it.
+    tunnel: Option<Arc<dyn Tunnel>>,
+    /// Where the device is, as URLs say it.
+    host: String,
+}
+
+impl Link {
+    pub(crate) fn local(host: &str) -> Self {
+        Self { tunnel: None, host: host.to_owned() }
+    }
+
+    pub(crate) fn through(cloud: Arc<dyn Tunnel>, host: &str) -> Self {
+        let host = if host.trim().is_empty() { "127.0.0.1" } else { host.trim() };
+        Self { tunnel: Some(cloud), host: host.to_owned() }
+    }
+
+    pub(crate) fn cgi(&self, port: u16, credentials: Credentials) -> Cgi {
+        match &self.tunnel {
+            Some(tunnel) => Cgi::through(tunnel.clone(), port, credentials),
+            None => Cgi::new(self.host.clone(), port, credentials),
+        }
+    }
+
+    pub(crate) async fn live(
+        &self,
+        port: u16,
+        path: &str,
+        credentials: Credentials,
+    ) -> nvr_dahua::Result<RtspSession> {
+        match &self.tunnel {
+            Some(cloud) => {
+                rtsp::connect_through(cloud.as_ref(), &self.host, port, path, credentials).await
+            }
+            None => rtsp::connect(&self.host, port, path, credentials).await,
+        }
+    }
+
+    pub(crate) async fn playback(
+        &self,
+        port: u16,
+        path: &str,
+        credentials: Credentials,
+        range: Option<String>,
+    ) -> nvr_dahua::Result<RtspSession> {
+        match &self.tunnel {
+            Some(cloud) => {
+                rtsp::connect_playback_through(
+                    cloud.as_ref(),
+                    &self.host,
+                    port,
+                    path,
+                    credentials,
+                    range,
+                )
+                .await
+            }
+            None => rtsp::connect_playback(&self.host, port, path, credentials, range).await,
+        }
+    }
+
+    pub(crate) async fn rpc2(&self, port: u16) -> nvr_dahua::Result<DhipConnection> {
+        match &self.tunnel {
+            Some(cloud) => DhipConnection::through(cloud.as_ref(), port).await,
+            None => DhipConnection::connect(&self.host, port).await,
+        }
+    }
+}
+
+/// Why the cloud did not lead to the device.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Fault {
+    /// The cloud does not know the device, or it is not connected to it.
+    Offline,
+    /// The cloud did not answer.
+    NoAnswer,
+    /// The device was found, but there is no way to it this way.
+    NoWayThrough,
+    /// The device asks for a password for its cloud access, which is not supported.
+    Password,
+    Other,
+}
+
+impl Fault {
+    fn of_intelbras(error: &nvr_ibcloud::Error) -> Self {
+        match error {
+            nvr_ibcloud::Error::Offline => Self::Offline,
+            nvr_ibcloud::Error::NoAnswer => Self::NoAnswer,
+            nvr_ibcloud::Error::NoWayThrough => Self::NoWayThrough,
+            _ => Self::Other,
+        }
+    }
+
+    fn of_dahua(error: &nvr_dhcloud::Error) -> Self {
+        match error {
+            nvr_dhcloud::Error::Offline | nvr_dhcloud::Error::Refused(_) => Self::Offline,
+            nvr_dhcloud::Error::NoAnswer => Self::NoAnswer,
+            nvr_dhcloud::Error::NoWayThrough | nvr_dhcloud::Error::Lost => Self::NoWayThrough,
+            nvr_dhcloud::Error::Password => Self::Password,
+            _ => Self::Other,
+        }
+    }
+}
+
+/// Either cloud: an Intelbras recorder is on Intelbras Cloud and a Dahua one on Easy4IP,
+/// and which it is cannot be known before reaching it.
+pub(crate) enum Cloud {
+    Intelbras(nvr_ibcloud::Tunnel),
+    Dahua(nvr_dhcloud::Tunnel),
+}
+
+impl Cloud {
+    fn name(&self) -> &'static str {
+        match self {
+            Self::Intelbras(_) => "Intelbras Cloud",
+            Self::Dahua(_) => "Easy4IP",
+        }
+    }
+
+    async fn open(&self, port: u16) -> Result<Box<dyn IoStream>, Fault> {
+        match self {
+            Self::Intelbras(tunnel) => match tunnel.open(port).await {
+                Ok(stream) => Ok(Box::new(stream)),
+                Err(e) => Err(Fault::of_intelbras(&e)),
+            },
+            Self::Dahua(tunnel) => match tunnel.open(port).await {
+                Ok(stream) => Ok(Box::new(stream)),
+                Err(e) => Err(Fault::of_dahua(&e)),
+            },
+        }
+    }
+}
+
+impl Tunnel for Cloud {
+    fn open(
+        &self,
+        port: u16,
+    ) -> Pin<Box<dyn Future<Output = io::Result<Box<dyn IoStream>>> + Send + '_>> {
+        Box::pin(async move {
+            self.open(port)
+                .await
+                .map_err(|fault| io::Error::new(io::ErrorKind::TimedOut, format!("{fault:?}")))
+        })
+    }
+}
+
+/// Finds the device by its serial number on the maker's cloud: both are asked at once,
+/// and the first that opens the way is taken.
+pub(crate) async fn through_cloud(serial: &str) -> dev::Result<Arc<Cloud>> {
+    let clouds = [
+        Arc::new(Cloud::Intelbras(nvr_ibcloud::Tunnel::new(serial))),
+        Arc::new(Cloud::Dahua(nvr_dhcloud::Tunnel::new(serial))),
+    ];
+    let (tx, mut rx) = mpsc::channel(2);
+    for cloud in &clouds {
+        let (cloud, tx) = (cloud.clone(), tx.clone());
+        tokio::spawn(async move {
+            // Opening a port is what finds the device and opens the way to it.
+            let answer = cloud.open(80).await;
+            let _ = tx.send((cloud, answer)).await;
+        });
+    }
+    drop(tx);
+    let mut faults = Vec::new();
+    while let Ok(Some((cloud, answer))) = tokio::time::timeout(CLOUD_TIMEOUT, rx.recv()).await {
+        match answer {
+            Ok(probe) => {
+                drop(probe);
+                log::debug!("cloud: the device is on {}", cloud.name());
+                return Ok(cloud);
+            }
+            Err(fault) => faults.push((cloud.name(), fault)),
+        }
+    }
+    log::debug!("cloud: no way to the device: {faults:?}");
+    let has = |wanted: Fault| faults.iter().any(|(_, fault)| *fault == wanted);
+    if has(Fault::Password) {
+        Err(dev::Error::Protocol(
+            "the device asks for a cloud password, which is not supported".into(),
+        ))
+    } else if faults.iter().all(|(_, fault)| *fault == Fault::NoAnswer) {
+        Err(dev::Error::Timeout("the cloud does not answer"))
+    } else {
+        Err(dev::Error::NotInCloud)
+    }
+}

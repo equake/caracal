@@ -97,15 +97,11 @@ impl dev::Recordings for DahuaDevice {
         };
         let range = format!("clock={start}-{end}");
         let credentials = credentials(&self.endpoint);
-        let session = rtsp::connect_playback(
-            &self.endpoint.host,
-            self.profile.rtsp_port,
-            &path,
-            credentials,
-            Some(range),
-        )
-        .await
-        .map_err(convert_rtsp)?;
+        let session = self
+            .link
+            .playback(self.profile.rtsp_port, &path, credentials, Some(range))
+            .await
+            .map_err(convert_rtsp)?;
         let fps = session.frame_rate();
         Ok(Box::new(PlaybackStream { session, offset, fps, done: false }))
     }
