@@ -1,8 +1,8 @@
 # Caracal
 
-Light client for DVRs and NVRs, with XMEye/Sofia (Xiongmai, DVRIP protocol) and
-Dahua/Intelbras (HTTP CGI + RTSP, with partial RPC2 fallback) drivers. **Status:
-early development.**
+Light client for DVRs and NVRs, with XMEye/Sofia (Xiongmai, DVRIP protocol),
+Dahua/Intelbras (HTTP CGI + RTSP, with partial RPC2 fallback) and Yoosee/Gwell
+(RTSP + ONVIF) drivers. **Status: early development.**
 
 Caracal finds devices on the local network, keeps a list of them, shows live video
 with sound, moves cameras that have a motor and reports events such as motion.
@@ -10,15 +10,19 @@ It runs on Linux, macOS, Windows and Android.
 
 ## Capabilities
 
-| Capability | XMEye/Sofia | Dahua/Intelbras |
-|---|---|---|
-| LAN discovery | Yes | Yes |
-| Live video with sound | Yes | Yes |
-| PTZ and presets | Yes | Yes |
-| Events | Yes | Yes; event behavior still needs validation on real devices |
-| Recording playback and download | Yes | Yes, on LAN; real-device validation pending |
-| Device and camera details/settings | Yes | Not implemented yet |
-| Access through the maker's cloud | Experimental (XMEye) | Experimental (Intelbras Cloud, Easy4IP) |
+| Capability | XMEye/Sofia | Dahua/Intelbras | Yoosee/Gwell |
+|---|---|---|---|
+| LAN discovery | Yes | Yes | Not implemented yet |
+| Live video with sound | Yes | Yes | Yes |
+| PTZ and presets | Yes | Yes | Not implemented yet |
+| Events | Yes | Yes; event behavior still needs validation on real devices | Not implemented yet |
+| Recording playback and download | Yes | Yes, on LAN; real-device validation pending | Not implemented yet |
+| Device and camera details/settings | Yes | Not implemented yet | Not implemented yet |
+| Access through the maker's cloud | Experimental (XMEye) | Experimental (Intelbras Cloud, Easy4IP) | Not implemented |
+
+Yoosee/Gwell live video needs the RTSP/NVR connection password set in the Yoosee
+app and has not been tested on real hardware by this project yet; see the
+[protocol notes](docs/protocols/yoosee.md).
 
 Manual entry lets you choose a protocol when the build includes more than one
 driver. Discovered devices and QR codes carry the driver that matched them.
@@ -59,15 +63,22 @@ verifying the recorder's identity, so keep these devices on a trusted
 network/VPN. Repeated wrong logins can lock the account. Never expose the
 recorder's service ports to the internet.
 
+Yoosee/Gwell cameras use RTSP with HTTP Digest for live video and ONVIF on port
+5000 to read their model. Neither encrypts traffic. Set the RTSP/NVR password in
+the Yoosee app (not the account password), keep the camera on a trusted network or
+VPN, and never expose ports 554 and 5000 to the internet. Some firmware refuses
+RTSP until it finishes its own cloud connection after boot.
+
 Cloud access is experimental and passes through the maker's servers, which can
 see the unencrypted traffic. Use a strong password and prefer a VPN. See the
-[user guide](docs/user-guide.md#security-and-network) for details.
+[user guide](docs/user-guide.md#security-and-network) for details. Yoosee/Gwell
+cloud access is not implemented.
 
 ## Documentation
 
 - [User guide](docs/user-guide.md): using the app, devices, recordings, events, cloud and security.
 - [Development guide](docs/development.md): builds, packaging, tests, simulators and debugging.
-- [Protocol notes](docs/protocols/): XMEye/Sofia and Dahua/Intelbras details.
+- [Protocol notes](docs/protocols/): XMEye/Sofia, Dahua/Intelbras and Yoosee/Gwell details.
 - [Decisions](docs/decisions/README.md): alternatives deliberately left out.
 - [Open issues](https://github.com/equake/caracal/issues): planned work and known tasks.
 - [AGENTS.md](AGENTS.md): workspace architecture and instructions for coding agents.

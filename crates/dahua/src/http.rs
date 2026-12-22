@@ -302,10 +302,10 @@ impl HttpClient {
             .filter(|(k, _)| k.eq_ignore_ascii_case("www-authenticate"))
             .map(|(_, v)| v.as_str());
         lock(&self.auth).retry(tries, sent, challenges).map_err(|e| match e {
-            Error::Auth => Error::Auth,
+            nvr_rtsp::Error::Auth => Error::Auth,
             other => {
                 log::warn!("Dahua HTTP authentication challenge could not be used: {other}");
-                other
+                Error::from(other)
             }
         })
     }

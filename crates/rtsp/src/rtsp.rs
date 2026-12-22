@@ -1,4 +1,4 @@
-//! RTSP live media over TCP interleaved transport: DESCRIBE/SETUP/PLAY and SDP.
+//! RTSP live media: DESCRIBE/SETUP/PLAY and SDP, with RTP over TCP interleaved or UDP.
 
 use std::collections::{HashMap, VecDeque};
 use std::io;
@@ -7,11 +7,12 @@ use std::time::Duration;
 use base64::Engine as _;
 use bytes::{Buf, Bytes, BytesMut};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
+use tokio::net::UdpSocket;
+use tokio::sync::mpsc;
 use tokio::time::{Instant, timeout};
 
-use crate::Tunnel;
 use crate::auth::{AuthState, Credentials, Tries};
-use crate::link::{BoxIoStream, dial};
+use crate::link::{BoxIoStream, Tunnel, dial};
 use crate::rtp::{AudioDepacketizer, Depacketizer};
 use crate::time::DateTime;
 use crate::{Error, Result};
@@ -24,6 +25,8 @@ const MEDIA_TIMEOUT: Duration = Duration::from_secs(12);
 const READ: usize = 32 * 1024;
 const MAX_HEAD: usize = 64 * 1024;
 const MAX_INTERLEAVED: usize = 16 * 1024 * 1024;
+/// Datagrams waiting to be read from the UDP sockets.
+const UDP_QUEUE: usize = 256;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum VideoCodec {
@@ -74,19 +77,41 @@ pub fn url(host: &str, port: u16, path_query: &str) -> String {
     format!("rtsp://{host}:{port}{path}")
 }
 
+/// How the device sends RTP media.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Transport {
+    /// Interleaved in the RTSP TCP connection.
+    Tcp,
+    /// RTP on UDP ports opened by the client.
+    Udp,
+}
+
 /// Connects, describes and starts a live session for one channel.
+///
+/// Media comes interleaved on the control connection when the device supports it, or
+/// over UDP when it refuses the TCP transport.
 pub async fn connect(
     host: &str,
     port: u16,
     path_query: &str,
     credentials: Credentials,
 ) -> Result<RtspSession> {
-    connect_inner(None, host, port, path_query, credentials, None)
-        .await
-        .map_err(ConnectError::into_error)
+    let tcp =
+        connect_inner(None, host, port, path_query, credentials.clone(), None, Transport::Tcp);
+    match tcp.await {
+        Ok(session) => Ok(session),
+        Err(ConnectError::Transport(_)) => {
+            connect_inner(None, host, port, path_query, credentials, None, Transport::Udp)
+                .await
+                .map_err(ConnectError::into_error)
+        }
+        Err(other) => Err(other.into_error()),
+    }
 }
 
 /// As [`connect`], to the same port of the device but through a tunnel: see [`Tunnel`].
+///
+/// A tunnel reaches TCP ports only, so media still has to come interleaved.
 pub async fn connect_through(
     tunnel: &dyn Tunnel,
     host: &str,
@@ -94,9 +119,26 @@ pub async fn connect_through(
     path_query: &str,
     credentials: Credentials,
 ) -> Result<RtspSession> {
-    connect_inner(Some(tunnel), host, port, path_query, credentials, None)
+    connect_inner(Some(tunnel), host, port, path_query, credentials, None, Transport::Tcp)
         .await
         .map_err(ConnectError::into_error)
+}
+
+/// Connects to the device and asks it to describe the stream, without starting media:
+/// checks that it answers and accepts the login.
+pub async fn check(
+    host: &str,
+    port: u16,
+    path_query: &str,
+    credentials: Credentials,
+) -> Result<()> {
+    let base_url = url(host, port, path_query);
+    let tcp = dial(None, host, port, CONNECT_TIMEOUT, "connecting to RTSP").await?;
+    let mut session = RtspSession::new(tcp, base_url, credentials);
+    session
+        .send_request("DESCRIBE", &session.base_url.clone(), &[("Accept", "application/sdp")], None)
+        .await?;
+    Ok(())
 }
 
 /// Connects and starts a recorded session, optionally at an RTSP `clock` range.
@@ -136,8 +178,16 @@ async fn connect_with(
     credentials: Credentials,
     options: PlaybackConnect<'_>,
 ) -> Result<RtspSession> {
-    let result =
-        connect_inner(tunnel, host, port, path_query, credentials.clone(), Some(options)).await;
+    let result = connect_inner(
+        tunnel,
+        host,
+        port,
+        path_query,
+        credentials.clone(),
+        Some(options),
+        Transport::Tcp,
+    )
+    .await;
     if !options.onvif_replay {
         return result.map_err(ConnectError::into_error);
     }
@@ -150,6 +200,7 @@ async fn connect_with(
                 path_query,
                 credentials,
                 Some(PlaybackConnect { onvif_replay: false, ..options }),
+                Transport::Tcp,
             )
             .await
             .map_err(ConnectError::into_error)
@@ -167,12 +218,14 @@ struct PlaybackConnect<'a> {
 enum ConnectError {
     Other(Error),
     Play(Error),
+    /// The device refused the RTP transport asked for; another one may work.
+    Transport(Error),
 }
 
 impl ConnectError {
     fn into_error(self) -> Error {
         match self {
-            Self::Other(error) | Self::Play(error) => error,
+            Self::Other(error) | Self::Play(error) | Self::Transport(error) => error,
         }
     }
 }
@@ -196,26 +249,11 @@ async fn connect_inner(
     path_query: &str,
     credentials: Credentials,
     playback: Option<PlaybackConnect<'_>>,
+    transport: Transport,
 ) -> std::result::Result<RtspSession, ConnectError> {
     let base_url = url(host, port, path_query);
     let tcp = dial(tunnel, host, port, CONNECT_TIMEOUT, "connecting to RTSP").await?;
-    let mut session = RtspSession {
-        conn: Conn { tcp, buf: BytesMut::new() },
-        base_url,
-        credentials,
-        auth: AuthState::default(),
-        authenticated: false,
-        cseq: 0,
-        session_id: None,
-        keepalive_after: Duration::from_secs(30),
-        next_keepalive: Instant::now(),
-        video: None,
-        audio: None,
-        frame_rate: None,
-        playback_timing: PlaybackTiming::default(),
-        ready: VecDeque::new(),
-        pending: VecDeque::new(),
-    };
+    let mut session = RtspSession::new(tcp, base_url, credentials);
 
     let describe = session
         .send_request("DESCRIBE", &session.base_url.clone(), &[("Accept", "application/sdp")], None)
@@ -224,30 +262,41 @@ async fn connect_inner(
     let sdp = parse_sdp(&sdp_text)?;
     session.frame_rate = sdp.video.frame_rate;
     let base = session.base_url.clone();
+    let ipv6 = host
+        .trim_matches(['[', ']'])
+        .parse::<std::net::IpAddr>()
+        .is_ok_and(|address| address.is_ipv6());
 
-    let video_setup = setup_track(&mut session, &base, &sdp.video.control, (0, 1)).await?;
-    session.take_session_header(&video_setup)?;
-    let video_channels = parse_interleaved(video_setup.header("transport")).unwrap_or((0, 1));
+    let video_setup = setup_track(&mut session, &base, &sdp.video.control, transport, (0, 1), ipv6)
+        .await
+        .map_err(ConnectError::from)?;
+    session.take_session_header(&video_setup.reply)?;
     session.video = Some(VideoTrack {
         depacketizer: Depacketizer::new(sdp.video.codec, &sdp.video.params),
-        channel: video_channels.0,
+        channel: video_setup.channels.0,
     });
+    let mut video_udp = video_setup.udp;
+    let mut audio_udp = None;
 
     if let Some(audio) = &sdp.audio {
-        match setup_track(&mut session, &base, &audio.control, (2, 3)).await {
-            Ok(reply) => {
-                session.take_session_header(&reply)?;
-                let channels = parse_interleaved(reply.header("transport")).unwrap_or((2, 3));
+        match setup_track(&mut session, &base, &audio.control, transport, (2, 3), ipv6).await {
+            Ok(setup) => {
+                session.take_session_header(&setup.reply)?;
                 session.audio = Some(AudioTrack {
                     depacketizer: AudioDepacketizer {
                         codec: audio.codec,
                         sample_rate: audio.sample_rate,
                     },
-                    channel: channels.0,
+                    channel: setup.channels.0,
                 });
+                audio_udp = setup.udp;
             }
-            Err(Error::Auth) => return Err(Error::Auth.into()),
-            Err(e) => log::warn!("RTSP audio track unavailable: {e}"),
+            Err(setup) if setup.is_auth() => {
+                return Err(ConnectError::Other(Error::Auth));
+            }
+            Err(setup) => {
+                log::warn!("RTSP audio track unavailable: {}", setup.error());
+            }
         }
     }
 
@@ -274,6 +323,11 @@ async fn connect_inner(
     if playback.is_some() {
         session.playback_timing = PlaybackTiming::from_reply(&play_reply);
     }
+    if let Some((video, video_rtcp)) = video_udp.take() {
+        let (packets, queue) = mpsc::channel(UDP_QUEUE);
+        let task = tokio::spawn(read_udp(video, video_rtcp, audio_udp, packets));
+        session.udp = Some(UdpSource { packets: queue, task });
+    }
     let interval = session.keepalive_after.clamp(Duration::from_secs(5), Duration::from_secs(30));
     session.next_keepalive = Instant::now() + interval;
     Ok(session)
@@ -289,6 +343,18 @@ struct AudioTrack {
     channel: u8,
 }
 
+/// RTP received on the UDP sockets of a session, read by a task of its own.
+struct UdpSource {
+    packets: mpsc::Receiver<(bool, Bytes)>,
+    task: tokio::task::JoinHandle<()>,
+}
+
+impl Drop for UdpSource {
+    fn drop(&mut self) {
+        self.task.abort();
+    }
+}
+
 pub struct RtspSession {
     conn: Conn,
     base_url: String,
@@ -301,6 +367,7 @@ pub struct RtspSession {
     next_keepalive: Instant,
     video: Option<VideoTrack>,
     audio: Option<AudioTrack>,
+    udp: Option<UdpSource>,
     frame_rate: Option<u8>,
     playback_timing: PlaybackTiming,
     ready: VecDeque<Packet>,
@@ -308,6 +375,27 @@ pub struct RtspSession {
 }
 
 impl RtspSession {
+    fn new(tcp: BoxIoStream, base_url: String, credentials: Credentials) -> Self {
+        Self {
+            conn: Conn { tcp, buf: BytesMut::new() },
+            base_url,
+            credentials,
+            auth: AuthState::default(),
+            authenticated: false,
+            cseq: 0,
+            session_id: None,
+            keepalive_after: Duration::from_secs(30),
+            next_keepalive: Instant::now(),
+            video: None,
+            audio: None,
+            udp: None,
+            frame_rate: None,
+            playback_timing: PlaybackTiming::default(),
+            ready: VecDeque::new(),
+            pending: VecDeque::new(),
+        }
+    }
+
     /// The integral frame rate advertised by the SDP, when plausible.
     pub fn frame_rate(&self) -> Option<u8> {
         self.frame_rate
@@ -332,19 +420,40 @@ impl RtspSession {
                     self.keepalive_after.clamp(Duration::from_secs(5), Duration::from_secs(30));
                 self.next_keepalive = Instant::now() + interval;
             }
-            let incoming = match timeout(MEDIA_TIMEOUT, self.conn.read_message()).await {
-                Err(_) => return Err(Error::Timeout("no media from device")),
-                Ok(reply) => reply?,
-            };
-            let Some(incoming) = incoming else { return Ok(None) };
-            match incoming {
-                Incoming::Message(message) if !message.is_response() => {
+            let event =
+                match timeout(MEDIA_TIMEOUT, next_event(&mut self.conn, self.udp.as_mut())).await {
+                    Err(_) => return Err(Error::Timeout("no media from device")),
+                    Ok(event) => event?,
+                };
+            match event {
+                None => return Ok(None),
+                Some(Event::Udp { audio, data }) => self.process_udp(audio, &data),
+                Some(Event::Incoming(Incoming::Message(message))) if !message.is_response() => {
                     self.answer_server_request(&message).await?;
                 }
-                Incoming::Message(_) => {
+                Some(Event::Incoming(Incoming::Message(_))) => {
                     // Responses to keepalives, or late replies, carry nothing useful.
                 }
-                other => self.process_incoming(other)?,
+                Some(Event::Incoming(other)) => self.process_incoming(other)?,
+            }
+        }
+    }
+
+    /// RTP over UDP, already associated with its track.
+    fn process_udp(&mut self, audio: bool, data: &[u8]) {
+        if audio {
+            if let Some(track) = &mut self.audio
+                && let Some(packet) = track.depacketizer.push(data)
+            {
+                self.ready.push_back(packet);
+            }
+            return;
+        }
+        if let Some(track) = &mut self.video {
+            let packets = track.depacketizer.push(data);
+            for packet in packets {
+                let packet = self.apply_playback_timing(packet);
+                self.ready.push_back(packet);
             }
         }
     }
@@ -870,28 +979,206 @@ fn control_candidates(base: &str, control: &str) -> Vec<String> {
     out
 }
 
+enum SetupError {
+    /// The device refused the RTP transport asked for; another one may work.
+    Refused(Error),
+    Failed(Error),
+}
+
+impl SetupError {
+    fn is_auth(&self) -> bool {
+        matches!(self, Self::Failed(Error::Auth))
+    }
+
+    fn error(&self) -> &Error {
+        match self {
+            Self::Refused(error) | Self::Failed(error) => error,
+        }
+    }
+}
+
+impl From<Error> for SetupError {
+    fn from(error: Error) -> Self {
+        Self::Failed(error)
+    }
+}
+
+impl From<SetupError> for ConnectError {
+    fn from(error: SetupError) -> Self {
+        match error {
+            SetupError::Refused(error) => Self::Transport(error),
+            SetupError::Failed(error) => Self::Other(error),
+        }
+    }
+}
+
+struct SetupReply {
+    reply: RtspMessage,
+    channels: (u8, u8),
+    /// For UDP, the sockets bound by the client: RTP and RTCP.
+    udp: Option<(UdpSocket, UdpSocket)>,
+}
+
 async fn setup_track(
     session: &mut RtspSession,
     base: &str,
     control: &str,
+    transport: Transport,
     channels: (u8, u8),
-) -> Result<RtspMessage> {
-    let transport = format!("RTP/AVP/TCP;unicast;interleaved={}-{}", channels.0, channels.1);
+    ipv6: bool,
+) -> std::result::Result<SetupReply, SetupError> {
     let candidates = control_candidates(base, control);
-    let mut last = None;
     for (index, url) in candidates.iter().enumerate() {
-        match session.send_request("SETUP", url, &[("Transport", transport.as_str())], None).await {
-            Ok(reply) => return Ok(reply),
-            Err(e @ Error::Status { code: 400 | 404 | 415, .. })
-                if index + 1 < candidates.len() =>
-            {
-                log::debug!("RTSP SETUP failed for {url}: {e}; trying another control URL");
-                last = Some(e);
+        let result = match transport {
+            Transport::Tcp => setup_tcp(session, url, channels).await,
+            Transport::Udp => setup_udp(session, url, channels, ipv6).await,
+        };
+        match result {
+            Ok(setup) => return Ok(setup),
+            Err(e) => {
+                let retry = matches!(
+                    &e,
+                    SetupError::Refused(_)
+                        | SetupError::Failed(Error::Status { code: 400 | 404 | 415, .. })
+                );
+                if !retry || index + 1 == candidates.len() {
+                    return Err(e);
+                }
+                log::debug!("RTSP SETUP failed for {url}: {}; trying another URL", e.error());
             }
-            Err(e) => return Err(e),
         }
     }
-    Err(last.unwrap_or_else(|| Error::Protocol("no RTSP SETUP URL".into())))
+    Err(SetupError::Failed(Error::Protocol("no RTSP SETUP URL".into())))
+}
+
+async fn setup_tcp(
+    session: &mut RtspSession,
+    url: &str,
+    channels: (u8, u8),
+) -> std::result::Result<SetupReply, SetupError> {
+    let transport = format!("RTP/AVP/TCP;unicast;interleaved={}-{}", channels.0, channels.1);
+    let reply = session
+        .send_request("SETUP", url, &[("Transport", transport.as_str())], None)
+        .await
+        .map_err(|error| match error {
+            error @ Error::Status { code: 400 | 415 | 461, .. } => SetupError::Refused(error),
+            other => SetupError::Failed(other),
+        })?;
+    let header = reply.header("transport").unwrap_or_default();
+    if parse_interleaved(Some(header)).is_none()
+        && (header.contains("client_port") || header.contains("server_port"))
+    {
+        // The device chose UDP ports instead of interleaving.
+        return Err(SetupError::Refused(Error::Protocol("the device chose UDP for RTP".into())));
+    }
+    let channels = parse_interleaved(Some(header)).unwrap_or(channels);
+    Ok(SetupReply { reply, channels, udp: None })
+}
+
+async fn setup_udp(
+    session: &mut RtspSession,
+    url: &str,
+    channels: (u8, u8),
+    ipv6: bool,
+) -> std::result::Result<SetupReply, SetupError> {
+    let (rtp, rtcp) = udp_pair(ipv6).await?;
+    let port = rtp.local_addr().map_err(Error::Io)?.port();
+    let transport = format!("RTP/AVP;unicast;client_port={port}-{}", port + 1);
+    let reply = session
+        .send_request("SETUP", url, &[("Transport", transport.as_str())], None)
+        .await
+        .map_err(|error| match error {
+            error @ Error::Status { code: 400 | 415 | 461, .. } => SetupError::Refused(error),
+            other => SetupError::Failed(other),
+        })?;
+    if reply.header("transport").is_some_and(|header| parse_interleaved(Some(header)).is_some()) {
+        // The device answered with interleaved channels: media would never reach the sockets.
+        return Err(SetupError::Refused(Error::Protocol(
+            "the device answered interleaved instead of UDP".into(),
+        )));
+    }
+    Ok(SetupReply { reply, channels, udp: Some((rtp, rtcp)) })
+}
+
+/// Binds an even RTP port and the odd RTCP port after it, as RTSP expects.
+async fn udp_pair(ipv6: bool) -> Result<(UdpSocket, UdpSocket)> {
+    let address = |port: u16| {
+        if ipv6 { format!("[::]:{port}") } else { format!("0.0.0.0:{port}") }
+    };
+    for _ in 0..64 {
+        let rtp = UdpSocket::bind(address(0)).await?;
+        let port = rtp.local_addr()?.port();
+        if !port.is_multiple_of(2) {
+            continue;
+        }
+        let Some(rtcp_port) = port.checked_add(1) else { continue };
+        if let Ok(rtcp) = UdpSocket::bind(address(rtcp_port)).await {
+            return Ok((rtp, rtcp));
+        }
+    }
+    Err(Error::Protocol("no pair of UDP ports for RTP".into()))
+}
+
+/// Reads RTP from the UDP sockets of a session until it is dropped.
+async fn read_udp(
+    video: UdpSocket,
+    video_rtcp: UdpSocket,
+    audio: Option<(UdpSocket, UdpSocket)>,
+    packets: mpsc::Sender<(bool, Bytes)>,
+) {
+    let mut video_buf = vec![0u8; 65_536];
+    let mut audio_buf = vec![0u8; 65_536];
+    let send = |packets: &mpsc::Sender<(bool, Bytes)>, audio: bool, data: &[u8]| {
+        packets.try_send((audio, Bytes::copy_from_slice(data))).is_ok() || !packets.is_closed()
+    };
+    match audio {
+        Some((audio, audio_rtcp)) => {
+            let _keep = (video_rtcp, audio_rtcp);
+            loop {
+                let read = tokio::select! {
+                    result = video.recv_from(&mut video_buf) => result.map(|(n, _)| (false, n)),
+                    result = audio.recv_from(&mut audio_buf) => result.map(|(n, _)| (true, n)),
+                };
+                match read {
+                    Ok((false, n)) if send(&packets, false, &video_buf[..n]) => {}
+                    Ok((true, n)) if send(&packets, true, &audio_buf[..n]) => {}
+                    Ok(_) if packets.is_closed() => break,
+                    Ok(_) => {}
+                    Err(_) => break,
+                }
+            }
+        }
+        None => {
+            let _keep = video_rtcp;
+            loop {
+                match video.recv_from(&mut video_buf).await {
+                    Ok((n, _)) if send(&packets, false, &video_buf[..n]) => {}
+                    Ok(_) if packets.is_closed() => break,
+                    Ok(_) => {}
+                    Err(_) => break,
+                }
+            }
+        }
+    }
+}
+
+enum Event {
+    Incoming(Incoming),
+    Udp { audio: bool, data: Bytes },
+}
+
+async fn next_event(conn: &mut Conn, udp: Option<&mut UdpSource>) -> Result<Option<Event>> {
+    match udp {
+        Some(udp) => tokio::select! {
+            packet = udp.packets.recv() => {
+                Ok(packet.map(|(audio, data)| Event::Udp { audio, data }))
+            }
+            incoming = conn.read_message() => {
+                incoming.map(|message| message.map(Event::Incoming))
+            }
+        },
+        None => conn.read_message().await.map(|message| message.map(Event::Incoming)),
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Default)]

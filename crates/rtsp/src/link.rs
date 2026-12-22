@@ -43,7 +43,7 @@ pub trait Tunnel: Send + Sync {
 
 /// A connection to `port` of the device at `host`, giving up after `wait`, or through the
 /// tunnel, which takes longer.
-pub(crate) async fn dial(
+pub async fn dial(
     tunnel: Option<&dyn Tunnel>,
     host: &str,
     port: u16,

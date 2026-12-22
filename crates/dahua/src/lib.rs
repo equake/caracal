@@ -2,24 +2,23 @@
 //!
 //! Transports are kept independent of `nvr-device`:
 //! - HTTP CGI with Digest/Basic authentication;
-//! - RTSP live media with SDP and RTP depacketizers;
 //! - DHIP/UDP LAN discovery;
 //! - framed JSON/RPC2 fallback.
+//!
+//! RTSP, HTTP/RTSP authentication, RTP depacketizers and tunnels shared with the
+//! other drivers live in `nvr-rtsp` and are re-exported here.
 
-pub mod auth;
 pub mod binary;
 pub mod cgi;
 pub mod discovery;
 pub mod events;
 pub mod http;
-pub mod link;
 pub mod profile;
-mod rtp;
-pub mod rtsp;
-pub mod time;
 
-pub use auth::{Credentials, DigestChallenge};
-pub use link::{Apart, IoStream, Tunnel};
+pub use nvr_rtsp::auth::{Credentials, DigestChallenge};
+pub(crate) use nvr_rtsp::link;
+pub use nvr_rtsp::link::{Apart, BoxIoStream, IoStream, Tunnel};
+pub use nvr_rtsp::{auth, rtsp, time};
 pub use profile::{Identity, Profile, Vendor};
 
 #[derive(Debug, thiserror::Error)]
@@ -40,6 +39,8 @@ pub enum Error {
     Protocol(String),
     #[error("JSON error: {0}")]
     Json(#[from] serde_json::Error),
+    #[error(transparent)]
+    Rtsp(#[from] nvr_rtsp::Error),
     #[error(transparent)]
     Io(#[from] std::io::Error),
 }
