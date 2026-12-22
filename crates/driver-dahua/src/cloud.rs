@@ -64,7 +64,7 @@ impl Link {
         port: u16,
         path: &str,
         credentials: Credentials,
-    ) -> nvr_dahua::Result<RtspSession> {
+    ) -> nvr_rtsp::Result<RtspSession> {
         match &self.tunnel {
             Some(cloud) => {
                 rtsp::connect_through(cloud.as_ref(), &self.host, port, path, credentials).await
@@ -79,7 +79,7 @@ impl Link {
         path: &str,
         credentials: Credentials,
         range: Option<String>,
-    ) -> nvr_dahua::Result<RtspSession> {
+    ) -> nvr_rtsp::Result<RtspSession> {
         match &self.tunnel {
             Some(cloud) => {
                 // Read at the pace it is shown, and not at all while paused.

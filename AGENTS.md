@@ -25,8 +25,11 @@ before changing code.
 | `crates/device` | Vendor-neutral contract every driver implements |
 | `crates/dvrip` | Xiongmai protocol |
 | `crates/driver-xmeye` | `device` on top of `dvrip` |
-| `crates/dahua` | Dahua/Intelbras protocols: HTTP CGI, RTSP, discovery, RPC2 |
+| `crates/dahua` | Dahua/Intelbras protocols: HTTP CGI, discovery, RPC2 |
 | `crates/driver-dahua` | `device` on top of `dahua` |
+| `crates/yoosee` | Yoosee/Gwell protocols: RTSP paths and ONVIF identification |
+| `crates/driver-yoosee` | `device` on top of `yoosee` |
+| `crates/rtsp` | RTSP client, Digest/Basic authentication, RTP depacketizers and tunnels shared by RTSP drivers |
 | `crates/drivers` | The list of every driver: the only place that names them all |
 | `crates/xmcloud` | XMEye cloud: a device by its serial number, from anywhere |
 | `crates/ibcloud` | Intelbras Cloud: a device by its serial number, from anywhere |
@@ -42,6 +45,7 @@ before changing code.
 | `apps/android` | Android app |
 | `tools/dvrip-sim` | Fake recorder for tests and benchmarks |
 | `tools/dahua-sim` | Fake Dahua/Intelbras recorder, with selectable profiles |
+| `tools/yoosee-sim` | Fake Yoosee/Gwell camera: RTSP and ONVIF |
 
 Rules:
 

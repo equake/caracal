@@ -17,6 +17,7 @@ Adding a device also searches the local network for it:
   let replies in: Windows asks the first time, while on Linux it may need a rule
   such as `sudo ufw allow 34569/udp`.
 - Dahua/Intelbras discovery uses UDP port 37810.
+- Yoosee/Gwell cameras are not searched yet: type their address.
 
 The search does not cross routers or VLANs; type the address in that case.
 
@@ -132,7 +133,8 @@ the app shows what changes before writing, and copies and reads again as with
 any change.
 
 The details, settings and advanced editor are currently available for
-XMEye/Sofia devices only. They are not implemented for Dahua/Intelbras yet.
+XMEye/Sofia devices only. They are not implemented for Dahua/Intelbras or
+Yoosee/Gwell yet.
 
 ## Recordings
 
@@ -192,6 +194,8 @@ and add its name to `crates/ui/ui/settings.slint` and
 ## Through the cloud
 
 Cloud access is experimental, for XMEye/Sofia and for Dahua/Intelbras devices.
+Yoosee/Gwell cameras have no cloud access yet; see the
+[cloud notes](protocols/yoosee-cloud.md).
 
 In the form of a device, *Also through the XMEye cloud* or *Also through the
 Intelbras Cloud / Easy4IP cloud* takes its cloud number, which is the serial
@@ -268,6 +272,15 @@ channels and RTSP live video). Event names and which events a firmware sends
 for `codes=[All]` still need validation on real devices; unknown event names
 are reported as `Other(name)` and may include internal device events on some
 firmware.
+
+Yoosee/Gwell cameras use RTSP with HTTP Digest for live video and ONVIF on port
+5000 to read their model. Neither encrypts traffic. The password is the RTSP/NVR
+connection password set in the Yoosee app, not the cloud account password. Some
+firmware answers `405` to every RTSP request until it finishes its cloud connection
+after boot, and needs that one-time internet access. On the local network only
+live video with sound is implemented: PTZ, events, recordings and settings remain
+unimplemented. Never expose ports 554 and 5000 to the internet, and keep the camera
+on a trusted network or a VPN. See the [Yoosee notes](protocols/yoosee.md).
 
 Cloud access has the same protection as DVRIP on the local network, with no
 additional encryption; the maker's servers can see the traffic. Use a strong

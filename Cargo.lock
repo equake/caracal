@@ -3527,14 +3527,12 @@ dependencies = [
 name = "nvr-dahua"
 version = "0.1.0"
 dependencies = [
- "base64 0.22.1",
- "bytes",
  "if-addrs",
  "log",
  "md-5",
+ "nvr-rtsp",
  "rustls",
  "serde_json",
- "sha2",
  "socket2",
  "thiserror 2.0.21",
  "tokio",
@@ -3586,6 +3584,7 @@ dependencies = [
  "nvr-device",
  "nvr-dhcloud",
  "nvr-ibcloud",
+ "nvr-rtsp",
  "serde_json",
  "tokio",
 ]
@@ -3609,6 +3608,19 @@ dependencies = [
 ]
 
 [[package]]
+name = "nvr-driver-yoosee"
+version = "0.1.0"
+dependencies = [
+ "async-trait",
+ "log",
+ "nvr-device",
+ "nvr-rtsp",
+ "nvr-yoosee",
+ "nvr-yoosee-sim",
+ "tokio",
+]
+
+[[package]]
 name = "nvr-drivers"
 version = "0.1.0"
 dependencies = [
@@ -3616,6 +3628,7 @@ dependencies = [
  "nvr-device",
  "nvr-driver-dahua",
  "nvr-driver-xmeye",
+ "nvr-driver-yoosee",
  "tokio",
 ]
 
@@ -3687,6 +3700,19 @@ dependencies = [
 ]
 
 [[package]]
+name = "nvr-rtsp"
+version = "0.1.0"
+dependencies = [
+ "base64 0.22.1",
+ "bytes",
+ "log",
+ "md-5",
+ "sha2",
+ "thiserror 2.0.21",
+ "tokio",
+]
+
+[[package]]
 name = "nvr-scan"
 version = "0.1.0"
 dependencies = [
@@ -3737,6 +3763,24 @@ dependencies = [
  "nvr-dvrip",
  "nvr-dvrip-sim",
  "thiserror 2.0.21",
+ "tokio",
+]
+
+[[package]]
+name = "nvr-yoosee"
+version = "0.1.0"
+dependencies = [
+ "log",
+ "nvr-rtsp",
+ "tokio",
+]
+
+[[package]]
+name = "nvr-yoosee-sim"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "md-5",
  "tokio",
 ]
 

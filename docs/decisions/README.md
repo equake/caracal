@@ -27,6 +27,19 @@ More lints or a `rust-toolchain.toml` were considered and left out.
 `rust-version` in `Cargo.toml` and Clippy without warnings already cover the
 intended constraints.
 
+## Yoosee cloud access
+
+Reaching Yoosee/Gwell cameras through the maker's cloud was considered and left
+out for now. Public analysis of the app shows the newer IoTVideo family gates the
+P2P session behind a key issued by the cloud after an account login, and keeps app
+identity keys inside the official app; the legacy Gwell family's password check may
+be computable from the device password instead. No route using only the serial
+number and the device's own password is known, unlike XMEye, Intelbras Cloud and
+Easy4IP. The local RTSP/ONVIF path is implemented. Revisit the cloud only with
+captures from owned hardware and a decision on accepting account-based access; see
+[the cloud notes](../protocols/yoosee-cloud.md) and
+[the local protocol notes](../protocols/yoosee.md).
+
 ## Telling the cameras of a recorder apart
 
 The app keeps the proportion of the large picture for each channel, not for each

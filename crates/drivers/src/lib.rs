@@ -5,10 +5,11 @@ use std::sync::Arc;
 use nvr_device::Driver;
 use nvr_driver_dahua::DahuaDriver;
 use nvr_driver_xmeye::XmeyeDriver;
+use nvr_driver_yoosee::YooseeDriver;
 
 /// The first one is suggested for new devices.
 pub fn all() -> Vec<Arc<dyn Driver>> {
-    vec![Arc::new(XmeyeDriver), Arc::new(DahuaDriver::new())]
+    vec![Arc::new(XmeyeDriver), Arc::new(DahuaDriver::new()), Arc::new(YooseeDriver)]
 }
 
 #[cfg(test)]
@@ -22,6 +23,6 @@ mod tests {
         let names: HashSet<_> = all.iter().map(|d| d.name()).collect();
         assert_eq!((ids.len(), names.len()), (all.len(), all.len()));
         // Saved with the devices of the users: these can never change.
-        assert!(ids.contains("xmeye") && ids.contains("dahua"));
+        assert!(ids.contains("xmeye") && ids.contains("dahua") && ids.contains("yoosee"));
     }
 }
