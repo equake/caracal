@@ -107,18 +107,21 @@ RPC2 port (the driver probes HTTP first and then falls back).
 To try a Yoosee/Gwell camera without hardware:
 
 ```sh
-cargo run -p nvr-yoosee-sim -- crates/media/tests/data/red.h264
-cargo run -p nvr-yoosee-sim -- crates/media/tests/data/red.h264 --udp-only --rtsp 8554 --onvif 5001
-cargo run -p nvr-yoosee-sim -- crates/media/tests/data/red.h264 --odd-transport --locked
+cargo run -p nvr-yoosee-sim -- crates/media/tests/data/red.h264 --rtsp 8554 --onvif 5001
+cargo run -p nvr-yoosee-sim -- crates/media/tests/data/red.h264 --udp-only --rtsp 8555 --onvif 5002
+cargo run -p nvr-yoosee-sim -- crates/media/tests/data/red.h264 --odd-transport --locked --rtsp 8556 --onvif 5003
 ```
 
-The simulator serves RTSP on port 554 and ONVIF on 5000 by default, uses user
-`admin` and password `secret`, and answers with the realm `HIipCamera`. `--udp-only`
+The simulator serves RTSP on port 554 and ONVIF on 5000 by default, which needs
+privilege on Linux; the examples above use higher ports. It uses user `admin` and
+password `secret`, and answers with the realm `HIipCamera`. `--udp-only`
 refuses interleaved TCP media (RTP goes over UDP), `--odd-transport` replies with a
 `Transport` header without `/TCP`, `--locked` answers 405 to every RTSP request (as
 firmware does before its cloud handshake), and `--no-audio` leaves audio out of the
 SDP. Use `--user`, `--password`, `--model` and `--firmware` to change what it tells.
-Set `CARACAL_DRIVER=yoosee` and point the app at `127.0.0.1` with the RTSP port.
+Set `CARACAL_DRIVER=yoosee` and point the app at `127.0.0.1` with the RTSP port; the
+driver reads ONVIF on port 5000 only, so a simulator on another ONVIF port still
+streams video and shows the default model name.
 
 ## Debugging
 
