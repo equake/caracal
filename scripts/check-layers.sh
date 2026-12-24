@@ -18,11 +18,11 @@ without() {
 
 drawing='slint.*|i-slint.*|winit|wgpu'
 ffmpeg='ffmpeg.*|nvr-media'
-protocols='nvr-(dvrip|dahua|xmcloud|ibcloud|dhcloud|driver-.*|drivers)'
+protocols='nvr-(dvrip|dahua|rtsp|xmcloud|ibcloud|dhcloud|driver-.*|drivers)'
 
-without nvr-device "$drawing|$ffmpeg|nvr-(dvrip|dahua|xmcloud|drivers?.*|core|playback|ui)"
+without nvr-device "$drawing|$ffmpeg|nvr-(dvrip|dahua|rtsp|xmcloud|ibcloud|dhcloud|drivers?.*|core|playback|ui)"
 without nvr-drivers "$drawing|$ffmpeg|nvr-(core|playback|ui)"
-for crate in nvr-dvrip nvr-dahua nvr-xmcloud nvr-ibcloud nvr-dhcloud; do
+for crate in nvr-dvrip nvr-dahua nvr-rtsp nvr-xmcloud nvr-ibcloud nvr-dhcloud; do
     without $crate "$drawing|$ffmpeg|nvr-(device|core|playback|ui)"
 done
 without nvr-core "$drawing|$ffmpeg|$protocols"

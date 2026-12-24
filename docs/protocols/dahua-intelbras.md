@@ -102,6 +102,9 @@ Recommended order for connecting and opening features:
 1. **HTTP CGI + Digest** on the configured HTTP port (default 80).
 2. **RTSP** on the port read from `RTSP.Port` (default 554), using the same
    credentials.
+   Media comes interleaved on the RTSP connection; a device that refuses that
+   transport gets RTP over UDP instead (on the LAN only: tunnels carry TCP alone).
+   The client is the shared `crates/rtsp`.
 3. If HTTP fails at the transport/protocol level (not an authentication
    failure), try the **binary fallback**:
    - framed JSON/RPC2 (DHIP) on the configured/known ports;

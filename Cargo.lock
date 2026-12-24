@@ -3527,14 +3527,12 @@ dependencies = [
 name = "nvr-dahua"
 version = "0.1.0"
 dependencies = [
- "base64 0.22.1",
- "bytes",
  "if-addrs",
  "log",
  "md-5",
+ "nvr-rtsp",
  "rustls",
  "serde_json",
- "sha2",
  "socket2",
  "thiserror 2.0.21",
  "tokio",
@@ -3586,6 +3584,7 @@ dependencies = [
  "nvr-device",
  "nvr-dhcloud",
  "nvr-ibcloud",
+ "nvr-rtsp",
  "serde_json",
  "tokio",
 ]
@@ -3683,6 +3682,19 @@ dependencies = [
  "nvr-dvrip-sim",
  "nvr-media",
  "tempfile",
+ "tokio",
+]
+
+[[package]]
+name = "nvr-rtsp"
+version = "0.1.0"
+dependencies = [
+ "base64 0.22.1",
+ "bytes",
+ "log",
+ "md-5",
+ "sha2",
+ "thiserror 2.0.21",
  "tokio",
 ]
 
