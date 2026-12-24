@@ -13,6 +13,7 @@ nvr-dahua.workspace = true
 nvr-device.workspace = true
 nvr-dhcloud.workspace = true
 nvr-ibcloud.workspace = true
+nvr-rtsp.workspace = true
 serde_json.workspace = true
 tokio.workspace = true
 

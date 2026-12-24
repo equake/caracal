@@ -65,7 +65,7 @@ async fn a_wrong_password_is_sent_once() {
     let (port, logins) =
         device(format!("RTSP/1.0 401 Unauthorized\r\nCSEQ\r\n{challenge}\r\n")).await;
     let result = rtsp::connect("127.0.0.1", port, "/cam", login()).await;
-    assert!(matches!(result, Err(Error::Auth)));
+    assert!(matches!(result, Err(nvr_rtsp::Error::Auth)));
     assert_eq!(logins.load(Ordering::Relaxed), 1);
 }
 

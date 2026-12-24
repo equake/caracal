@@ -106,6 +106,7 @@ fn can_fall_back(error: &dahua::Error) -> bool {
         | dahua::Error::Unsupported => true,
         dahua::Error::Status { code, .. } => !matches!(code, 401 | 403),
         dahua::Error::Json(_) => true,
+        dahua::Error::Rtsp(inner) => !matches!(inner, nvr_rtsp::Error::Auth),
     }
 }
 

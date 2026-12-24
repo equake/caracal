@@ -75,14 +75,25 @@ pub fn convert(error: dahua::Error) -> dev::Error {
         dahua::Error::Status { code, body } => dev::Error::Protocol(format!("HTTP {code}: {body}")),
         dahua::Error::Protocol(message) => dev::Error::Protocol(message),
         dahua::Error::Json(e) => dev::Error::Protocol(e.to_string()),
+        dahua::Error::Rtsp(error) => convert_rtsp(error),
         dahua::Error::Io(e) => dev::Error::Io(e),
     }
 }
 
-pub fn convert_rtsp(error: dahua::Error) -> dev::Error {
+pub fn convert_rtsp(error: nvr_rtsp::Error) -> dev::Error {
     match error {
-        dahua::Error::Status { code: 404 | 400 | 500, .. } => dev::Error::CameraOffline,
-        dahua::Error::Status { code: 415, .. } => dev::Error::Unsupported,
-        other => convert(other),
+        nvr_rtsp::Error::Auth => dev::Error::Auth,
+        nvr_rtsp::Error::Forbidden => dev::Error::Forbidden,
+        nvr_rtsp::Error::Unsupported => dev::Error::Unsupported,
+        nvr_rtsp::Error::Timeout(what) => dev::Error::Timeout(what),
+        nvr_rtsp::Error::Status { code: 401, .. } => dev::Error::Auth,
+        nvr_rtsp::Error::Status { code: 403, .. } => dev::Error::Forbidden,
+        nvr_rtsp::Error::Status { code: 400 | 404 | 500, .. } => dev::Error::CameraOffline,
+        nvr_rtsp::Error::Status { code: 415, .. } => dev::Error::Unsupported,
+        nvr_rtsp::Error::Status { code, body } => {
+            dev::Error::Protocol(format!("HTTP {code}: {body}"))
+        }
+        nvr_rtsp::Error::Protocol(message) => dev::Error::Protocol(message),
+        nvr_rtsp::Error::Io(e) => dev::Error::Io(e),
     }
 }
