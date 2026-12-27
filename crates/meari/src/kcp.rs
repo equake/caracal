@@ -33,7 +33,13 @@ pub struct Kcp {
     /// What came too early.
     early: BTreeMap<u32, (u8, Vec<u8>)>,
     message: Vec<u8>,
-    messages: VecDeque<Vec<u8>>,
+    /// Each with how many segments it took.
+    messages: VecDeque<(Vec<u8>, usize)>,
+    /// In the messages not taken yet, and in the one not whole yet.
+    unread: usize,
+    pieces: usize,
+    /// Whether the other side may think that there is no room.
+    full: bool,
     acks: Vec<(u32, u32)>,
     output: Vec<Vec<u8>>,
     /// Whether anything came at all.
@@ -85,6 +91,9 @@ impl Kcp {
             early: BTreeMap::new(),
             message: vec![],
             messages: VecDeque::new(),
+            unread: 0,
+            pieces: 0,
+            full: false,
             acks: vec![],
             output: vec![],
             heard: false,
@@ -94,7 +103,7 @@ impl Kcp {
     }
 
     fn segment(&self, command: u8, fragment: u8, time: u32, number: u32, data: &[u8]) -> Vec<u8> {
-        let window = WINDOW.saturating_sub(self.early.len()) as u16;
+        let window = self.room() as u16;
         let mut out = CONVERSATION.to_le_bytes().to_vec();
         out.extend([command, fragment]);
         out.extend(window.to_le_bytes());
@@ -103,6 +112,10 @@ impl Kcp {
         }
         out.extend_from_slice(data);
         out
+    }
+
+    fn room(&self) -> usize {
+        WINDOW.saturating_sub(self.early.len() + self.unread)
     }
 
     fn time(&self, now: Instant) -> u32 {
@@ -143,7 +156,7 @@ impl Kcp {
         let number = segment.number;
         let first = self.next_in.unwrap_or(number);
         // No room: it comes again.
-        if number >= first.saturating_add(WINDOW as u32) {
+        if number >= first.saturating_add(WINDOW.saturating_sub(self.unread) as u32) {
             return;
         }
         self.acks.push((number, segment.time));
@@ -170,8 +183,11 @@ impl Kcp {
         while let Some((fragment, data)) = self.early.remove(&next) {
             self.message.extend(data);
             next += 1;
+            self.pieces += 1;
             if fragment == 0 {
-                self.messages.push_back(std::mem::take(&mut self.message));
+                let pieces = std::mem::take(&mut self.pieces);
+                self.unread += pieces;
+                self.messages.push_back((std::mem::take(&mut self.message), pieces));
             }
         }
         if next != before {
@@ -196,18 +212,29 @@ impl Kcp {
         };
         self.early = self.early.split_off(&start);
         self.message.clear();
+        self.pieces = 0;
         self.next_in = Some(start);
         self.gap = None;
         self.join();
         true
     }
 
+    /// The other side stops sending while too many are left here.
     pub fn message(&mut self) -> Option<Vec<u8>> {
-        self.messages.pop_front()
+        let (message, pieces) = self.messages.pop_front()?;
+        self.unread -= pieces;
+        Some(message)
     }
 
     /// The datagrams to send now.
     pub fn output(&mut self, now: Instant) -> Vec<Vec<u8>> {
+        // It would only ask after some seconds.
+        if self.full && self.room() >= WINDOW / 4 {
+            self.full = false;
+            let tell = self.segment(TELL_WINDOW, 0, self.time(now), self.next_out, &[]);
+            self.output.push(tell);
+        }
+        self.full |= self.room() < WINDOW / 8;
         let mut out = std::mem::take(&mut self.output);
         let acks = std::mem::take(&mut self.acks);
         for some in acks.chunks(TOGETHER) {
@@ -283,6 +310,25 @@ mod tests {
         }
         assert_eq!(came, (12..20).map(message).collect::<Vec<_>>());
         assert!(camera.sent.is_empty());
+    }
+
+    #[test]
+    fn stops_the_other_side_while_nobody_reads() {
+        let now = Instant::now();
+        let (mut camera, mut ours) = (Kcp::new(now), Kcp::new(now));
+        let window = |data: &[u8]| usize::from(u16::from_le_bytes([data[6], data[7]]));
+        (0..WINDOW + 10).for_each(|_| camera.send(&message(1), now));
+        camera.output(now).iter().for_each(|d| _ = ours.receive(d, now));
+        let said = ours.output(now);
+        assert_eq!(window(said.last().unwrap()), 0);
+        said.iter().for_each(|d| _ = camera.receive(d, now));
+        assert_eq!(camera.sent.len(), 10, "there was no room for these");
+        assert_eq!(std::iter::from_fn(|| ours.message()).count(), WINDOW);
+        let said = ours.output(now);
+        assert_eq!((said.len(), said[0][4], window(&said[0])), (1, TELL_WINDOW, WINDOW));
+        assert!(ours.output(now).is_empty());
+        camera.output(now + RESEND).iter().for_each(|d| _ = ours.receive(d, now));
+        assert_eq!(std::iter::from_fn(|| ours.message()).count(), 10);
     }
 
     #[test]

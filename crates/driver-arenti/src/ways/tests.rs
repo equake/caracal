@@ -74,7 +74,7 @@ impl Drop for Place {
 
 /// The cloud, which counts what it is asked.
 #[derive(Clone, Default)]
-struct Far(Arc<AtomicUsize>, Arc<AtomicUsize>);
+struct Far(Arc<AtomicUsize>, Arc<AtomicUsize>, Arc<std::sync::Mutex<Vec<Reach>>>);
 
 impl Far {
     fn asked(&self) -> usize {
@@ -98,6 +98,50 @@ impl Away for Far {
         self.0.fetch_add(1, Ordering::Relaxed);
         self.1.fetch_add(1, Ordering::Relaxed);
         Ok(Box::new(FarStream(self.1.clone())))
+    }
+
+    async fn events(&self) -> dev::Result<Box<dyn dev::EventStream>> {
+        Ok(Box::new(Only(Box::new(OneEvent))))
+    }
+
+    async fn days(&self, _: u16, _: u8, reach: Reach) -> dev::Result<Vec<u8>> {
+        self.2.lock().unwrap().push(reach);
+        Ok(vec![1])
+    }
+
+    async fn find(
+        &self,
+        _: dev::DateTime,
+        _: dev::DateTime,
+        reach: Reach,
+    ) -> dev::Result<Vec<dev::Recording>> {
+        self.2.lock().unwrap().push(reach);
+        Ok(vec![])
+    }
+
+    async fn play(
+        &self,
+        _: &dev::Recording,
+        _: dev::DateTime,
+        reach: Reach,
+    ) -> dev::Result<Box<dyn MediaStream>> {
+        self.2.lock().unwrap().push(reach);
+        Ok(Box::new(FarStream(self.1.clone())))
+    }
+
+    async fn noticed(&self, _: dev::DateTime, _: dev::DateTime) -> dev::Result<Vec<dev::Moment>> {
+        Ok(vec![])
+    }
+}
+
+/// Of the third camera of an account.
+struct OneEvent;
+
+#[async_trait]
+impl dev::EventStream for OneEvent {
+    async fn next(&mut self) -> dev::Result<Option<dev::Event>> {
+        let channel = Some(dev::ChannelId(2));
+        Ok(Some(dev::Event { channel, kind: dev::EventKind::Motion, active: true, at: None }))
     }
 }
 
@@ -160,6 +204,40 @@ async fn at_home_the_cloud_is_never_asked() {
         Err(dev::Error::NoCamera)
     ));
     assert_eq!(far.asked(), 0);
+}
+
+#[tokio::test]
+async fn recordings_do_not_leave_home() {
+    let (mut place, far) = (Place::new().await, Far::default());
+    place.turn_on().await;
+    let camera = place.camera("secret", &far).await.unwrap();
+    let recordings = dev::Device::recordings(&camera).unwrap();
+    let (channel, at) = (dev::ChannelId(0), dev::time_at(1_800_000_000));
+    let recording = dev::Recording {
+        id: String::new(),
+        from: at,
+        to: at,
+        kind: dev::RecordingKind::Other,
+        bytes: None,
+    };
+    recordings.days(channel, 2026, 1).await.unwrap();
+    recordings.find(channel, at, at).await.unwrap();
+    drop(recordings.play(channel, &recording, at).await.unwrap());
+    let asked = || std::mem::take(&mut *far.2.lock().unwrap());
+    assert_eq!(asked(), [Reach::OnlyLocal; 3]);
+    place.turn_off();
+    recordings.days(channel, 2026, 1).await.unwrap();
+    assert_eq!(asked(), [Reach::All]);
+    assert!(recordings.days(dev::ChannelId(1), 2026, 1).await.is_err());
+}
+
+#[tokio::test]
+async fn events_are_of_the_only_channel() {
+    let (mut place, far) = (Place::new().await, Far::default());
+    place.turn_on().await;
+    let camera = place.camera("secret", &far).await.unwrap();
+    let mut events = dev::Device::events(&camera).unwrap().open().await.unwrap();
+    assert_eq!(events.next().await.unwrap().unwrap().channel, Some(dev::ChannelId(0)));
 }
 
 #[tokio::test]

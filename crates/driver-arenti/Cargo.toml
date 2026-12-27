@@ -16,6 +16,7 @@ tokio.workspace = true
 
 # Its TLS needs the tools of Apple to build, as that of `nvr-dahua` does.
 [target.'cfg(not(target_os = "ios"))'.dependencies]
+chrono.workspace = true
 nvr-meari.workspace = true
 
 [dev-dependencies]

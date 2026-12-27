@@ -22,7 +22,7 @@ const START: &str = "https://apis.arenti.net";
 const KEY: &str = "bc29be30292a4309877807e101afbd51";
 const SECRET: &str = "35a69fd1-6527-4566-b190-921f9a651488";
 
-const FINE: &str = "1001";
+pub(crate) const FINE: &str = "1001";
 const EVICTED: &str = "1023";
 
 #[derive(Clone)]
@@ -100,6 +100,13 @@ impl Camera {
         })
     }
 
+    /// One that no account has, for tests.
+    #[doc(hidden)]
+    pub fn named(name: &str) -> Self {
+        let (model, uuid) = Default::default();
+        Self { name: name.into(), model, transport: None, uuid, raw: Value::Null }
+    }
+
     /// What it can do, in the terms of the maker.
     pub fn abilities(&self) -> Option<&Value> {
         self.raw.get("capability")
@@ -147,11 +154,11 @@ pub(crate) fn text(value: &Value) -> Option<String> {
     }
 }
 
-fn code(answer: &Value) -> String {
+pub(crate) fn code(answer: &Value) -> String {
     text(&answer["resultCode"]).unwrap_or_default()
 }
 
-fn failed(answer: &Value) -> Error {
+pub(crate) fn failed(answer: &Value) -> Error {
     match code(answer) {
         c if c == EVICTED => Error::Evicted,
         c => Error::Answer(format!("{c} {}", text(&answer["resultMsg"]).unwrap_or_default())),
@@ -260,7 +267,7 @@ impl Account {
         })
     }
 
-    async fn ask(
+    pub(crate) async fn ask(
         &self,
         method: Method,
         path: &str,

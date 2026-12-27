@@ -11,7 +11,7 @@ use tokio::time::timeout;
 
 use crate::crypto::random;
 use crate::kcp::Kcp;
-use crate::media::{self, Key, Reader};
+use crate::media::{self, Answer, Key, Reader};
 use crate::signal::{Offer, Relay, Way};
 use crate::stun::{self, Message};
 use crate::{Account, Camera, Error, Packet, Result, Signal};
@@ -57,6 +57,9 @@ pub enum Ways {
     All,
     /// To see how it goes where there is no direct way.
     OnlyRelay,
+    /// Nothing recorded or seen leaves the network that both are in. Only the introduction
+    /// goes by the internet.
+    OnlyLocal,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -233,7 +236,16 @@ impl Turn {
     }
 }
 
+/// What a session is for.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Purpose {
+    Live,
+    /// What the camera recorded. Nothing comes until asked for.
+    Card,
+}
+
 pub struct Live {
+    purpose: Purpose,
     signal: Signal,
     /// The pictures go on without it.
     signal_open: bool,
@@ -255,6 +267,7 @@ pub struct Live {
     kcp: Kcp,
     reader: Reader,
     ready: VecDeque<(Packet, Quality)>,
+    answers: VecDeque<Answer>,
     requests: u32,
     /// By the checks.
     relay_works: bool,
@@ -291,12 +304,37 @@ impl Live {
         Self::start(Signal::open(account).await?, camera, key, quality, ways).await
     }
 
+    /// With nothing asked for yet.
+    pub(crate) async fn for_card(account: &Account, camera: &Camera, ways: Ways) -> Result<Self> {
+        let signal = Signal::open(account).await?;
+        let mut card =
+            Self::connect(signal, camera, camera.key()?, Quality::Best, ways, Purpose::Card)
+                .await?;
+        card.flush();
+        Ok(card)
+    }
+
     async fn start(
+        signal: Signal,
+        camera: &Camera,
+        key: Key,
+        quality: Quality,
+        ways: Ways,
+    ) -> Result<Self> {
+        let mut live = Self::connect(signal, camera, key, quality, ways, Purpose::Live).await?;
+        live.choose_again();
+        live.flush();
+        Ok(live)
+    }
+
+    /// Up to where requests can be made.
+    async fn connect(
         mut signal: Signal,
         camera: &Camera,
         key: Key,
         quality: Quality,
         ways: Ways,
+        purpose: Purpose,
     ) -> Result<Self> {
         let stream = size(camera, quality)?;
         let (opened, number) = (Instant::now(), signal.number);
@@ -310,11 +348,15 @@ impl Live {
             // Neither checked nor listened to.
             theirs.ways.iter_mut().for_each(|w| w.relayed = true);
         }
+        if ways == Ways::OnlyLocal {
+            theirs.ways.retain(|w| !w.relayed && is_local(*w.at.ip()));
+        }
         let count = theirs.ways.len();
         log::debug!("session {number} at {:.1?}: {count} ways", opened.elapsed());
 
         // The relay cannot reach their local network.
-        let public = theirs.ways.iter().filter(|w| !w.at.ip().is_private());
+        let public =
+            theirs.ways.iter().filter(|w| ways != Ways::OnlyLocal && !w.at.ip().is_private());
         let public: Vec<_> = public.map(|w| w.at).collect();
         if ways == Ways::OnlyRelay {
             turn.open_channels(&public, number).await?;
@@ -322,6 +364,7 @@ impl Live {
 
         let now = Instant::now();
         let mut live = Self {
+            purpose,
             signal_alive: now + signal.every,
             signal,
             signal_open: true,
@@ -339,6 +382,7 @@ impl Live {
             kcp: Kcp::new(now),
             reader: Reader::default(),
             ready: VecDeque::new(),
+            answers: VecDeque::new(),
             requests: 0,
             relay_works: false,
             promising: None,
@@ -377,11 +421,24 @@ impl Live {
                 live.receive(CHECK_OFTEN).await?;
             }
         }
+        if ways == Ways::OnlyLocal {
+            while live.promising.is_none() {
+                if live.started.elapsed() > HEAD_START {
+                    let _ = live.signal.leave(&live.camera).await;
+                    return Err(Error::Timeout("looking for the camera on the local network"));
+                }
+                live.checks(Instant::now());
+                live.receive(CHECK_OFTEN).await?;
+            }
+            let start = Instant::now();
+            while start.elapsed() < SETTLE {
+                live.checks(Instant::now());
+                live.receive(CHECK_OFTEN).await?;
+            }
+        }
         live.started = Instant::now();
         live.say(&format!("asking, with a direct way: {}", live.promising.is_some()));
         live.say_hello(live.started);
-        live.ask(media::START, live.stream);
-        live.flush();
         Ok(live)
     }
 
@@ -417,7 +474,9 @@ impl Live {
     }
 
     pub async fn close(mut self) {
-        self.ask(media::STOP, 0);
+        if self.purpose == Purpose::Live {
+            self.ask(media::STOP, &media::stream(0));
+        }
         self.flush();
         let _ = self.signal.leave(&self.camera).await;
     }
@@ -429,14 +488,15 @@ impl Live {
         }
         if now >= self.alive {
             self.alive = now + ALIVE;
-            self.ask(media::ALIVE, 0);
+            self.ask(media::ALIVE, &media::stream(0));
         }
         if now >= self.renew {
             self.renew = now + RENEW;
             self.turn.renew();
         }
         let silence = now - self.pictures.unwrap_or(self.started);
-        if silence > if self.pictures.is_some() { SILENCE } else { FIRST } {
+        let live = self.purpose == Purpose::Live;
+        if live && silence > if self.pictures.is_some() { SILENCE } else { FIRST } {
             return Err(Error::Timeout(if self.pictures.is_some() {
                 "waiting for more pictures"
             } else if self.route.is_some() {
@@ -457,12 +517,15 @@ impl Live {
         let patience = if self.pictures.is_some() { ASK_AGAIN } else { self.patience };
         // Large ones take a while to come whole.
         let coming = self.kcp.large().is_some_and(|at| at > self.asked);
-        if silence > patience && now - self.asked > if coming { ASK_AGAIN } else { patience } {
+        if live
+            && silence > patience
+            && now - self.asked > if coming { ASK_AGAIN } else { patience }
+        {
             self.say(&format!("no pictures for {silence:.1?}: asking again"));
             self.patience = (self.patience * 2).min(ASK_AGAIN);
             // By which way may have changed.
             self.say_hello(now);
-            self.ask(media::START, self.stream);
+            self.choose_again();
         }
         Ok(())
     }
@@ -493,13 +556,55 @@ impl Live {
         self.kcp.send(&media::hello(self.direct().is_some()), now);
     }
 
-    fn ask(&mut self, command: u32, stream: u8) {
-        let now = Instant::now();
-        if command == media::START {
-            self.asked = now;
-        }
-        self.kcp.send(&media::request(&self.key, command, self.requests, stream), now);
+    fn choose_again(&mut self) {
+        self.asked = Instant::now();
+        self.ask(media::START, &media::stream(self.stream));
+    }
+
+    /// The number of the request, which its answer has too.
+    pub(crate) fn ask(&mut self, command: u32, body: &[u8]) -> u32 {
+        let count = self.requests;
+        self.kcp.send(&media::request(&self.key, command, count, body), Instant::now());
         self.requests += 1;
+        count
+    }
+
+    /// What the camera asks for in web requests.
+    pub(crate) fn password(&self) -> &str {
+        &self.key.host
+    }
+
+    /// Keeps the session for a while. What comes is left unread, so the camera is to wait too,
+    /// unless `read`.
+    pub(crate) async fn stay(&mut self, most: Duration, read: bool) -> Result<()> {
+        let end = Instant::now() + most;
+        loop {
+            self.keep(Instant::now())?;
+            self.receive(Duration::from_millis(20)).await?;
+            if read {
+                self.gather();
+            }
+            self.flush();
+            if Instant::now() >= end || read && !(self.ready.is_empty() && self.answers.is_empty())
+            {
+                return Ok(());
+            }
+        }
+    }
+
+    pub(crate) fn answer(&mut self) -> Option<Answer> {
+        self.answers.pop_front()
+    }
+
+    pub(crate) fn packet(&mut self) -> Option<Packet> {
+        self.ready.pop_front().map(|(packet, _)| packet)
+    }
+
+    /// Forgets the pictures so far: others are to come.
+    pub(crate) fn start_over(&mut self) {
+        self.ready.clear();
+        self.needs_keyframe = true;
+        self.pictures = None;
     }
 
     fn checks(&mut self, now: Instant) {
@@ -580,7 +685,7 @@ impl Live {
         }
         (self.stream, self.asked_for) = (stream, quality);
         self.say(&format!("asking for stream {stream}"));
-        self.ask(media::START, stream);
+        self.choose_again();
         self.flush();
         Ok(())
     }
@@ -656,6 +761,12 @@ impl Live {
             if self.pictures.is_none() {
                 self.say(&format!("{} bytes came", message.len()));
             }
+            if self.purpose == Purpose::Card
+                && let Some(answer) = media::answer(&message)
+            {
+                self.answers.push_back(answer);
+                continue;
+            }
             for packet in self.reader.read(&message) {
                 if let Packet::Video { codec, keyframe, data, .. } = &packet {
                     let (keyframe, header) = (*keyframe, media::header(*codec, data));
@@ -702,6 +813,11 @@ impl Turn {
     }
 }
 
+/// Whether it can only be reached from the same network.
+fn is_local(ip: Ipv4Addr) -> bool {
+    ip.is_private() || ip.is_link_local() || ip.is_loopback()
+}
+
 fn size(camera: &Camera, quality: Quality) -> Result<u8> {
     let sizes = camera.sizes();
     let size = match quality {
@@ -725,13 +841,15 @@ fn describe(turn: &Turn, ours: &(String, String), ways: Ways) -> Result<String> 
         return Err(Error::Protocol("no IPv4 address"));
     };
     let local = local.ip();
+    // The way for when there is no other.
+    let main = if ways == Ways::OnlyLocal { SocketAddrV4::new(*local, port) } else { turn.relayed };
     let mut out = format!(
         "n=0 0 0 0 0\na=transport:auto\na=ice-ufrag:{}\na=ice-pwd:{}\n\
          m=audio {} RTP / AVP 0\nc=IN IP4 {}\n",
         ours.0,
         ours.1,
-        turn.relayed.port(),
-        turn.relayed.ip(),
+        main.port(),
+        main.ip(),
     );
     if ways == Ways::OnlyRelay {
         return Ok(out);
@@ -740,7 +858,7 @@ fn describe(turn: &Turn, ours: &(String, String), ways: Ways) -> Result<String> 
         "a=candidate:H{} 1 UDP 1694498815 {local} {port} typ host\n",
         hex(&local.octets())
     );
-    if let Some(mapped) = turn.mapped {
+    if let Some(mapped) = turn.mapped.filter(|_| ways != Ways::OnlyLocal) {
         out += &format!(
             "a=candidate:S{} 1 UDP 1862270975 {} {} typ srflx\n",
             hex(&local.octets()),
@@ -752,7 +870,7 @@ fn describe(turn: &Turn, ours: &(String, String), ways: Ways) -> Result<String> 
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use std::collections::{HashMap, HashSet};
 
     use base64::Engine as _;
@@ -945,6 +1063,27 @@ mod tests {
                         (filming, count) = (Some(message[76]), 0);
                     }
                 }
+                let Some(asked) = media::answer(&message) else { continue };
+                if asked.command == media::WEB {
+                    requests += 1;
+                    let asked_for = String::from_utf8(asked.body).unwrap();
+                    let answer = if asked_for.contains("by_month") {
+                        json!({"http_code": 200, "http_result": "[0,1,0,1]"})
+                    } else if asked_for.contains("20260104") {
+                        json!({"http_code": 200, "http_result": r#"["010000-010130"]"#})
+                    } else {
+                        json!({"http_code": 500, "http_result": ""})
+                    };
+                    if requests > 1 {
+                        let key = Key { host: String::new(), licence: String::new() };
+                        let body = answer.to_string();
+                        let answer =
+                            media::request(&key, media::WEB_ANSWER, asked.count, body.as_bytes());
+                        kcp.send(&answer, Instant::now());
+                    }
+                } else if asked.command == media::PLAY {
+                    (filming, count) = ((asked.body[4] == 16).then_some(102), 0);
+                }
             }
             let (Some(way), Some(to)) = (route, client) else { continue };
             if confused {
@@ -981,6 +1120,17 @@ mod tests {
     }
 
     async fn open(kind: Kind, ways: Ways) -> Live {
+        let (signal, key) = reach(kind).await;
+        Live::start(signal, &Camera::fake(), key, Quality::Smallest, ways).await.unwrap()
+    }
+
+    pub(crate) async fn open_card(by_relay: bool) -> Live {
+        let (signal, key) = reach(if by_relay { Kind::Relayed } else { Kind::Direct }).await;
+        let (camera, quality) = (Camera::fake(), Quality::Best);
+        Live::connect(signal, &camera, key, quality, Ways::All, Purpose::Card).await.unwrap()
+    }
+
+    async fn reach(kind: Kind) -> (Signal, Key) {
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let at = listener.local_addr().unwrap();
         let server = UdpSocket::bind("127.0.0.1:0").await.unwrap();
@@ -989,8 +1139,7 @@ mod tests {
         tokio::spawn(film(server, film_at, kind));
         let account = Account::fake();
         let signal = Signal::register(at, &account).await.unwrap();
-        let key = Key { host: "0123456789abcdef".into(), licence: "1".into() };
-        Live::start(signal, &Camera::fake(), key, Quality::Smallest, ways).await.unwrap()
+        (signal, Key { host: "0123456789abcdef".into(), licence: "1".into() })
     }
 
     async fn watch(kind: Kind, ways: Ways, expected: Route) {
@@ -1080,6 +1229,38 @@ mod tests {
         assert_eq!((first, live.lost()), (Some(Route::Relay), 0));
         live.next().await.unwrap();
         live.close().await;
+    }
+
+    #[tokio::test]
+    async fn stays_in_the_local_network_if_told_to() {
+        // The one simulated is here.
+        watch(Kind::Direct, Ways::OnlyLocal, Route::Direct).await;
+        let (signal, key) = reach(Kind::Relayed).await;
+        let camera = Camera::fake();
+        let live = Live::start(signal, &camera, key, Quality::Best, Ways::OnlyLocal).await;
+        assert!(matches!(live.err(), Some(Error::Timeout(_))), "the relay is not to be used");
+        assert!(is_local("192.168.1.2".parse().unwrap()));
+        assert!(!is_local("203.0.113.5".parse().unwrap()));
+    }
+
+    #[tokio::test]
+    async fn describes_no_way_from_outside_if_only_local() {
+        let relay = UdpSocket::bind("127.0.0.1:0").await.unwrap();
+        let turn = Turn {
+            server: v4(&relay),
+            socket: relay,
+            user: String::new(),
+            realm: vec![],
+            nonce: vec![],
+            key: vec![],
+            relayed: "203.0.113.7:7".parse().unwrap(),
+            mapped: Some("203.0.113.8:8".parse().unwrap()),
+            channels: vec![],
+        };
+        let told = |ways| describe(&turn, &("a".into(), "b".into()), ways).unwrap();
+        assert!(!told(Ways::OnlyLocal).contains("203.0.113"));
+        assert!(told(Ways::OnlyLocal).contains("typ host"));
+        assert!(told(Ways::All).contains("203.0.113.7") && told(Ways::All).contains("srflx"));
     }
 
     #[tokio::test]

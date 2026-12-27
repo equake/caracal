@@ -47,7 +47,11 @@ Arenti and Laxihub are an exception. Their cameras have no other way in from out
 which does not serve everyone, and the cloud has no access by serial number alone. So:
 
 - it is off unless the user turns it on, and marked as experimental;
-- the address of the camera always comes first, and the cloud is not contacted while it answers;
+- the address of the camera always comes first, and no video leaves the local network while it
+  answers. Only events, and the introduction to the recordings, go by the cloud then;
 - the relay of the maker is the last resort, after a direct way;
 - the keys are those that tell which app it is, the same in every copy of it. They open nothing
   without the account of the user.
+
+Events are asked for every 15 seconds. The cloud can also tell them at once, by MQTT, but it takes
+one connection for each account: Caracal and the Arenti app would cut each other off.

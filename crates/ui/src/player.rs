@@ -95,6 +95,8 @@ pub struct Player {
     seen_alarm: u64,
     /// A recording shown in the place of the enlarged channel.
     replay: Option<Replay>,
+    /// The channels whose recordings cannot be shown faster.
+    slow: HashSet<ChannelId>,
     /// The window cannot be seen: no video, but alarms go on.
     hidden: bool,
     painted: std::time::Instant,
@@ -160,6 +162,7 @@ impl Player {
             alarms: None,
             seen_alarm: 0,
             replay: None,
+            slow: HashSet::new(),
             hidden: false,
             painted: std::time::Instant::now(),
         }
@@ -186,6 +189,7 @@ impl Player {
         self.device = Some(device);
         self.stage.clear();
         self.confirmed.clear();
+        self.slow.clear();
         self.preview = None;
         self.renamed.clear();
         self.set_layout(window, layout);
@@ -884,6 +888,7 @@ impl Player {
         let view = LiveView::replay(&self.rt, device, channel, queue, replay.from, hw, changed);
         view.set_paused(replay.paused);
         view.set_speed(replay.speed);
+        view.set_slow(self.slow.contains(&channel));
         Some(Watched::new(view))
     }
 
@@ -908,6 +913,8 @@ impl Player {
         recordings.set_replaying(self.replay.is_some());
         recordings.set_paused(self.replay.as_ref().is_some_and(|r| r.paused));
         recordings.set_speed(self.replay.as_ref().map_or(1, |r| r.speed).into());
+        let slow = self.enlarged_channel().is_some_and(|c| self.slow.contains(&c.id));
+        recordings.set_can_faster(!slow);
         if self.replay.is_none() {
             recordings.set_playing(-1);
             recordings.set_track_now(-1.0);
@@ -935,7 +942,8 @@ impl Player {
     }
 
     pub fn faster(&mut self, window: &Main) {
-        let Some(replay) = &mut self.replay else { return };
+        let slow = self.main.as_ref().is_some_and(|m| m.view.slow());
+        let Some(replay) = self.replay.as_mut().filter(|_| !slow) else { return };
         let at = nvr_playback::SPEEDS.iter().position(|s| *s == replay.speed).unwrap_or(0);
         replay.speed = nvr_playback::SPEEDS[(at + 1) % nvr_playback::SPEEDS.len()];
         if let Some(main) = &self.main {
@@ -1075,8 +1083,31 @@ impl Player {
         }
     }
 
+    /// Whether other speeds would change anything. If not, there is only the normal one.
+    fn show_slow(&mut self, window: &Main) {
+        let channel = self.enlarged_channel().map(|c| c.id);
+        let (Some(channel), Some(main), Some(replay)) = (channel, &self.main, &mut self.replay)
+        else {
+            return;
+        };
+        let slow = main.view.slow();
+        let changed = if slow { self.slow.insert(channel) } else { self.slow.remove(&channel) };
+        let recordings = window.global::<crate::Recordings>();
+        recordings.set_can_faster(!slow);
+        if changed {
+            log::info!("channel {}: recordings can be shown faster: {}", channel.0, !slow);
+        }
+        if slow && replay.speed != 1 {
+            replay.speed = 1;
+            main.view.set_speed(1);
+            recordings.set_speed(1);
+            self.sync_sound(window);
+        }
+    }
+
     /// Where the recording is, and tells when it ended.
     fn show_replay(&mut self, window: &Main) {
+        self.show_slow(window);
         let Some(clock) = self.replay_clock() else { return };
         let part = self.main.as_ref().map(|m| m.view.part());
         let Some(replay) = &mut self.replay else { return };

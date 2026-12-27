@@ -41,8 +41,11 @@ Nothing of this goes out to the internet.
 
 `crates/driver-arenti/src/ways.rs` joins both ways, for one camera:
 
-- The address comes first. While it answers, there is **no connection to the cloud**, not even
-  the login. A test counts them.
+- The address comes first. While it answers, **live video never uses the cloud**. A test counts
+  the times it is asked.
+- Events come by the account, also at home: it is not known whether ONVIF has them.
+- Recordings need an introduction by the account. At home their video is only taken straight from
+  the camera, in the local network, and otherwise it is an error.
 - A refused ONVIF password is an error. It does not lead to the cloud.
 - With no answer in 3 s, the camera is taken from the account by its name. Its streams then try
   the address every 20 s. When it brings a keyframe, the same stream goes on from there and the

@@ -28,6 +28,47 @@ driver has no cloud.
 - **The camera stops sending about 118 s after the start**, with no warning, and `START` does not
   bring it back. Another session is made at 95 s, and takes over at its first keyframe.
 
+## Recordings
+
+What is on the card of the camera, over a session of its own like the live one. The commands
+follow what [a proposal to the same project](https://github.com/ajeanney/Ha-CloudEdge-Meari/pull/105)
+saw an app do. Nothing in the camera is changed.
+
+- A request is the same as for live video, with a body: its length is signed too. `0x8000` has a
+  web request to `/devices/record/search_by_month` or `search_by_day`, answered by `0x8001` with
+  JSON. A day with nothing is error 500.
+- Both cameras record all the time, and tell a day as one recording. They do not tell the kind.
+- `0x131A` plays from a time on, to the second, also in the middle of a recording. The time in each
+  picture is of the same clock in every session, so sessions can be joined with nothing missing.
+- **One camera sends about 9 times faster than it recorded, and the other only as fast as it
+  recorded.** With that one, playing faster does not work and an hour takes an hour to download.
+  Both took no notice of command 4 of `0x131A`, which in the similar protocol of TUTK is to go
+  faster.
+- A camera waits for who does not read: with the KCP window closed for 10 s, nothing was lost.
+- It also stops at about 118 s. The next session is made at 90 s, and plays from 10 s ahead of what
+  is shown until the one before gets there.
+- Live video goes on beside it. Whether two recordings play at once is not known, so there is one
+  at a time for each camera.
+- For a camera at its address, only its private address is taken (`Ways::OnlyLocal`): neither the
+  relay nor a public address. The internet only introduces both sides. **Not tried yet.**
+
+## Events
+
+`GET /v3/app/event/list` has the messages of a camera in a day, also those already read in the
+app. It is asked every 15 s. What is there at first is not told as news.
+
+- The type was 1 for all seen so far, which others call PIR, on cameras that have no such sensor.
+  It is taken as motion, as is 2. 11 and 20 are a person. `msgAiType` may tell more: it is in the
+  log, with `RUST_LOG=nvr_driver_arenti=debug`.
+- The same list, by day, gives the marks in the timeline of the recordings, as the camera tells
+  nothing of them. Several cameras and days are asked for at once, up to 4.
+- One camera had events up to 7 days before and none 10 days before, so older days may have no
+  marks. The other had none in a month.
+- The time is by the clock of the camera. The day asked for is that of the computer, so a camera in
+  another time zone may miss some around midnight.
+- Error 1023 means that something else logged in with the account. The next login waits 5 minutes,
+  unless a camera is opened before.
+
 ## Account
 
 - Each login ends the one before of the same account, also in the official app.

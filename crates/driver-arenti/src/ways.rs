@@ -1,11 +1,13 @@
 //! A camera with an address and an account: at its address whenever it answers there, and by
-//! the account otherwise. At home nothing goes out to the internet, not even the login.
+//! the account otherwise. At home no pictures go out to the internet: neither the live ones
+//! nor the recorded. Those need an introduction by the account, and the events come by it.
 
 use std::sync::Arc;
 use std::time::Duration;
 
 use async_trait::async_trait;
 use nvr_device as dev;
+use nvr_meari::Ways as Reach;
 use tokio::net::TcpStream;
 use tokio::sync::Mutex;
 use tokio::task::{JoinHandle, JoinSet};
@@ -42,6 +44,25 @@ pub trait Away: Send + Sync + 'static {
     /// Whether it is there.
     async fn check(&self) -> dev::Result<()>;
     async fn open(&self, stream: dev::StreamKind) -> dev::Result<Box<dyn dev::MediaStream>>;
+    async fn events(&self) -> dev::Result<Box<dyn dev::EventStream>>;
+    async fn days(&self, year: u16, month: u8, reach: Reach) -> dev::Result<Vec<u8>>;
+    async fn find(
+        &self,
+        from: dev::DateTime,
+        to: dev::DateTime,
+        reach: Reach,
+    ) -> dev::Result<Vec<dev::Recording>>;
+    async fn play(
+        &self,
+        recording: &dev::Recording,
+        from: dev::DateTime,
+        reach: Reach,
+    ) -> dev::Result<Box<dyn dev::MediaStream>>;
+    async fn noticed(
+        &self,
+        from: dev::DateTime,
+        to: dev::DateTime,
+    ) -> dev::Result<Vec<dev::Moment>>;
 }
 
 pub struct OfAccount {
@@ -65,6 +86,14 @@ impl OfAccount {
         let channel = cloud.find(&self.login.camera)?;
         Ok(known.insert((Arc::new(cloud), channel)).clone())
     }
+
+    /// The session of the account may be over: the next time it is checked.
+    async fn checked<T>(&self, cloud: &Arc<Cloud>, result: dev::Result<T>) -> dev::Result<T> {
+        if result.is_err() {
+            self.cloud.lock().await.take_if(|(c, _)| Arc::ptr_eq(c, cloud));
+        }
+        result
+    }
 }
 
 #[async_trait]
@@ -76,11 +105,62 @@ impl Away for OfAccount {
     async fn open(&self, stream: dev::StreamKind) -> dev::Result<Box<dyn dev::MediaStream>> {
         let (cloud, channel) = self.camera().await?;
         let opened = dev::Live::open(&*cloud, channel, stream).await;
-        if opened.is_err() {
-            // The session of the account may be over: the next time it is checked.
-            self.cloud.lock().await.take_if(|(c, _)| Arc::ptr_eq(c, &cloud));
-        }
-        opened
+        self.checked(&cloud, opened).await
+    }
+
+    async fn events(&self) -> dev::Result<Box<dyn dev::EventStream>> {
+        let (cloud, channel) = self.camera().await?;
+        let opened = cloud.follow(Some(channel)).await;
+        Ok(Box::new(Only(self.checked(&cloud, opened).await?)))
+    }
+
+    async fn days(&self, year: u16, month: u8, reach: Reach) -> dev::Result<Vec<u8>> {
+        let (cloud, channel) = self.camera().await?;
+        let found = cloud.card(channel)?.days(year, month, reach).await;
+        self.checked(&cloud, found).await
+    }
+
+    async fn find(
+        &self,
+        from: dev::DateTime,
+        to: dev::DateTime,
+        reach: Reach,
+    ) -> dev::Result<Vec<dev::Recording>> {
+        let (cloud, channel) = self.camera().await?;
+        let found = cloud.card(channel)?.find(from, to, reach).await;
+        self.checked(&cloud, found).await
+    }
+
+    async fn play(
+        &self,
+        recording: &dev::Recording,
+        from: dev::DateTime,
+        reach: Reach,
+    ) -> dev::Result<Box<dyn dev::MediaStream>> {
+        let (cloud, channel) = self.camera().await?;
+        let playing = cloud.card(channel)?.play(recording, from, reach).await;
+        self.checked(&cloud, playing).await
+    }
+
+    async fn noticed(
+        &self,
+        from: dev::DateTime,
+        to: dev::DateTime,
+    ) -> dev::Result<Vec<dev::Moment>> {
+        let (cloud, channel) = self.camera().await?;
+        let found = dev::Recordings::noticed(&*cloud, channel, from, to).await;
+        self.checked(&cloud, found).await
+    }
+}
+
+/// With the events of a camera as those of the only channel.
+struct Only(Box<dyn dev::EventStream>);
+
+#[async_trait]
+impl dev::EventStream for Only {
+    async fn next(&mut self) -> dev::Result<Option<dev::Event>> {
+        let event = self.0.next().await?;
+        Ok(event.map(|e| dev::Event { channel: e.channel.map(|_| dev::ChannelId(0)), ..e }))
     }
 }
 
@@ -249,6 +329,76 @@ impl<A: Away> dev::Device for Camera<A> {
 
     fn live(&self) -> Option<&dyn dev::Live> {
         Some(self)
+    }
+
+    fn events(&self) -> Option<&dyn dev::Events> {
+        Some(self)
+    }
+
+    fn recordings(&self) -> Option<&dyn dev::Recordings> {
+        Some(self)
+    }
+}
+
+impl<A: Away> Camera<A> {
+    /// How the recordings may come. At home they are not to leave it.
+    async fn reach(&self, channel: dev::ChannelId) -> dev::Result<Reach> {
+        if channel.0 != 0 {
+            return Err(dev::Error::NoCamera);
+        }
+        match self.ways.streams().await {
+            Ok(_) => Ok(Reach::OnlyLocal),
+            Err(e) if refused(&e) => Err(e),
+            Err(_) => Ok(Reach::All),
+        }
+    }
+}
+
+#[async_trait]
+impl<A: Away> dev::Events for Camera<A> {
+    async fn open(&self) -> dev::Result<Box<dyn dev::EventStream>> {
+        self.ways.away.events().await
+    }
+}
+
+#[async_trait]
+impl<A: Away> dev::Recordings for Camera<A> {
+    async fn days(&self, channel: dev::ChannelId, year: u16, month: u8) -> dev::Result<Vec<u8>> {
+        let reach = self.reach(channel).await?;
+        self.ways.away.days(year, month, reach).await
+    }
+
+    async fn find(
+        &self,
+        channel: dev::ChannelId,
+        from: dev::DateTime,
+        to: dev::DateTime,
+    ) -> dev::Result<Vec<dev::Recording>> {
+        let reach = self.reach(channel).await?;
+        self.ways.away.find(from, to, reach).await
+    }
+
+    async fn play(
+        &self,
+        channel: dev::ChannelId,
+        recording: &dev::Recording,
+        from: dev::DateTime,
+    ) -> dev::Result<Box<dyn dev::MediaStream>> {
+        let reach = self.reach(channel).await?;
+        self.ways.away.play(recording, from, reach).await
+    }
+
+    async fn noticed(
+        &self,
+        channel: dev::ChannelId,
+        from: dev::DateTime,
+        to: dev::DateTime,
+    ) -> dev::Result<Vec<dev::Moment>> {
+        if channel.0 != 0 {
+            return Err(dev::Error::NoCamera);
+        }
+        // Like the events, by the account wherever the camera is.
+        self.ways.away.noticed(from, to).await
     }
 }
 

@@ -10,6 +10,9 @@ use tokio::sync::{Mutex, mpsc, watch};
 use tokio::task::JoinHandle;
 use tokio::time::{Instant, MissedTickBehavior, interval, sleep, sleep_until, timeout};
 
+use crate::card::Reader;
+use crate::events;
+
 /// Where the accounts that do not tell were made: those saved before it was asked.
 const COUNTRY: &str = "BR";
 const OPENING: Duration = Duration::from_secs(40);
@@ -37,16 +40,22 @@ const WAITING: usize = 256;
 pub struct Accounts(Mutex<Option<(dev::Account, Arc<Account>)>>);
 
 impl Accounts {
-    pub async fn connect(&self, login: &dev::Account) -> dev::Result<Cloud> {
+    /// The session in use, if there is one.
+    pub async fn current(&self, login: &dev::Account) -> Option<Arc<Account>> {
+        let last = self.0.lock().await;
+        last.as_ref().filter(|(known, _)| same(known, login)).map(|(_, account)| account.clone())
+    }
+
+    pub async fn connect(self: &Arc<Self>, login: &dev::Account) -> dev::Result<Cloud> {
         let start = Instant::now();
         let mut last = self.0.lock().await;
         if let Some((known, account)) = &*last
-            && (&known.credentials, &known.country) == (&login.credentials, &login.country)
+            && same(known, login)
         {
             match account.cameras().await {
                 Ok(cameras) => {
                     log::debug!("the same session, in {:.1?}", start.elapsed());
-                    return Ok(Cloud::new(account.clone(), cameras));
+                    return Ok(self.cloud(login, account.clone(), cameras));
                 }
                 Err(e @ (Error::Io(_) | Error::Timeout(_))) => return Err(convert(e)),
                 Err(e) => log::debug!("the session of the account is over: {e}"),
@@ -66,20 +75,42 @@ impl Accounts {
         let cameras = account.cameras().await.map_err(convert)?;
         log::debug!("a new session, with {} cameras, in {:.1?}", cameras.len(), start.elapsed());
         *last = Some((login.clone(), account.clone()));
-        Ok(Cloud::new(account, cameras))
+        Ok(self.cloud(login, account, cameras))
     }
+
+    fn cloud(
+        self: &Arc<Self>,
+        login: &dev::Account,
+        account: Arc<Account>,
+        cameras: Vec<Camera>,
+    ) -> Cloud {
+        Cloud::new(self.clone(), login.clone(), account, cameras)
+    }
+}
+
+/// Whether it is the same account, whatever the camera.
+fn same(one: &dev::Account, other: &dev::Account) -> bool {
+    (&one.credentials, &one.country) == (&other.credentials, &other.country)
 }
 
 pub struct Cloud {
     info: dev::DeviceInfo,
+    accounts: Arc<Accounts>,
+    login: dev::Account,
     account: Arc<Account>,
     cameras: Vec<Camera>,
+    cards: Vec<Reader>,
     /// To the session of each camera, while there is one.
     sessions: Vec<Lock<Option<mpsc::UnboundedSender<Viewer>>>>,
 }
 
 impl Cloud {
-    fn new(account: Arc<Account>, cameras: Vec<Camera>) -> Self {
+    fn new(
+        accounts: Arc<Accounts>,
+        login: dev::Account,
+        account: Arc<Account>,
+        cameras: Vec<Camera>,
+    ) -> Self {
         let channel = |(i, camera): (usize, &Camera)| dev::Channel {
             id: dev::ChannelId(i as u16),
             name: if camera.name.is_empty() { format!("CH{}", i + 1) } else { camera.name.clone() },
@@ -94,7 +125,25 @@ impl Cloud {
             cloud_via: None,
         };
         let sessions = cameras.iter().map(|_| Lock::default()).collect();
-        Self { info, account, cameras, sessions }
+        let cards = cameras.iter().map(|c| Reader::new(account.clone(), c.clone())).collect();
+        Self { info, accounts, login, account, cameras, cards, sessions }
+    }
+
+    pub fn card(&self, channel: dev::ChannelId) -> dev::Result<&Reader> {
+        self.cards.get(usize::from(channel.0)).ok_or(dev::Error::NoCamera)
+    }
+
+    /// What happens in all the cameras, or in one.
+    pub async fn follow(
+        &self,
+        only: Option<dev::ChannelId>,
+    ) -> dev::Result<Box<dyn dev::EventStream>> {
+        let mut all: Vec<_> = self.info.channels.iter().map(|c| c.id).zip(&self.cameras).collect();
+        all.retain(|(id, _)| only.is_none_or(|o| o == *id));
+        let cameras = all.into_iter().map(|(id, camera)| (id, camera.clone())).collect();
+        let source =
+            events::Cloud::new(self.accounts.clone(), self.login.clone(), self.account.clone());
+        Ok(Box::new(events::Stream::open(source, cameras).await?))
     }
 
     /// The channel of a camera by its name, or of the only one there is.
@@ -126,6 +175,56 @@ impl dev::Device for Cloud {
 
     fn live(&self) -> Option<&dyn dev::Live> {
         Some(self)
+    }
+
+    fn events(&self) -> Option<&dyn dev::Events> {
+        Some(self)
+    }
+
+    fn recordings(&self) -> Option<&dyn dev::Recordings> {
+        Some(self)
+    }
+}
+
+#[async_trait]
+impl dev::Events for Cloud {
+    async fn open(&self) -> dev::Result<Box<dyn dev::EventStream>> {
+        self.follow(None).await
+    }
+}
+
+#[async_trait]
+impl dev::Recordings for Cloud {
+    async fn days(&self, channel: dev::ChannelId, year: u16, month: u8) -> dev::Result<Vec<u8>> {
+        self.card(channel)?.days(year, month, Ways::All).await
+    }
+
+    async fn find(
+        &self,
+        channel: dev::ChannelId,
+        from: dev::DateTime,
+        to: dev::DateTime,
+    ) -> dev::Result<Vec<dev::Recording>> {
+        self.card(channel)?.find(from, to, Ways::All).await
+    }
+
+    async fn play(
+        &self,
+        channel: dev::ChannelId,
+        recording: &dev::Recording,
+        from: dev::DateTime,
+    ) -> dev::Result<Box<dyn dev::MediaStream>> {
+        self.card(channel)?.play(recording, from, Ways::All).await
+    }
+
+    async fn noticed(
+        &self,
+        channel: dev::ChannelId,
+        from: dev::DateTime,
+        to: dev::DateTime,
+    ) -> dev::Result<Vec<dev::Moment>> {
+        let camera = self.cameras.get(usize::from(channel.0)).ok_or(dev::Error::NoCamera)?;
+        events::between(&self.account, camera, from, to).await
     }
 }
 
@@ -345,7 +444,7 @@ impl Viewers {
     fn give(&mut self, packet: Packet, showing: Quality) {
         let keyframe = matches!(packet, Packet::Video { keyframe: true, .. });
         let held = self.since.elapsed() < HOLD;
-        let packet = media(packet);
+        let packet = media(packet, None);
         for viewer in &mut self.all {
             // The size does not change under who is about to leave.
             let suits = viewer.quality == showing || (showing == self.wanted && !held);
@@ -534,7 +633,7 @@ impl dev::MediaStream for Stream {
     }
 }
 
-fn media(packet: Packet) -> dev::MediaPacket {
+pub fn media(packet: Packet, at: Option<dev::DateTime>) -> dev::MediaPacket {
     match packet {
         Packet::Video { codec, keyframe, data, .. } => dev::MediaPacket::Video(dev::VideoPacket {
             codec: match codec {
@@ -544,7 +643,7 @@ fn media(packet: Packet) -> dev::MediaPacket {
             keyframe,
             data: data.into(),
             fps: None,
-            at: None,
+            at,
         }),
         Packet::Audio { data } => dev::MediaPacket::Audio(dev::AudioPacket {
             codec: dev::AudioCodec::PcmMulaw,
@@ -554,7 +653,7 @@ fn media(packet: Packet) -> dev::MediaPacket {
     }
 }
 
-fn convert(error: Error) -> dev::Error {
+pub fn convert(error: Error) -> dev::Error {
     match error {
         // The others are not about what was typed.
         Error::Refused(why) if why.contains("(1017)") || why.contains("(1018)") => dev::Error::Auth,

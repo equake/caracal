@@ -11,6 +11,15 @@ const HELLO: u16 = 0x7012;
 pub const START: u32 = 0x11FF;
 pub const STOP: u32 = 0x12FF;
 pub const ALIVE: u32 = 0x888E;
+/// A web request to the camera, and its answer.
+pub const WEB: u32 = 0x8000;
+pub const WEB_ANSWER: u32 = 0x8001;
+/// Of what is on the card.
+pub const PLAY: u32 = 0x131A;
+
+const MAGIC: u32 = 0x5656_5099;
+/// Of a request or an answer, before its body.
+const HEAD: usize = 52;
 
 const KEYFRAME: u8 = 0xFC;
 const PICTURE: u8 = 0xFD;
@@ -62,13 +71,12 @@ pub struct Key {
     pub licence: String,
 }
 
-pub fn request(key: &Key, command: u32, count: u32, stream: u8) -> Vec<u8> {
-    const MAGIC: u32 = 0x5656_5099;
-    const PARAMETER: u32 = 8;
+pub fn request(key: &Key, command: u32, count: u32, body: &[u8]) -> Vec<u8> {
+    let length = body.len() as u32;
     let password =
         if key.host.len() > 32 { &key.host } else { key.host.get(..16).unwrap_or(&key.host) };
     let login = format!(
-        "admin|{password}|{MAGIC}|{count}|{command}|{PARAMETER}|meari.p2p.ppcs|{}",
+        "admin|{password}|{MAGIC}|{count}|{command}|{length}|meari.p2p.ppcs|{}",
         key.licence
     );
     let mut out = vec![];
@@ -76,9 +84,33 @@ pub fn request(key: &Key, command: u32, count: u32, stream: u8) -> Vec<u8> {
         out.extend(word.to_be_bytes());
     }
     out.extend(Md5::digest(login).iter().flat_map(|b| format!("{b:02x}").into_bytes()));
-    out.extend(PARAMETER.to_be_bytes());
-    out.extend([0, 0, 0, 0, stream, 0, 0, 0]);
+    out.extend(length.to_be_bytes());
+    out.extend_from_slice(body);
     wrap(WRAPPED, 0, &out)
+}
+
+/// Of the camera to a request.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Answer {
+    pub command: u32,
+    /// That of the request.
+    pub count: u32,
+    pub body: Vec<u8>,
+}
+
+pub fn answer(message: &[u8]) -> Option<Answer> {
+    let data = unwrap(message);
+    let word = |at: usize| Some(u32::from_be_bytes(data.get(at..at + 4)?.try_into().ok()?));
+    if word(0)? != MAGIC {
+        return None;
+    }
+    let end = HEAD.checked_add(word(48)? as usize)?;
+    Some(Answer { command: word(12)?, count: word(8)?, body: data.get(HEAD..end)?.to_vec() })
+}
+
+/// Which pictures to send.
+pub fn stream(number: u8) -> [u8; 8] {
+    [0, 0, 0, 0, number, 0, 0, 0]
 }
 
 /// Whether pictures can be shown from here on.
@@ -315,12 +347,25 @@ mod tests {
     fn asks_as_the_app_does() {
         let key =
             Key { host: "0123456789abcdefXYZ".into(), licence: "00000000000123456789".into() };
-        let asked = request(&key, START, 3, 102);
+        let asked = request(&key, START, 3, &stream(102));
         assert_eq!(asked.len(), WRAPPER + 60);
         let inside = unwrap(&asked);
         assert_eq!(inside[..16], *b"\x56\x56\x50\x99\0\0\0\x01\0\0\0\x03\0\0\x11\xFF");
         assert_eq!(&inside[16..48], b"6d581ade859a64b9f3b8f0b65a9f9aaf");
         assert_eq!(inside[48..], [0, 0, 0, 8, 0, 0, 0, 0, 102, 0, 0, 0]);
+    }
+
+    #[test]
+    fn reads_answers() {
+        let key = Key { host: "0123456789abcdef".into(), licence: "1".into() };
+        // Requests and answers look the same.
+        let whole = request(&key, WEB_ANSWER, 7, b"{}");
+        let expected = Answer { command: WEB_ANSWER, count: 7, body: b"{}".to_vec() };
+        assert_eq!(answer(&whole), Some(expected));
+        for cut in 0..whole.len() {
+            assert_eq!(answer(&whole[..cut]), None, "{cut}");
+        }
+        assert_eq!(answer(&wrap(WRAPPED, 0, &frame(KEYFRAME, true, true, UNIT))), None);
     }
 
     #[test]

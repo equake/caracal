@@ -19,7 +19,7 @@ pub use details::{
     Change, Changed, DateTime, Details, Edit, Fault, Field, Group, Item, Keep, Part, Raw,
     RawChange, Span, Topic, Value, Word,
 };
-pub use recordings::{Recording, RecordingKind, Recordings};
+pub use recordings::{Moment, Recording, RecordingKind, Recordings};
 pub use time::{seconds, time_at, time_of_day};
 
 #[derive(Debug, thiserror::Error)]

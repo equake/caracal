@@ -4,10 +4,14 @@
 //!
 //! Nothing of that goes out to the internet. With an account as well, a camera is reached
 //! from anywhere, but only while its address does not answer: see [`ways`]. An account alone
-//! has all of its cameras. See `docs/protocols/arenti.md`.
+//! has all of its cameras. Only by the account are there events and recordings. See `docs/protocols/arenti.md`.
 
 #[cfg(not(target_os = "ios"))]
+mod card;
+#[cfg(not(target_os = "ios"))]
 mod cloud;
+#[cfg(not(target_os = "ios"))]
+mod events;
 #[cfg(not(target_os = "ios"))]
 mod ways;
 
@@ -137,7 +141,7 @@ impl dev::Driver for ArentiDriver {
     }
 
     async fn connect(&self, endpoint: &dev::Endpoint) -> dev::Result<Arc<dyn dev::Device>> {
-        // With an address the internet is never used.
+        // With only an address the internet is never used.
         let home = Home { ports: self.ports.clone(), endpoint: endpoint.clone() };
         match (&endpoint.account, endpoint.host.trim().is_empty()) {
             (None, true) => Err(dev::Error::Protocol("the device address is empty".into())),

@@ -2,7 +2,7 @@
 
 use async_trait::async_trait;
 
-use crate::{ChannelId, DateTime, MediaStream, Result};
+use crate::{ChannelId, DateTime, EventKind, MediaStream, Result};
 
 #[async_trait]
 pub trait Recordings: Send + Sync {
@@ -25,6 +25,23 @@ pub trait Recordings: Send + Sync {
         recording: &Recording,
         from: DateTime,
     ) -> Result<Box<dyn MediaStream>>;
+    /// What a channel noticed from one time to another, in any order, for devices that do not
+    /// tell it by the kind of each recording.
+    async fn noticed(
+        &self,
+        _channel: ChannelId,
+        _from: DateTime,
+        _to: DateTime,
+    ) -> Result<Vec<Moment>> {
+        Ok(vec![])
+    }
+}
+
+/// Something that happened while recording.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Moment {
+    pub at: DateTime,
+    pub kind: EventKind,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
