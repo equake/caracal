@@ -20,6 +20,8 @@ struct Fake {
     /// Another clock in each session.
     clocks: bool,
     mute: bool,
+    /// How many pictures still come from where it was, after another place is asked for.
+    leftovers: usize,
     sessions: Arc<AtomicU32>,
     closed: Arc<AtomicU32>,
     asked: Arc<Lock<Vec<i64>>>,
@@ -32,6 +34,8 @@ struct Session {
     /// In milliseconds, once playing.
     at: Option<i64>,
     due: Instant,
+    left: usize,
+    then: i64,
 }
 
 impl Fake {
@@ -42,6 +46,7 @@ impl Fake {
             one_at_a_time: false,
             clocks: false,
             mute: false,
+            leftovers: 0,
             sessions: Arc::default(),
             closed: Arc::default(),
             asked: Arc::default(),
@@ -54,7 +59,7 @@ impl Fake {
             sleep(Duration::from_secs(2)).await;
             let number = camera.sessions.fetch_add(1, Ordering::Relaxed) + 1;
             let now = Instant::now();
-            Ok(Session { camera, number, opened: now, at: None, due: now })
+            Ok(Session { camera, number, opened: now, at: None, due: now, left: 0, then: 0 })
         }
     }
 
@@ -63,7 +68,9 @@ impl Fake {
         let (out, mut packets) = mpsc::channel(WAITING);
         let camera = self.clone();
         let task = tokio::spawn(async move {
-            reel(|| camera.open(), None, (from, to), &out).await;
+            if let Some(kept) = reel(|| camera.open(), None, (from, to), &out).await {
+                close(kept.card).await;
+            }
         });
         let (mut keys, mut all, mut error) = (vec![], vec![], None);
         while let Some(packet) = packets.recv().await {
@@ -87,7 +94,11 @@ impl Fake {
 impl Source for Session {
     fn play(&mut self, from: i64) {
         self.camera.asked.lock().unwrap().push(from);
-        self.at = Some(from * 1000 / 4000 * 4000);
+        self.then = from * 1000 / 4000 * 4000;
+        self.left = if self.at.is_some() { self.camera.leftovers } else { 0 };
+        if self.left == 0 {
+            self.at = Some(self.then);
+        }
         self.due = Instant::now() + Duration::from_millis(500);
     }
 
@@ -103,6 +114,12 @@ impl Source for Session {
         sleep_until(self.due).await;
         self.due += Duration::from_millis(STEP as u64) / self.camera.speed;
         self.at = Some(at + STEP);
+        if self.left > 0 {
+            self.left -= 1;
+            if self.left == 0 {
+                self.at = Some(self.then);
+            }
+        }
         let clock = if self.camera.clocks { self.number * 1_000_000 } else { 0 };
         let mut data = at.to_le_bytes().to_vec();
         data.extend(self.number.to_le_bytes());
@@ -200,8 +217,64 @@ async fn the_camera_is_told_when_nobody_watches() {
     let task = tokio::spawn(async move { reel(|| other.open(), None, (0, 300), &out).await });
     packets.recv().await.unwrap().unwrap();
     drop(packets);
-    timeout(Duration::from_secs(1), task).await.unwrap().unwrap();
-    assert_eq!(camera.closed.load(Ordering::Relaxed), 1);
+    // It gives the session back, for another place.
+    let kept = timeout(Duration::from_secs(1), task).await.unwrap().unwrap().unwrap();
+    assert_eq!(camera.closed.load(Ordering::Relaxed), 0);
+    assert!(kept.played && kept.clock.is_some());
+}
+
+/// Plays from second 1000, and after some seconds from there. How long the first picture took, and those
+/// that came.
+async fn jump(camera: &Fake, to: i64, after: u64) -> (Duration, Vec<i64>) {
+    let (out, mut packets) = mpsc::channel(WAITING);
+    let other = camera.clone();
+    let task = tokio::spawn(async move { reel(|| other.open(), None, (1000, 9000), &out).await });
+    for _ in 0..20 {
+        packets.recv().await.unwrap().unwrap();
+    }
+    drop(packets);
+    let kept = task.await.unwrap();
+    assert!(kept.is_some());
+    sleep(Duration::from_secs(after)).await;
+    let start = Instant::now();
+    let (out, mut packets) = mpsc::channel(WAITING);
+    let other = camera.clone();
+    let task = tokio::spawn(async move { reel(|| other.open(), kept, (to, to + 40), &out).await });
+    let (mut took, mut all) = (None, vec![]);
+    while let Some(packet) = packets.recv().await {
+        let Ok(dev::MediaPacket::Video(v)) = packet else { panic!() };
+        took.get_or_insert(start.elapsed());
+        all.push(i64::from_le_bytes(v.data[..8].try_into().unwrap()));
+    }
+    task.await.unwrap();
+    (took.unwrap(), all)
+}
+
+#[tokio::test(start_paused = true)]
+async fn jumps_in_the_same_session() {
+    for leftovers in [0, 15] {
+        let camera = Fake { leftovers, ..Fake::new(118, 9) };
+        for to in [5000, 200] {
+            let (took, all) = jump(&camera, to, 0).await;
+            assert!(took < Duration::from_secs(1), "{took:?}");
+            assert_eq!(all, whole(to, to + 40));
+        }
+        assert_eq!(camera.sessions.load(Ordering::Relaxed), 2, "one for each time");
+    }
+    // Close by, what is left over looks right, and then it starts again from there.
+    let camera = Fake { leftovers: 15, ..Fake::new(118, 9) };
+    let (_, all) = jump(&camera, 992, 0).await;
+    let right = all.iter().position(|at| *at == 992_000).unwrap();
+    assert!(right <= 15);
+    assert_eq!(all[right..], whole(992, 1032));
+}
+
+#[tokio::test(start_paused = true)]
+async fn opens_another_if_the_session_is_gone() {
+    let camera = Fake::new(118, 1);
+    let (took, all) = jump(&camera, 5000, 120).await;
+    assert!(took < Duration::from_secs(8), "{took:?}");
+    assert_eq!(all, whole(5000, 5040));
 }
 
 #[test]

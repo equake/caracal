@@ -86,8 +86,7 @@ impl Card {
 
     /// Pictures come from there on, by [`Self::next`].
     pub fn play(&mut self, from: NaiveDateTime) {
-        self.0.start_over();
-        self.0.ask(media::PLAY, &control(START, Some(from)));
+        self.0.play(&control(START, Some(from)));
     }
 
     /// `None` if nothing came for that long. May be dropped halfway and called again.
@@ -223,8 +222,9 @@ mod tests {
                 card.play(clips[0].from);
                 for i in 0..30 {
                     let packet = card.next(Duration::from_secs(5)).await.unwrap().unwrap();
-                    let Packet::Video { keyframe, .. } = packet else { panic!() };
-                    assert!(i > 0 || keyframe);
+                    let Packet::Video { keyframe, data, .. } = packet else { panic!() };
+                    // Not one left over from the time before.
+                    assert!(i > 0 || keyframe && data.ends_with(&[1]));
                 }
                 card.hold(Duration::from_millis(300)).await.unwrap();
             }

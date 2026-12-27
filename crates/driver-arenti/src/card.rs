@@ -39,7 +39,12 @@ const FAR: i64 = 30_000;
 const TURN: Duration = Duration::from_secs(10);
 /// A session is kept after a search, as another or playing usually comes next.
 const IDLE: Duration = Duration::from_secs(20);
-const TOO_OLD: Duration = Duration::from_secs(60);
+/// By the clock, how far from what was asked for the first picture of a session that was
+/// playing something else may be, in milliseconds. Others are left over, but not for long.
+const NEARBY: i64 = 10_000;
+const LEFT_OVER: Duration = Duration::from_secs(3);
+/// A session that was playing answers sooner than this, if at all.
+const STILL_THERE: Duration = Duration::from_secs(3);
 const WAITING: usize = 64;
 
 /// What [`reel`] needs of a [`Card`].
@@ -89,20 +94,35 @@ pub fn time(at: NaiveDateTime) -> dev::DateTime {
 pub struct Reader {
     account: Arc<Account>,
     camera: Camera,
-    spare: Mutex<Option<Spare>>,
+    spare: Arc<Mutex<Option<Spare>>>,
     playing: Arc<Semaphore>,
+}
+
+/// The time in a picture, and which millisecond of the camera that is.
+type Clock = Option<(u32, i64)>;
+
+/// A session that may play something else, which takes less than another session.
+struct Kept<S> {
+    card: S,
+    opened: Instant,
+    /// Whether it was playing. The camera goes on from there as soon as it is read.
+    played: bool,
+    clock: Clock,
 }
 
 /// A session with nothing to do. Ends by itself after a while, or once dropped.
 struct Spare {
     ways: Ways,
     opened: Instant,
+    played: bool,
+    clock: Clock,
     wanted: oneshot::Sender<()>,
     card: JoinHandle<Option<Card>>,
 }
 
 impl Spare {
-    fn keep(mut card: Card, ways: Ways, opened: Instant) -> Self {
+    fn keep(kept: Kept<Card>, ways: Ways) -> Self {
+        let Kept { mut card, opened, played, clock } = kept;
         let (wanted, mut taken) = oneshot::channel();
         let end = Instant::now() + IDLE;
         let card = tokio::spawn(async move {
@@ -120,7 +140,7 @@ impl Spare {
             }
             Some(card)
         });
-        Self { ways, opened, wanted, card }
+        Self { ways, opened, played, clock, wanted, card }
     }
 }
 
@@ -155,26 +175,29 @@ async fn search(card: &mut Card, what: Search) -> Result<Found, Error> {
 
 impl Reader {
     pub fn new(account: Arc<Account>, camera: Camera) -> Self {
-        Self { account, camera, spare: Mutex::default(), playing: Arc::new(Semaphore::new(1)) }
+        Self { account, camera, spare: Arc::default(), playing: Arc::new(Semaphore::new(1)) }
     }
 
-    async fn take(spare: &mut Option<Spare>, ways: Ways) -> Option<(Card, Instant)> {
+    async fn take(spare: &mut Option<Spare>, ways: Ways) -> Option<Kept<Card>> {
         let spare = spare.take()?;
-        if spare.ways != ways || spare.opened.elapsed() > TOO_OLD {
+        if spare.ways != ways || spare.opened.elapsed() > RENEW {
             return None;
         }
         spare.wanted.send(()).ok()?;
-        Some((spare.card.await.ok()??, spare.opened))
+        let Spare { opened, played, clock, .. } = spare;
+        Some(Kept { card: spare.card.await.ok()??, opened, played, clock })
     }
 
     async fn search(&self, what: Search, ways: Ways) -> dev::Result<Found> {
         // One at a time.
         let mut spare = self.spare.lock().await;
-        let mut known = Self::take(&mut spare, ways).await;
+        // The answer would come after what is left to play.
+        let idle = spare.as_ref().is_some_and(|s| !s.played);
+        let mut known = if idle { Self::take(&mut spare, ways).await } else { None };
         let mut again = true;
         loop {
             let (mut card, opened) = match known.take() {
-                Some(known) => known,
+                Some(known) => (known.card, known.opened),
                 None => {
                     let card = open(self.account.clone(), self.camera.clone(), ways).await;
                     (card.map_err(convert)?, Instant::now())
@@ -182,7 +205,8 @@ impl Reader {
             };
             match search(&mut card, what).await {
                 Ok(found) => {
-                    *spare = Some(Spare::keep(card, ways, opened));
+                    *spare =
+                        Some(Spare::keep(Kept { card, opened, played: false, clock: None }, ways));
                     return Ok(found);
                 }
                 Err(e) => {
@@ -231,14 +255,20 @@ impl Reader {
         let turn = turn
             .map_err(|_| dev::Error::Timeout("waiting for another recording of the camera"))?
             .map_err(|e| dev::Error::Protocol(e.to_string()))?;
-        let first = Self::take(&mut *self.spare.lock().await, ways).await;
+        let spare = self.spare.clone();
+        let first = Self::take(&mut *spare.lock().await, ways).await;
         let (account, camera) = (self.account.clone(), self.camera.clone());
         let open = move || open(account.clone(), camera.clone(), ways);
         let (out, packets) = mpsc::channel(WAITING);
         let span = (dev::seconds(from.max(recording.from)), dev::seconds(recording.to));
         tokio::spawn(async move {
-            reel(open, first, span, &out).await;
-            // Given only once the camera was told that this one is over.
+            if let Some(kept) = reel(open, first, span, &out).await {
+                match spare.try_lock() {
+                    Ok(mut spare) => *spare = Some(Spare::keep(kept, ways)),
+                    Err(_) => close(kept.card).await,
+                }
+            }
+            // Only now, for who jumps in a recording to go on with the same session.
             drop(turn);
         });
         Ok(Box::new(Stream(packets)))
@@ -271,37 +301,51 @@ impl dev::MediaStream for Stream {
 
 /// A session being played on its own, so that it goes on whatever happens to the others. It
 /// waits while nobody reads, and ends once dropped.
-struct Playing {
+struct Playing<S> {
     packets: mpsc::Receiver<Packet>,
-    task: Option<JoinHandle<Option<Error>>>,
+    /// Gives the session back if it still serves, or why it ended.
+    task: Option<JoinHandle<Result<Option<S>, Error>>>,
     /// The second it was asked to start from.
     from: i64,
     opened: Instant,
 }
 
-impl Playing {
-    fn start(mut card: impl Source, opened: Instant, from: i64) -> Self {
+impl<S: Source> Playing<S> {
+    /// The first packet has to come sooner than `patience`.
+    fn start(mut card: S, opened: Instant, from: i64, patience: Duration) -> Self {
         let (to, packets) = mpsc::channel(WAITING);
         let task = tokio::spawn(async move {
             card.play(from);
-            let why = pump(&mut card, &to).await;
+            let why = pump(&mut card, &to, patience).await;
+            if why.is_none() && to.is_closed() {
+                return Ok(Some(card));
+            }
             close(card).await;
-            why
+            why.map_or(Ok(None), Err)
         });
         Self { packets, task: Some(task), from, opened }
     }
 
-    /// Until the camera was told.
-    async fn end(mut self) {
+    /// The session, if it still serves.
+    async fn stop(mut self) -> Option<S> {
         self.packets.close();
-        if let Some(task) = self.task.take() {
-            let _ = task.await;
+        self.task.take()?.await.ok()?.ok()?
+    }
+
+    /// Until the camera was told.
+    async fn end(self) {
+        if let Some(card) = self.stop().await {
+            close(card).await;
         }
     }
 }
 
 /// Why it ended, if by itself. `None` too if nothing more came.
-async fn pump(card: &mut impl Source, to: &mpsc::Sender<Packet>) -> Option<Error> {
+async fn pump(
+    card: &mut impl Source,
+    to: &mpsc::Sender<Packet>,
+    mut patience: Duration,
+) -> Option<Error> {
     loop {
         let room = loop {
             tokio::select! {
@@ -316,9 +360,10 @@ async fn pump(card: &mut impl Source, to: &mpsc::Sender<Packet>) -> Option<Error
             }
         };
         let packet = tokio::select! {
-            packet = card.next(SILENCE) => packet,
+            packet = card.next(patience) => packet,
             () = to.closed() => return None,
         };
+        patience = SILENCE;
         match packet {
             Ok(Some(packet)) => room.send(packet),
             Ok(None) => return None,
@@ -333,7 +378,7 @@ enum Next<S> {
     At(Instant),
     Opening(JoinHandle<Result<S, Error>>),
     /// And its first picture, once it came.
-    Playing(Playing, Option<Packet>),
+    Playing(Playing<S>, Option<Packet>),
 }
 
 enum Came<S> {
@@ -381,8 +426,7 @@ impl<S: Source> Next<S> {
 
 /// What was given so far, by the clock of the camera.
 struct Position {
-    /// The time in a picture, and which millisecond that is.
-    known: Option<(u32, i64)>,
+    known: Clock,
     last: Option<u32>,
     /// What comes was already given, up to the last.
     repeats: bool,
@@ -450,24 +494,50 @@ impl Position {
     }
 }
 
-/// Plays from a second to another into `out`, by as many sessions as it takes.
+/// What may still be of use once nobody reads: this session, or the next if this one is about
+/// to end.
+async fn leave<S: Source>(now: Playing<S>, next: Next<S>, clock: Clock) -> Option<Kept<S>> {
+    let (playing, clock) = match next {
+        Next::Playing(next, _) if now.opened.elapsed() > RENEW => {
+            tokio::spawn(now.end());
+            (next, None)
+        }
+        next => {
+            next.drop_it();
+            (now, clock)
+        }
+    };
+    let opened = playing.opened;
+    Some(Kept { card: playing.stop().await?, opened, played: true, clock })
+}
+
+/// Plays from a second to another into `out`, by as many sessions as it takes. Gives back the
+/// last one, if it still serves.
 async fn reel<S, F>(
     open: impl Fn() -> F,
-    first: Option<(S, Instant)>,
+    mut first: Option<Kept<S>>,
     (from, to): (i64, i64),
     out: &mpsc::Sender<dev::Result<dev::MediaPacket>>,
-) where
+) -> Option<Kept<S>>
+where
     S: Source,
     F: Future<Output = Result<S, Error>> + Send + 'static,
 {
+    let asked = Instant::now();
+    let mut shown = false;
     let mut position = Position { known: None, last: None, repeats: false, end: to * 1000 };
     let mut start = from;
-    let mut first = first;
     // Sessions in a row that brought nothing.
     let mut useless = 0;
-    let error = 'sessions: loop {
+    let error = loop {
+        // Until when what comes may be left over from what it was playing.
+        let mut doubt = None;
         let (card, opened) = match first.take() {
-            Some(card) => card,
+            Some(kept) => {
+                doubt = kept.played.then(|| Instant::now() + LEFT_OVER);
+                position.known = kept.clock;
+                (kept.card, kept.opened)
+            }
             None => {
                 // Not dropped halfway, for the camera to be told.
                 let opening = tokio::spawn(open());
@@ -479,18 +549,18 @@ async fn reel<S, F>(
                 }
             }
         };
-        let mut now = Playing::start(card, opened, start);
+        let patience = if doubt.is_some() { STILL_THERE } else { SILENCE };
+        let mut now = Playing::start(card, opened, start, patience);
         let mut next = Next::<S>::At(now.opened + RENEW);
         let mut met = false;
         // Why this one ended.
         let why = loop {
             // While nobody reads, nothing goes on.
             let Ok(room) = out.reserve().await else {
-                next.drop_it();
-                now.end().await;
-                return;
+                return leave(now, next, position.known).await;
             };
             let packet = tokio::select! {
+                () = out.closed() => return leave(now, next, position.known).await,
                 packet = now.packets.recv() => packet,
                 came = next.come() => {
                     let last = position.last_at().map_or(start, |at| at / 1000);
@@ -502,7 +572,7 @@ async fn reel<S, F>(
                             Next::At(Instant::now() + RENEW)
                         }
                         (Came::Opened(Ok(card)), _) => {
-                            Next::Playing(Playing::start(card, Instant::now(), last + AHEAD), None)
+                            Next::Playing(Playing::start(card, Instant::now(), last + AHEAD, SILENCE), None)
                         }
                         (Came::First(Some(head)), Next::Playing(playing, _)) => {
                             Next::Playing(playing, Some(head))
@@ -551,31 +621,42 @@ async fn reel<S, F>(
             }
             let Some(packet) = packet else {
                 break match now.task.take() {
-                    Some(task) => task.await.ok().flatten(),
+                    Some(task) => task.await.ok().and_then(Result::err),
                     None => None,
                 };
             };
             if !met {
                 let Packet::Video { time, .. } = &packet else { continue };
+                let far = |at: i64| (at - now.from * 1000).abs() > NEARBY;
+                if doubt.is_some_and(|until| Instant::now() < until)
+                    && position.at(*time).is_some_and(far)
+                {
+                    continue;
+                }
                 position.meet(*time, now.from);
                 met = true;
             }
             match position.step(packet) {
                 Step::Give(packet) => {
+                    if !std::mem::replace(&mut shown, true) {
+                        let (took, how) =
+                            (asked.elapsed(), if doubt.is_some() { "same" } else { "new" });
+                        log::debug!("the recording came after {took:.1?}, by the {how} session");
+                    }
                     useless = 0;
                     room.send(Ok(packet));
                 }
                 Step::Skip => {}
                 Step::End => {
-                    next.drop_it();
-                    now.end().await;
-                    break 'sessions None;
+                    return leave(now, next, position.known).await;
                 }
                 Step::Lost(at) => {
                     log::debug!("the recording jumped");
                     position.last = None;
                     position.known = None;
-                    start = at;
+                    // What came first was left over.
+                    let early = doubt.is_some_and(|until| Instant::now() < until);
+                    start = if early { now.from } else { at };
                     break None;
                 }
             }
@@ -599,6 +680,7 @@ async fn reel<S, F>(
     if let Some(error) = error {
         let _ = out.send(Err(convert(error))).await;
     }
+    None
 }
 
 #[cfg(test)]

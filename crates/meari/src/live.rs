@@ -43,6 +43,8 @@ const TRUST: Duration = Duration::from_secs(5);
 const SILENCE: Duration = Duration::from_secs(10);
 /// The camera sends again what is lost, if it still has it.
 const GIVE_UP: Duration = Duration::from_millis(1500);
+/// To play from somewhere else. After this, what comes is taken as it is.
+const ANSWERS_BY: Duration = Duration::from_secs(2);
 const FIRST_CHANNEL: u16 = 0x4000;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -268,6 +270,9 @@ pub struct Live {
     reader: Reader,
     ready: VecDeque<(Packet, Quality)>,
     answers: VecDeque<Answer>,
+    /// Requests to play from somewhere else not answered yet, and when the last was made. What
+    /// comes before the answer is from where it was.
+    moving: Option<(u32, Instant)>,
     requests: u32,
     /// By the checks.
     relay_works: bool,
@@ -383,6 +388,7 @@ impl Live {
             reader: Reader::default(),
             ready: VecDeque::new(),
             answers: VecDeque::new(),
+            moving: None,
             requests: 0,
             relay_works: false,
             promising: None,
@@ -600,8 +606,16 @@ impl Live {
         self.ready.pop_front().map(|(packet, _)| packet)
     }
 
+    /// Asks to play from somewhere else, which `body` tells.
+    pub(crate) fn play(&mut self, body: &[u8]) {
+        self.start_over();
+        self.ask(media::PLAY, body);
+        let before = self.moving.map_or(0, |(n, _)| n);
+        self.moving = Some((before + 1, Instant::now()));
+    }
+
     /// Forgets the pictures so far: others are to come.
-    pub(crate) fn start_over(&mut self) {
+    fn start_over(&mut self) {
         self.ready.clear();
         self.needs_keyframe = true;
         self.pictures = None;
@@ -758,16 +772,26 @@ impl Live {
             self.needs_keyframe = true;
         }
         while let Some(message) = self.kcp.message() {
-            if self.pictures.is_none() {
+            if self.pictures.is_none() && self.moving.is_none() {
                 self.say(&format!("{} bytes came", message.len()));
             }
             if self.purpose == Purpose::Card
                 && let Some(answer) = media::answer(&message)
             {
+                if answer.command == media::PLAY_ANSWER
+                    && let Some((left, _)) = &mut self.moving
+                {
+                    *left -= 1;
+                    if *left == 0 {
+                        self.moving = None;
+                        self.start_over();
+                    }
+                }
                 self.answers.push_back(answer);
                 continue;
             }
-            for packet in self.reader.read(&message) {
+            let old = self.moving.is_some_and(|(_, since)| now - since < ANSWERS_BY);
+            for packet in self.reader.read(&message).into_iter().filter(|_| !old) {
                 if let Packet::Video { codec, keyframe, data, .. } = &packet {
                     let (keyframe, header) = (*keyframe, media::header(*codec, data));
                     if keyframe && header.is_some() && header != self.header {
@@ -1018,13 +1042,7 @@ pub(crate) mod tests {
                 }
                 _ = every.tick() => if let Some(stream) = filming {
                     count += 1;
-                    let kind = if count % 10 == 1 { 0xFC } else { 0xFD };
-                    let mut frame = vec![0, 0, 1, kind];
-                    frame.resize(if kind == 0xFC { 0x30 } else { 0x28 }, 0xEE);
-                    frame.extend([0, 0, 0, 1, 0x67, stream, 0, 0, 1, 0x65]);
-                    frame.resize(5000, count as u8 | 1);
-                    kcp.send(&[&[0xFF, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0x10, 0x70][..],
-                        &(frame.len() as u32).to_le_bytes(), &frame].concat(), Instant::now());
+                    kcp.send(&filmed(stream, count), Instant::now());
                 }
             }
             if let Some((way, data)) = came {
@@ -1082,6 +1100,13 @@ pub(crate) mod tests {
                         kcp.send(&answer, Instant::now());
                     }
                 } else if asked.command == media::PLAY {
+                    // What it was playing goes on for a little.
+                    if let Some(stream) = filming {
+                        kcp.send(&filmed(stream, 101), Instant::now());
+                    }
+                    let key = Key { host: String::new(), licence: String::new() };
+                    let answer = media::request(&key, media::PLAY_ANSWER, 0, &[16; 12]);
+                    kcp.send(&answer, Instant::now());
                     (filming, count) = ((asked.body[4] == 16).then_some(102), 0);
                 }
             }
@@ -1112,6 +1137,17 @@ pub(crate) mod tests {
                 }
             }
         }
+    }
+
+    /// One in ten is a keyframe. Each ends in its number, if odd.
+    fn filmed(stream: u8, count: u32) -> Vec<u8> {
+        let kind = if count % 10 == 1 { 0xFC } else { 0xFD };
+        let mut frame = vec![0, 0, 1, kind];
+        frame.resize(if kind == 0xFC { 0x30 } else { 0x28 }, 0xEE);
+        frame.extend([0, 0, 0, 1, 0x67, stream, 0, 0, 1, 0x65]);
+        frame.resize(5000, count as u8 | 1);
+        let head = [0xFF, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0x10, 0x70];
+        [&head[..], &(frame.len() as u32).to_le_bytes(), &frame].concat()
     }
 
     fn v4(socket: &UdpSocket) -> SocketAddrV4 {

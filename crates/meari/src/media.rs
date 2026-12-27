@@ -16,6 +16,7 @@ pub const WEB: u32 = 0x8000;
 pub const WEB_ANSWER: u32 = 0x8001;
 /// Of what is on the card.
 pub const PLAY: u32 = 0x131A;
+pub const PLAY_ANSWER: u32 = 0x131B;
 
 const MAGIC: u32 = 0x5656_5099;
 /// Of a request or an answer, before its body.
