@@ -77,8 +77,9 @@ fn split(mut raw: &[u8]) -> Option<Vec<Segment<'_>>> {
         });
         raw = &raw[end..];
     }
-    // The apps add a zero, and the relay may add more.
-    (!all.is_empty() && raw.iter().all(|b| *b == 0)).then_some(all)
+    // What is left is too short for another. The apps add a zero, and by the relay a camera adds a
+    // byte of any value.
+    (!all.is_empty()).then_some(all)
 }
 
 impl Kcp {
@@ -361,6 +362,10 @@ mod tests {
         let mut long = good.clone();
         long[20..24].fill(0xFF);
         assert!(!Kcp::new(now).receive(&long, now));
-        assert!(Kcp::new(now).receive(&[&good[..], &[0]].concat(), now));
+        for more in [&[0][..], &[7], &[1, 2, 3, 0]] {
+            let mut kcp = Kcp::new(now);
+            assert!(kcp.receive(&[&good[..], more].concat(), now));
+            assert_eq!(kcp.message().unwrap(), b"\xFF\x01abc");
+        }
     }
 }

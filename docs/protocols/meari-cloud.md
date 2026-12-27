@@ -12,6 +12,11 @@ driver has no cloud.
 - **The direct way comes first, and the relay is the last resort.** The camera is refused by the
   relay until no direct way is found in 2 s, or one is found but brings nothing in 5 s. If one
   appears while the relay is in use, the camera is told to leave the relay.
+- By the relay, a camera adds one byte after the end of most datagrams, **and it can have any
+  value**. Those taken as damaged are sent again for ever, and no picture gets whole. With the byte
+  left out, two cameras at once had 13 to 14 pictures a second each by the relay alone, with
+  nothing lost, for 25 s twice. The camera has to be asked by its own relay too: by its public
+  address alone nothing came.
 - **Requests have to wait for the checks.** For about 0.2 s after the first check goes through, the
   camera takes no notice of requests. One of the two then also left the session, about one in three
   times, and never answered again, not even to checks. Waiting 250 ms before the first hello gave
