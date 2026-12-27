@@ -285,11 +285,13 @@ Both need the account, also at home.
   has to be turned on in the Arenti app. If something else logs in with the same account,
   they stop for 5 minutes.
 - **Recordings** are those in the card of the camera, not those of a paid plan. Only one
-  plays or downloads at a time for each camera.
+  plays or downloads at a time for each camera, so a download takes the place of the one
+  that plays, and the picture goes back to live.
 - Events are marked in orange in the timeline of each day. The cloud only tells when they
   start, so each mark is 30 seconds long. Without internet the recordings have no marks.
 - Some cameras send recordings only as fast as they were recorded. A part of 10 minutes
-  takes 10 minutes to download from those, and they play only at 1×.
+  takes 10 minutes to download from those, and they play only at 1×, with a pause of up
+  to 2 seconds every 2 minutes.
 - At home only the notice of an event and the introduction to the camera go by the
   internet. The video of a recording stays in the local network, or else the app shows an
   error. This was not tested at home yet.

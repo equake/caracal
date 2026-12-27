@@ -400,6 +400,10 @@ impl<A: Away> dev::Recordings for Camera<A> {
         // Like the events, by the account wherever the camera is.
         self.ways.away.noticed(from, to).await
     }
+
+    fn one_at_a_time(&self, _: dev::ChannelId) -> bool {
+        true
+    }
 }
 
 #[async_trait]

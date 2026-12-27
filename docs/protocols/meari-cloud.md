@@ -50,13 +50,17 @@ saw an app do. Nothing in the camera is changed.
   Both took no notice of command 4 of `0x131A`, which in the similar protocol of TUTK is to go
   faster.
 - A camera waits for who does not read: with the KCP window closed for 10 s, nothing was lost.
-- It also stops at about 118 s. The next session is made at 90 s, and plays from 10 s ahead of what
-  is shown until the one before gets there.
+- It also stops at about 118 s after the session opened, and asking again before that does not
+  help. **A second session gets nothing while one plays**: in 12 tries, with 1 to 4 sessions, only
+  the first had pictures. One opened ahead had them about 12 s after it opened, even with the other
+  closed. Closing one and only then opening another took 2.1 to 2.4 s, 4 times of 4. So at 108 s
+  the session is closed at a keyframe, and another goes on from it. That is a pause of about 2 s
+  for a camera that sends only as fast as it recorded; for the other there is video read ahead.
 - To jump, `0x131A` is sent again **in the same session**: the first picture took 0.2 to 0.8 s in
   one camera and 0.4 to 1.5 s in the other, against about 2 s for a new session. What was on its
   way from the old place comes first, so all before the answer `0x131B` is left out.
-- Live video goes on beside it. Whether two recordings play at once is not known, so there is one
-  at a time for each camera.
+- Live video goes on beside it. A download stops the recording of the same camera that plays, and
+  comes in one part.
 - For a camera at its address, only its private address is taken (`Ways::OnlyLocal`): neither the
   relay nor a public address. The internet only introduces both sides. **Not tried yet.**
 

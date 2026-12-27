@@ -47,6 +47,9 @@ pub enum Error {
     /// The cloud does not know it, or it is not connected to it.
     #[error("The device is not connected to the cloud")]
     NotInCloud,
+    /// It plays one recording at a time, and another is not over.
+    #[error("The camera is already playing a recording")]
+    Busy,
     #[error("It was changed by someone else in the meantime")]
     Outdated,
     #[error("The device accepted the change but did not apply it")]
@@ -66,7 +69,7 @@ impl Error {
     /// Whether asking again cannot help until someone does something about it. With a
     /// wrong password, insisting could even lock the account.
     pub fn is_final(&self) -> bool {
-        matches!(self, Self::Auth | Self::Unsupported | Self::Forbidden | Self::Vacant)
+        matches!(self, Self::Auth | Self::Unsupported | Self::Forbidden | Self::Vacant | Self::Busy)
     }
 }
 

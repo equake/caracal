@@ -182,7 +182,8 @@ async fn fetch_piece(
     path: &Path,
     report: Report,
 ) -> nvr_device::Result<Writing> {
-    let plan = Arc::new(Plan::new(&piece, report));
+    let one = device.recordings().is_some_and(|r| r.one_at_a_time(channel));
+    let plan = Arc::new(Plan::new(&piece, if one { 1 } else { PARTS }, report));
     let recording = piece.recording;
     let parts = plan.starts.len();
     let spools: Vec<Partial> = (1..parts).map(|k| Partial(spool_path(path, k))).collect();
@@ -276,10 +277,10 @@ enum Begun {
 }
 
 impl Plan {
-    fn new(piece: &Piece, report: Report) -> Self {
+    fn new(piece: &Piece, most: i64, report: Report) -> Self {
         let (from, end) = (seconds(piece.from), seconds(piece.to));
         let length = (end - from).max(1);
-        let parts = (length / MIN_PART).clamp(1, PARTS);
+        let parts = (length / MIN_PART).clamp(1, most);
         let starts: Vec<i64> = (0..parts).map(|k| from + length * k / parts).collect();
         Self {
             begun: starts.iter().map(|_| watch::Sender::new(Begun::Waiting)).collect(),

@@ -226,6 +226,10 @@ impl dev::Recordings for Cloud {
         let camera = self.cameras.get(usize::from(channel.0)).ok_or(dev::Error::NoCamera)?;
         events::between(&self.account, camera, from, to).await
     }
+
+    fn one_at_a_time(&self, _: dev::ChannelId) -> bool {
+        true
+    }
 }
 
 #[async_trait]

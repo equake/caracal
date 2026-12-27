@@ -1,8 +1,9 @@
 //! What the cameras recorded on their cards, by the account.
 //!
-//! A session brings recordings for two minutes at most, as a live one does. What is played for
-//! longer comes from several, one after the other, with nothing missing in between: all tell
-//! the same time of each picture.
+//! A session brings recordings for two minutes at most, as a live one does, and a camera plays
+//! one recording at a time. What is played for longer comes from several, each opened once the
+//! one before is closed, with nothing missing: all tell the same time of each picture. That
+//! takes about 2 s, which are only seen if the camera does not send faster than it recorded.
 
 use std::sync::Arc;
 use std::time::Duration;
@@ -13,18 +14,16 @@ use nvr_device as dev;
 use nvr_meari::{Account, Camera, Card, Clip, Error, Packet, Ways};
 use tokio::sync::{Mutex, Semaphore, mpsc, oneshot};
 use tokio::task::JoinHandle;
-use tokio::time::{Instant, sleep_until, timeout};
+use tokio::time::{Instant, timeout};
 
 use crate::cloud::{convert, media};
 
 const OPENING: Duration = Duration::from_secs(40);
 const CLOSING: Duration = Duration::from_secs(3);
-/// The next session begins this long after one. It ends at about 118 s.
-const RENEW: Duration = Duration::from_secs(90);
-const RENEW_AGAIN: Duration = Duration::from_secs(5);
-/// Seconds past what is being shown where the next session starts, to have its pictures by
-/// the time they are due.
-const AHEAD: i64 = 10;
+/// At the first keyframe after this, the session is left for another. It ends at about 118 s.
+const RENEW: Duration = Duration::from_secs(108);
+/// Older than this, another session is better for whoever plays next.
+const OLD: Duration = Duration::from_secs(90);
 /// Seconds before what was shown last where to go on after a cut: there has to be a keyframe.
 const BACK: i64 = 5;
 /// The camera sends all the time while there is something to play.
@@ -35,8 +34,8 @@ const NEAR: i64 = 5_000;
 const JUMP: i32 = 5_000;
 /// Between the time asked for and that of the first picture.
 const FAR: i64 = 30_000;
-/// For another to be done: whether a camera plays two at once is not known.
-const TURN: Duration = Duration::from_secs(10);
+/// For another to be done, as a camera plays one at a time.
+const TURN: Duration = Duration::from_secs(5);
 /// A session is kept after a search, as another or playing usually comes next.
 const IDLE: Duration = Duration::from_secs(20);
 /// By the clock, how far from what was asked for the first picture of a session that was
@@ -180,7 +179,7 @@ impl Reader {
 
     async fn take(spare: &mut Option<Spare>, ways: Ways) -> Option<Kept<Card>> {
         let spare = spare.take()?;
-        if spare.ways != ways || spare.opened.elapsed() > RENEW {
+        if spare.ways != ways || spare.opened.elapsed() > OLD {
             return None;
         }
         spare.wanted.send(()).ok()?;
@@ -252,9 +251,8 @@ impl Reader {
         ways: Ways,
     ) -> dev::Result<Box<dyn dev::MediaStream>> {
         let turn = timeout(TURN, self.playing.clone().acquire_owned()).await;
-        let turn = turn
-            .map_err(|_| dev::Error::Timeout("waiting for another recording of the camera"))?
-            .map_err(|e| dev::Error::Protocol(e.to_string()))?;
+        let turn =
+            turn.map_err(|_| dev::Error::Busy)?.map_err(|e| dev::Error::Protocol(e.to_string()))?;
         let spare = self.spare.clone();
         let first = Self::take(&mut *spare.lock().await, ways).await;
         let (account, camera) = (self.account.clone(), self.camera.clone());
@@ -372,58 +370,6 @@ async fn pump(
     }
 }
 
-/// The session that comes next.
-enum Next<S> {
-    /// To begin then.
-    At(Instant),
-    Opening(JoinHandle<Result<S, Error>>),
-    /// And its first picture, once it came.
-    Playing(Playing<S>, Option<Packet>),
-}
-
-enum Came<S> {
-    Due,
-    Opened(Result<S, Error>),
-    First(Option<Packet>),
-}
-
-impl<S: Source> Next<S> {
-    /// May be dropped halfway and called again.
-    async fn come(&mut self) -> Came<S> {
-        match self {
-            Self::At(at) => {
-                sleep_until(*at).await;
-                Came::Due
-            }
-            Self::Opening(opening) => {
-                Came::Opened(opening.await.unwrap_or(Err(Error::Protocol("the session broke"))))
-            }
-            Self::Playing(playing, None) => loop {
-                // Sound may come before.
-                match playing.packets.recv().await {
-                    Some(Packet::Audio { .. }) => {}
-                    first => break Came::First(first),
-                }
-            },
-            Self::Playing(_, Some(_)) => std::future::pending().await,
-        }
-    }
-
-    fn drop_it(self) {
-        match self {
-            Self::At(_) => {}
-            Self::Opening(opening) => {
-                tokio::spawn(async move {
-                    if let Ok(Ok(card)) = opening.await {
-                        close(card).await;
-                    }
-                });
-            }
-            Self::Playing(playing, _) => drop(tokio::spawn(playing.end())),
-        }
-    }
-}
-
 /// What was given so far, by the clock of the camera.
 struct Position {
     known: Clock,
@@ -494,20 +440,13 @@ impl Position {
     }
 }
 
-/// What may still be of use once nobody reads: this session, or the next if this one is about
-/// to end.
-async fn leave<S: Source>(now: Playing<S>, next: Next<S>, clock: Clock) -> Option<Kept<S>> {
-    let (playing, clock) = match next {
-        Next::Playing(next, _) if now.opened.elapsed() > RENEW => {
-            tokio::spawn(now.end());
-            (next, None)
-        }
-        next => {
-            next.drop_it();
-            (now, clock)
-        }
-    };
+/// The session, for whoever plays next, if it still serves.
+async fn leave<S: Source>(playing: Playing<S>, clock: Clock) -> Option<Kept<S>> {
     let opened = playing.opened;
+    if opened.elapsed() > OLD {
+        playing.end().await;
+        return None;
+    }
     Some(Kept { card: playing.stop().await?, opened, played: true, clock })
 }
 
@@ -529,7 +468,7 @@ where
     let mut start = from;
     // Sessions in a row that brought nothing.
     let mut useless = 0;
-    let error = loop {
+    let error = 'sessions: loop {
         // Until when what comes may be left over from what it was playing.
         let mut doubt = None;
         let (card, opened) = match first.take() {
@@ -551,74 +490,17 @@ where
         };
         let patience = if doubt.is_some() { STILL_THERE } else { SILENCE };
         let mut now = Playing::start(card, opened, start, patience);
-        let mut next = Next::<S>::At(now.opened + RENEW);
         let mut met = false;
         // Why this one ended.
         let why = loop {
             // While nobody reads, nothing goes on.
             let Ok(room) = out.reserve().await else {
-                return leave(now, next, position.known).await;
+                return leave(now, position.known).await;
             };
             let packet = tokio::select! {
-                () = out.closed() => return leave(now, next, position.known).await,
+                () = out.closed() => return leave(now, position.known).await,
                 packet = now.packets.recv() => packet,
-                came = next.come() => {
-                    let last = position.last_at().map_or(start, |at| at / 1000);
-                    next = match (came, next) {
-                        (Came::Due, _) => Next::Opening(tokio::spawn(open())),
-                        // It ends before that one would be of use.
-                        (Came::Opened(Ok(card)), _) if last + AHEAD >= to => {
-                            tokio::spawn(close(card));
-                            Next::At(Instant::now() + RENEW)
-                        }
-                        (Came::Opened(Ok(card)), _) => {
-                            Next::Playing(Playing::start(card, Instant::now(), last + AHEAD, SILENCE), None)
-                        }
-                        (Came::First(Some(head)), Next::Playing(playing, _)) => {
-                            Next::Playing(playing, Some(head))
-                        }
-                        (came, before) => {
-                            if let Came::Opened(Err(e)) = came {
-                                log::debug!("no next session for the recording: {e}");
-                            }
-                            before.drop_it();
-                            Next::At(Instant::now() + RENEW_AGAIN)
-                        }
-                    };
-                    continue;
-                }
             };
-            // Whether the next session has what comes now.
-            if let (Next::Playing(ready, Some(Packet::Video { time, .. })), Some(last)) =
-                (&next, position.last)
-            {
-                let head = *time;
-                let due = match &packet {
-                    Some(Packet::Video { time, .. }) => time.wrapping_sub(head) as i32 >= 0,
-                    Some(Packet::Audio { .. }) => false,
-                    None => last.wrapping_sub(head) as i32 >= 0,
-                };
-                let same_clock =
-                    position.at(head).is_some_and(|at| (at - ready.from * 1000).abs() <= FAR);
-                // If this one skipped to there, something is missing.
-                let follows = head.wrapping_sub(last) as i32 <= JUMP;
-                if due && same_clock && follows {
-                    let after = Next::At(ready.opened + RENEW);
-                    let Next::Playing(ready, Some(head)) = std::mem::replace(&mut next, after)
-                    else {
-                        unreachable!()
-                    };
-                    log::debug!("the next session goes on with the recording");
-                    tokio::spawn(std::mem::replace(&mut now, ready).end());
-                    if let Packet::Video { time, .. } = &head {
-                        position.repeats = last.wrapping_sub(*time) as i32 >= 0;
-                    }
-                    if let Step::Give(packet) = position.step(head) {
-                        room.send(Ok(packet));
-                    }
-                    continue;
-                }
-            }
             let Some(packet) = packet else {
                 break match now.task.take() {
                     Some(task) => task.await.ok().and_then(Result::err),
@@ -636,20 +518,30 @@ where
                 position.meet(*time, now.from);
                 met = true;
             }
+            // Only once it showed something new, or it would never go on.
+            if let Packet::Video { keyframe: true, time, .. } = &packet
+                && now.opened.elapsed() > RENEW
+                && !position.repeats
+                && position.last.is_some_and(|last| time.wrapping_sub(last) as i32 <= JUMP)
+                && let Some(at) = position.at(*time).filter(|at| *at < position.end)
+            {
+                log::debug!("another session goes on with the recording");
+                now.end().await;
+                start = at.div_euclid(1000);
+                continue 'sessions;
+            }
             match position.step(packet) {
                 Step::Give(packet) => {
                     if !std::mem::replace(&mut shown, true) {
-                        let (took, how) =
-                            (asked.elapsed(), if doubt.is_some() { "same" } else { "new" });
+                        let took = asked.elapsed();
+                        let how = if doubt.is_some() { "same" } else { "new" };
                         log::debug!("the recording came after {took:.1?}, by the {how} session");
                     }
                     useless = 0;
                     room.send(Ok(packet));
                 }
                 Step::Skip => {}
-                Step::End => {
-                    return leave(now, next, position.known).await;
-                }
+                Step::End => return leave(now, position.known).await,
                 Step::Lost(at) => {
                     log::debug!("the recording jumped");
                     position.last = None;
@@ -657,11 +549,15 @@ where
                     // What came first was left over.
                     let early = doubt.is_some_and(|until| Instant::now() < until);
                     start = if early { now.from } else { at };
-                    break None;
+                    now.end().await;
+                    useless += 1;
+                    if useless > 2 {
+                        break 'sessions Some(Error::Protocol("the recording jumps"));
+                    }
+                    continue 'sessions;
                 }
             }
         };
-        next.drop_it();
         let age = now.opened.elapsed();
         now.end().await;
         match position.last_at() {

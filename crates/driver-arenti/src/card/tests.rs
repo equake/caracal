@@ -1,7 +1,7 @@
 use std::sync::Mutex as Lock;
 use std::sync::atomic::{AtomicU32, Ordering};
 
-use tokio::time::sleep;
+use tokio::time::{sleep, sleep_until};
 
 use super::*;
 
@@ -15,8 +15,8 @@ struct Fake {
     lasts: Duration,
     /// Pictures come this many times faster than they were recorded.
     speed: u32,
-    /// A session ends when another plays.
-    one_at_a_time: bool,
+    /// Which session plays, as the others are ignored.
+    playing: Arc<AtomicU32>,
     /// Another clock in each session.
     clocks: bool,
     mute: bool,
@@ -43,7 +43,7 @@ impl Fake {
         Self {
             lasts: Duration::from_secs(lasts),
             speed,
-            one_at_a_time: false,
+            playing: Arc::default(),
             clocks: false,
             mute: false,
             leftovers: 0,
@@ -94,6 +94,11 @@ impl Fake {
 impl Source for Session {
     fn play(&mut self, from: i64) {
         self.camera.asked.lock().unwrap().push(from);
+        let playing = self.camera.playing.load(Ordering::Relaxed);
+        if playing != 0 && playing != self.number {
+            return;
+        }
+        self.camera.playing.store(self.number, Ordering::Relaxed);
         self.then = from * 1000 / 4000 * 4000;
         self.left = if self.at.is_some() { self.camera.leftovers } else { 0 };
         if self.left == 0 {
@@ -103,10 +108,7 @@ impl Source for Session {
     }
 
     async fn next(&mut self, most: Duration) -> Result<Option<Packet>, Error> {
-        let later = self.camera.asked.lock().unwrap().len() as u32 > self.number;
-        let over = self.opened.elapsed() > self.camera.lasts
-            || self.camera.mute
-            || later && self.camera.one_at_a_time;
+        let over = self.opened.elapsed() > self.camera.lasts || self.camera.mute;
         let Some(at) = self.at.filter(|_| !over) else {
             sleep(most).await;
             return Ok(None);
@@ -138,6 +140,8 @@ impl Source for Session {
 
     async fn close(self) {
         self.camera.closed.fetch_add(1, Ordering::Relaxed);
+        let (playing, none) = (&self.camera.playing, 0);
+        let _ = playing.compare_exchange(self.number, none, Ordering::Relaxed, Ordering::Relaxed);
     }
 }
 
@@ -166,11 +170,6 @@ async fn goes_on_after_cuts() {
     let (_, all, error) = camera.play(0, 200).await;
     assert!(error.is_none());
     assert_eq!(all, whole(0, 200));
-    // Or because of it.
-    let camera = Fake { one_at_a_time: true, ..Fake::new(118, 1) };
-    let (_, all, error) = camera.play(0, 300).await;
-    assert!(error.is_none());
-    assert_eq!(all, whole(0, 300));
 }
 
 #[tokio::test(start_paused = true)]
@@ -246,7 +245,9 @@ async fn jump(camera: &Fake, to: i64, after: u64) -> (Duration, Vec<i64>) {
         took.get_or_insert(start.elapsed());
         all.push(i64::from_le_bytes(v.data[..8].try_into().unwrap()));
     }
-    task.await.unwrap();
+    if let Some(kept) = task.await.unwrap() {
+        close(kept.card).await;
+    }
     (took.unwrap(), all)
 }
 
@@ -288,4 +289,16 @@ fn tells_the_recordings() {
     assert_eq!(told.id, "20261231230000");
     assert_eq!((told.from.hour, told.to.year, told.to.second), (23, 2027, 5));
     assert_eq!(naive(dev::seconds(told.to)), clip.to);
+}
+
+#[tokio::test(start_paused = true)]
+async fn one_after_the_other() {
+    // Another one that plays would be ignored, so the first has to be told before.
+    let camera = Fake::new(118, 9);
+    let (_, all, error) = camera.play(0, 2000).await;
+    assert!(error.is_none());
+    assert_eq!(all, whole(0, 2000));
+    let asked = camera.asked.lock().unwrap().clone();
+    assert_eq!(asked.len(), camera.sessions.load(Ordering::Relaxed) as usize, "none ignored");
+    assert!(asked.len() >= 2 && asked.is_sorted());
 }

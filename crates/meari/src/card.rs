@@ -26,11 +26,15 @@ pub struct Clip {
 }
 
 /// A session of its own, apart from the live one. Only reads.
-pub struct Card(Live);
+pub struct Card {
+    live: Live,
+    /// Whether it was asked to play.
+    played: bool,
+}
 
 impl Card {
     pub async fn open(account: &Account, camera: &Camera, ways: Ways) -> Result<Self> {
-        Ok(Self(Live::for_card(account, camera, ways).await?))
+        Ok(Self { live: Live::for_card(account, camera, ways).await?, played: false })
     }
 
     /// The days of a month, from 1, with something recorded.
@@ -63,12 +67,12 @@ impl Card {
 
     /// The code of the answer, and the list in it.
     async fn search(&mut self, by: &str, more: &[(&str, Value)]) -> Result<(i64, Vec<Value>)> {
-        let body = web(by, more, self.0.password());
+        let body = web(by, more, self.live.password());
         let start = Instant::now();
-        let first = self.0.ask(media::WEB, &body);
+        let first = self.live.ask(media::WEB, &body);
         let mut again = start + ASK_AGAIN;
         loop {
-            while let Some(answer) = self.0.answer() {
+            while let Some(answer) = self.live.answer() {
                 if answer.command == media::WEB_ANSWER && answer.count >= first {
                     return read_answer(&answer.body);
                 }
@@ -78,51 +82,55 @@ impl Card {
             }
             if Instant::now() > again {
                 again += ASK_AGAIN;
-                self.0.ask(media::WEB, &body);
+                self.live.ask(media::WEB, &body);
             }
-            self.0.stay(Duration::from_millis(100), true).await?;
+            self.live.stay(Duration::from_millis(100), true).await?;
         }
     }
 
     /// Pictures come from there on, by [`Self::next`].
     pub fn play(&mut self, from: NaiveDateTime) {
-        self.0.play(&control(START, Some(from)));
+        self.played = true;
+        self.live.play(&control(START, Some(from)));
     }
 
     /// `None` if nothing came for that long. May be dropped halfway and called again.
     pub async fn next(&mut self, most: Duration) -> Result<Option<Packet>> {
         let end = Instant::now() + most;
         loop {
-            if let Some(packet) = self.0.packet() {
+            if let Some(packet) = self.live.packet() {
                 return Ok(Some(packet));
             }
-            while let Some(answer) = self.0.answer() {
+            while let Some(answer) = self.live.answer() {
                 log::debug!("answer {:#x}: {:?}", answer.command, answer.body);
             }
             if Instant::now() >= end {
                 return Ok(None);
             }
-            self.0.stay(Duration::from_millis(100).min(most), true).await?;
+            self.live.stay(Duration::from_millis(100).min(most), true).await?;
         }
     }
 
     /// Keeps the session without reading, for the camera to wait too.
     pub async fn hold(&mut self, most: Duration) -> Result<()> {
-        self.0.stay(most, false).await
+        self.live.stay(most, false).await
     }
 
     pub fn route(&self) -> Option<Route> {
-        self.0.route()
+        self.live.route()
     }
 
     /// How many times something was lost for good.
     pub fn lost(&self) -> u32 {
-        self.0.lost()
+        self.live.lost()
     }
 
     pub async fn close(mut self) {
-        self.0.ask(media::PLAY, &control(STOP, None));
-        self.0.close().await;
+        // Another session may be playing, and a camera plays one recording at a time.
+        if self.played {
+            self.live.ask(media::PLAY, &control(STOP, None));
+        }
+        self.live.close().await;
     }
 }
 
@@ -211,12 +219,14 @@ mod tests {
     #[tokio::test]
     async fn finds_and_plays_what_was_recorded() {
         for by_relay in [false, true] {
-            let mut card = Card(crate::live::tests::open_card(by_relay).await);
+            let mut card =
+                Card { live: crate::live::tests::open_card(by_relay).await, played: false };
             assert_eq!(card.days(2026, 1).await.unwrap(), [2, 4]);
             let date = |day| NaiveDate::from_ymd_opt(2026, 1, day).unwrap();
             assert_eq!(card.clips(date(3)).await.unwrap(), []);
             let clips = card.clips(date(4)).await.unwrap();
             assert_eq!(clips.len(), 1);
+            assert!(!card.played, "it would stop what another plays");
             assert_eq!(card.next(Duration::from_millis(200)).await.unwrap(), None);
             for _ in 0..2 {
                 card.play(clips[0].from);

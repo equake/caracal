@@ -35,6 +35,11 @@ pub trait Recordings: Send + Sync {
     ) -> Result<Vec<Moment>> {
         Ok(vec![])
     }
+    /// Whether [`Self::play`] is [`Busy`](crate::Error::Busy) while another recording of the
+    /// channel plays.
+    fn one_at_a_time(&self, _channel: ChannelId) -> bool {
+        false
+    }
 }
 
 /// Something that happened while recording.

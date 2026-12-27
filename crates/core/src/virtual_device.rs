@@ -228,6 +228,14 @@ impl Recordings for VirtualDevice {
         let (device, channel) = VirtualDevice::find(self, channel).await?;
         device.recordings().ok_or(Error::Unsupported)?.noticed(channel, from, to).await
     }
+
+    fn one_at_a_time(&self, channel: ChannelId) -> bool {
+        let place = self.places.iter().find(|p| p.id == channel).and_then(|p| p.from);
+        place.is_some_and(|(member, channel)| {
+            let device = self.members.get(member).and_then(|m| m.connected());
+            device.and_then(|d| d.recordings()).is_some_and(|r| r.one_at_a_time(channel))
+        })
+    }
 }
 
 /// Only of its channels: what is about a whole device is in that device.

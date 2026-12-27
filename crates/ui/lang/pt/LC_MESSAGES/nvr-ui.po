@@ -805,6 +805,9 @@ msgstr "Reproduzir"
 msgid "Speed"
 msgstr "Velocidade"
 
+msgid "This camera plays one recording at a time, and another is playing or being downloaded."
+msgstr "Esta câmera reproduz uma gravação por vez, e outra está sendo reproduzida ou baixada."
+
 msgid "The device sent no video of this recording."
 msgstr "O aparelho não enviou vídeo desta gravação."
 
@@ -813,6 +816,9 @@ msgstr "Baixar"
 
 msgid "Downloading {}"
 msgstr "Baixando {}"
+
+msgid "Downloading {}. This camera plays one recording at a time, so this is live."
+msgstr "Baixando {}. Esta câmera reproduz uma gravação por vez, então isto é ao vivo."
 
 msgid "Downloading {} ({} more waiting)"
 msgstr "Baixando {} (mais {} na fila)"
