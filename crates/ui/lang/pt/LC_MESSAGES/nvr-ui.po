@@ -990,3 +990,15 @@ msgstr "Adicione primeiro os seus dispositivos. Uma view mostra juntos canais de
 
 msgid "Protocol"
 msgstr "Protocolo"
+
+msgid "Type the email of the account."
+msgstr "Digite o e-mail da conta."
+
+msgid "Email of the account"
+msgstr "E-mail da conta"
+
+msgid "With the {} account, over the internet, instead of an address (experimental)"
+msgstr "Com a conta {}, pela internet, em vez de um endereço (experimental)"
+
+msgid "Shows every camera of the account. The video goes over the internet, also at home. The app of the cameras may be logged out: to avoid it, use a second account and share the cameras with it."
+msgstr "Mostra todas as câmeras da conta. O vídeo passa pela internet, também em casa. O app das câmeras pode ser desconectado: para evitar isso, use uma segunda conta e compartilhe as câmeras com ela."

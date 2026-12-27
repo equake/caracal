@@ -13,6 +13,9 @@ pub struct Draft {
     /// What names it in the maker's cloud.
     pub cloud: String,
     pub use_cloud: bool,
+    /// Whether the cloud wants an account, which is then all there is to tell: see
+    /// [`nvr_device::Driver::cloud_by_account`].
+    pub by_account: bool,
 }
 
 /// What is missing for a device to be reached.
@@ -21,17 +24,25 @@ pub enum Missing {
     Address,
     /// It does not look like one.
     CloudId,
+    /// The user of the account.
+    Account,
 }
 
 impl Draft {
     /// With what is already known of it, if it was saved before: that is also where its id
     /// comes from. The name is empty if neither it nor the address was given.
     pub fn check(self, old: Option<&SavedDevice>) -> Result<SavedDevice, Missing> {
-        let (host, port) = split_port(self.address.trim());
-        let cloud: String = self.cloud.chars().filter(|c| !c.is_whitespace()).collect();
+        let account = self.by_account && self.use_cloud;
+        let (host, port) =
+            if account { (String::new(), None) } else { split_port(self.address.trim()) };
+        let cloud = if account { &self.username } else { &self.cloud };
+        let cloud: String = cloud.chars().filter(|c| !c.is_whitespace()).collect();
         let looks_right =
             (8..=64).contains(&cloud.len()) && cloud.chars().all(|c| c.is_ascii_alphanumeric());
-        if self.use_cloud && !looks_right {
+        if account && cloud.is_empty() {
+            return Err(Missing::Account);
+        }
+        if self.use_cloud && !account && !looks_right {
             return Err(Missing::CloudId);
         }
         if host.is_empty() && !self.use_cloud {
@@ -75,6 +86,19 @@ mod tests {
         assert_eq!(cloud("1234-5678").check(None), Err(Missing::CloudId));
         let device = cloud("1234 5678 9abc").check(None).unwrap();
         assert_eq!((device.name.as_str(), device.cloud.as_deref()), ("", Some("123456789abc")));
+        let account = Draft {
+            address: "10.0.0.2".into(),
+            username: " me@example.com ".into(),
+            use_cloud: true,
+            by_account: true,
+            ..Draft::default()
+        };
+        let device = account.clone().check(None).unwrap();
+        assert_eq!((device.host.as_str(), device.cloud.as_deref()), ("", Some("me@example.com")));
+        let nobody = Draft { username: " ".into(), ..account.clone() };
+        assert_eq!(nobody.check(None), Err(Missing::Account));
+        let local = Draft { use_cloud: false, ..account }.check(None).unwrap();
+        assert_eq!((local.host.as_str(), local.cloud), ("10.0.0.2", None));
         let old = SavedDevice { id: "7".into(), host: "old".into(), ..SavedDevice::default() };
         let new = draft.check(Some(&old)).unwrap();
         assert_eq!((new.id.as_str(), new.host.as_str()), ("7", "10.0.0.2"));

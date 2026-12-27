@@ -71,6 +71,8 @@ impl Devices {
         };
         window.set_driver_ids(told(|d| d.id()));
         window.set_driver_labels(told(|d| d.name()));
+        let by_account: Vec<_> = platform.drivers.iter().map(|d| d.cloud_by_account()).collect();
+        window.set_driver_accounts(ModelRc::new(VecModel::from(by_account)));
         window.set_driver_clouds(told(|d| d.cloud().unwrap_or_default()));
         let registry = registry.map_err(|e| {
             let e = format!("{}: {e}", platform.registry.display());
@@ -721,7 +723,9 @@ impl Devices {
             None => self.hub.drivers().first().ok_or("no driver")?.id().to_owned(),
         };
         // Only offered by the drivers that reach one.
-        let reaches_cloud = self.hub.driver(&driver).is_some_and(|d| d.cloud().is_some());
+        let speaker = self.hub.driver(&driver);
+        let reaches_cloud = speaker.is_some_and(|d| d.cloud().is_some());
+        let by_account = speaker.is_some_and(|d| d.cloud_by_account());
         let draft = Draft {
             driver,
             name: form.name.to_string(),
@@ -729,9 +733,11 @@ impl Devices {
             username: form.username.to_string(),
             cloud: form.cloud.to_string(),
             use_cloud: form.use_cloud && reaches_cloud,
+            by_account,
         };
         let mut device = draft.check(old).map_err(|missing| match missing {
             Missing::CloudId => texts.invoke_cloud_id_needed(),
+            Missing::Account => texts.invoke_account_needed(),
             Missing::Address => texts.invoke_address_needed(),
         })?;
         if device.name.is_empty() {

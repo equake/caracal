@@ -17,6 +17,7 @@ Adding a device also searches the local network for it:
   let replies in: Windows asks the first time, while on Linux it may need a rule
   such as `sudo ufw allow 34569/udp`.
 - Dahua/Intelbras discovery uses UDP port 37810.
+- Arenti/Laxihub cameras are not found yet: type their address.
 
 The search does not cross routers or VLANs; type the address in that case.
 
@@ -233,6 +234,21 @@ Learned from [xmeye-cloud](https://github.com/derivia/xmeye-cloud) (MIT,
 Lorran), [homebridge-intelbras-cloud](https://github.com/italofialho/homebridge-intelbras-cloud)
 (Apache-2.0), [dahua-p2p-bridge](https://github.com/ducdt1298/dahua-p2p-bridge)
 (MIT) and [dh-p2p](https://github.com/khoanguyen-3fc/dh-p2p) (MIT).
+
+## Arenti and Laxihub cameras
+
+Only those that stay plugged in: battery cameras and doorbells do not offer what the
+app needs. Not tested with a real camera yet.
+
+1. In the Arenti or Laxihub app, open the settings of the camera, then *Advanced
+   Features > Onvif settings*. Turn it on and choose a password.
+2. In Caracal, add a device by hand with the protocol *Arenti / Laxihub*, the address
+   that the other app shows, the user `admin` and that password, which is not the one
+   of your Arenti account.
+3. Reserve the address of the camera in your router, so that it does not change.
+
+The video comes straight from the camera and never goes out to the internet. There is
+live video with sound, and nothing else yet.
 
 ## Security and network
 

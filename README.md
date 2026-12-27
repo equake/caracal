@@ -1,8 +1,8 @@
 # Caracal
 
-Light client for DVRs and NVRs, with XMEye/Sofia (Xiongmai, DVRIP protocol) and
-Dahua/Intelbras (HTTP CGI + RTSP, with partial RPC2 fallback) drivers. **Status:
-early development.**
+Light client for DVRs and NVRs, with XMEye/Sofia (Xiongmai, DVRIP protocol),
+Dahua/Intelbras (HTTP CGI + RTSP, with partial RPC2 fallback) and Arenti/Laxihub
+(ONVIF + RTSP) drivers. **Status: early development.**
 
 Caracal finds devices on the local network, keeps a list of them, shows live video
 with sound, moves cameras that have a motor and reports events such as motion.
@@ -10,15 +10,15 @@ It runs on Linux, macOS, Windows and Android.
 
 ## Capabilities
 
-| Capability | XMEye/Sofia | Dahua/Intelbras |
-|---|---|---|
-| LAN discovery | Yes | Yes |
-| Live video with sound | Yes | Yes |
-| PTZ and presets | Yes | Yes |
-| Events | Yes | Yes; event behavior still needs validation on real devices |
-| Recording playback and download | Yes | Yes, on LAN; real-device validation pending |
-| Device and camera details/settings | Yes | Not implemented yet |
-| Access through the maker's cloud | Experimental (XMEye) | Experimental (Intelbras Cloud, Easy4IP) |
+| Capability | XMEye/Sofia | Dahua/Intelbras | Arenti/Laxihub |
+|---|---|---|---|
+| LAN discovery | Yes | Yes | Not implemented yet |
+| Live video with sound | Yes | Yes | Yes; real-device validation pending |
+| PTZ and presets | Yes | Yes | Not implemented yet |
+| Events | Yes | Yes; event behavior still needs validation on real devices | Not implemented yet |
+| Recording playback and download | Yes | Yes, on LAN; real-device validation pending | Not implemented yet |
+| Device and camera details/settings | Yes | Not implemented yet | Not implemented yet |
+| Access through the maker's cloud | Experimental (XMEye) | Experimental (Intelbras Cloud, Easy4IP) | Not implemented yet |
 
 Manual entry lets you choose a protocol when the build includes more than one
 driver. Discovered devices and QR codes carry the driver that matched them.
@@ -59,6 +59,10 @@ verifying the recorder's identity, so keep these devices on a trusted
 network/VPN. Repeated wrong logins can lock the account. Never expose the
 recorder's service ports to the internet.
 
+Arenti/Laxihub cameras need ONVIF turned on in their own app, with a password for
+it. Neither ONVIF nor RTSP encrypts traffic: never expose ports 8000 and 8554 to
+the internet.
+
 Cloud access is experimental and passes through the maker's servers, which can
 see the unencrypted traffic. Use a strong password and prefer a VPN. See the
 [user guide](docs/user-guide.md#security-and-network) for details.
@@ -67,7 +71,7 @@ see the unencrypted traffic. Use a strong password and prefer a VPN. See the
 
 - [User guide](docs/user-guide.md): using the app, devices, recordings, events, cloud and security.
 - [Development guide](docs/development.md): builds, packaging, tests, simulators and debugging.
-- [Protocol notes](docs/protocols/): XMEye/Sofia and Dahua/Intelbras details.
+- [Protocol notes](docs/protocols/): XMEye/Sofia, Dahua/Intelbras and Arenti/Laxihub details.
 - [Decisions](docs/decisions/README.md): alternatives deliberately left out.
 - [Open issues](https://github.com/equake/caracal/issues): planned work and known tasks.
 - [AGENTS.md](AGENTS.md): workspace architecture and instructions for coding agents.

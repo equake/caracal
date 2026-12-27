@@ -1,0 +1,20 @@
+[package]
+name = "nvr-driver-arenti"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+async-trait.workspace = true
+log.workspace = true
+nvr-device.workspace = true
+nvr-meari.workspace = true
+nvr-onvif.workspace = true
+nvr-rtsp.workspace = true
+tokio.workspace = true
+
+[dev-dependencies]
+nvr-arenti-sim.workspace = true
+tokio = { workspace = true, features = ["test-util"] }

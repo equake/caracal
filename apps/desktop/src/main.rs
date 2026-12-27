@@ -1,8 +1,8 @@
 //! Desktop app.
 //!
 //! Lists the saved devices unless CARACAL_HOST is set. Then CARACAL_PORT, CARACAL_USER
-//! (default admin), CARACAL_PASSWORD and CARACAL_DRIVER (xmeye, the default, or dahua) also
-//! apply, and an optional argument starts with that channel (from 1) enlarged.
+//! (default admin), CARACAL_PASSWORD and CARACAL_DRIVER (xmeye, the default, dahua or arenti)
+//! also apply, and an optional argument starts with that channel (from 1) enlarged.
 
 // Windows: do not open a console next to the window.
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]

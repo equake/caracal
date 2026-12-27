@@ -381,6 +381,13 @@ pub trait Driver: Send + Sync {
         None
     }
 
+    /// Whether that cloud is reached with an account, which has devices of its own, rather
+    /// than with what names one device. The account then stands for a device, with a
+    /// channel for each: its login goes in [`Endpoint::credentials`], and there is no host.
+    fn cloud_by_account(&self) -> bool {
+        false
+    }
+
     async fn connect(&self, endpoint: &Endpoint) -> Result<Arc<dyn Device>>;
 
     /// Searches the local network for a few seconds, reporting each device once, as

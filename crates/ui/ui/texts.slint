@@ -71,6 +71,7 @@ export global Texts {
     public pure function scan-failed(e: string) -> string { @tr("The camera could not be used: {}", e) }
     public pure function scan-no-password() -> string { @tr("The code was read, and has no password. Enter the device's, if it has one.") }
     public pure function address-needed() -> string { @tr("Enter the address of the device.") }
+    public pure function account-needed() -> string { @tr("Type the email of the account.") }
     public pure function cloud-id-needed() -> string { @tr("The cloud number has 8 to 64 letters and digits, as on the device's label.") }
     public pure function device-in-cloud() -> string { @tr("Device in the cloud") }
     public pure function unknown-driver() -> string { @tr("This version of the app does not support this device.") }

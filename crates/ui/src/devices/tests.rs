@@ -357,6 +357,33 @@ impl Driver for FakeDriver {
     }
 }
 
+/// One whose cloud wants an account.
+struct AccountDriver;
+
+#[async_trait::async_trait]
+impl Driver for AccountDriver {
+    fn id(&self) -> &'static str {
+        "account"
+    }
+
+    fn name(&self) -> &'static str {
+        "Account brand"
+    }
+
+    fn cloud(&self) -> Option<&'static str> {
+        Some("Account")
+    }
+
+    fn cloud_by_account(&self) -> bool {
+        true
+    }
+
+    async fn connect(&self, endpoint: &Endpoint) -> Result<Arc<dyn Device>, Error> {
+        assert_eq!((endpoint.host.as_str(), endpoint.cloud.is_some()), ("", true));
+        FakeDriver.connect(endpoint).await
+    }
+}
+
 /// A second protocol, to test choosing one for manually entered devices.
 struct OtherDriver;
 
@@ -1373,6 +1400,7 @@ fn manages_devices() {
         scenario(&rt, dir.path()).await;
         views(&rt, &dir.path().join("views")).await;
         chooses_protocol(&rt).await;
+        logs_in_to_an_account(&rt).await;
         rt.shutdown_background();
         slint::quit_event_loop().unwrap();
     })
@@ -1408,4 +1436,34 @@ async fn chooses_protocol(rt: &tokio::runtime::Runtime) {
     let saved = std::fs::read_to_string(&file).unwrap();
     assert!(saved.contains("\"driver\": \"other\""), "{saved}");
     assert!(!saved.contains("\"use_cloud\": true"), "{saved}");
+}
+
+async fn logs_in_to_an_account(rt: &tokio::runtime::Runtime) {
+    let dir = tempfile::tempdir().unwrap();
+    let file = dir.path().join("devices.json");
+    let vault = Arc::new(FakeVault::default());
+    let w =
+        start_with_drivers(rt, &file, &vault, vec![Arc::new(FakeDriver), Arc::new(AccountDriver)]);
+    assert_eq!(w.get_driver_accounts().iter().collect::<Vec<_>>(), [false, true]);
+    w.invoke_add();
+    w.invoke_choose_driver("account".into());
+    let form = Form {
+        // Typed before choosing the account.
+        host: "10.0.0.9".into(),
+        username: "".into(),
+        password: "right".into(),
+        password_edited: true,
+        use_cloud: true,
+        ..w.get_form()
+    };
+    w.set_form(form.clone());
+    w.invoke_save(true);
+    until("asks for the email", || !w.get_message().is_empty()).await;
+    assert_eq!(w.get_page(), Page::Form);
+    w.set_form(Form { username: "me@example.com".into(), ..form });
+    w.invoke_save(true);
+    until("viewer", || w.get_page() == Page::Viewer).await;
+    let saved = std::fs::read_to_string(&file).unwrap();
+    assert!(saved.contains("\"cloud\": \"me@example.com\"") && !saved.contains("right"), "{saved}");
+    assert!(!saved.contains("10.0.0.9"), "{saved}");
 }

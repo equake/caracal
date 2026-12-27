@@ -70,6 +70,22 @@ For Android it uses the NDK of `ANDROID_HOME`, or of `.deps/android/sdk`.
 
 ## Simulators and sample media
 
+A fake Arenti/Laxihub camera, with ONVIF on port 8000 and RTSP on 8554, for the user
+`admin` with the password `secret`. The clip has to be H.264 with access unit
+delimiters:
+
+```sh
+cargo run -p nvr-arenti-sim -- crates/media/tests/data/red.h264
+```
+
+`--http-login`, `--one-stream` and `--no-onvif` make it as other cameras may be. To see
+what a real one tells, without changing anything in it:
+
+```sh
+read -rs CARACAL_PASSWORD && export CARACAL_PASSWORD
+cargo run -p nvr-onvif --example probe -- 192.168.1.50
+```
+
 Like the XMEye simulator, the Dahua simulator requires real Annex-B main and sub
 clips (`<main clip> <sub clip> [channels] [fps]`, or `--main-clip`/`--sub-clip`
 and `--channels`/`--fps`). `scripts/make-samples.sh` generates `samples/` (the

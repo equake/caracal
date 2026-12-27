@@ -413,12 +413,44 @@ component FormPage inherits Rectangle {
     }
 }
 
+// The label of a check box does not wrap, and would widen the form past the window.
+component CloudChoice inherits HorizontalLayout {
+    in property <bool> enabled;
+    in property <string> text;
+    in-out property <bool> checked;
+    callback toggled;
+    spacing: 4px;
+    CheckBox {
+        enabled: root.enabled;
+        checked <=> root.checked;
+        accessible-label: root.text;
+        toggled => { root.toggled(); }
+    }
+    Text {
+        text: root.text;
+        color: root.enabled ? Palette.foreground : Theme.text-soft;
+        wrap: word-wrap;
+        vertical-alignment: center;
+        horizontal-stretch: 1;
+        TouchArea {
+            enabled: root.enabled;
+            mouse-cursor: pointer;
+            clicked => {
+                root.checked = !root.checked;
+                root.toggled();
+            }
+        }
+    }
+}
+
 component DeviceForm inherits FormPage {
     in-out property <Form> form;
     in property <[string]> driver-ids;
     in property <[string]> driver-labels;
     // The name of the maker's cloud, or empty if the driver does not reach it.
     in property <[string]> driver-clouds;
+    // Whether it is reached with an account, in place of an address.
+    in property <[bool]> driver-accounts;
     in-out property <int> driver-choice;
     callback choose-driver(string);
     in property <[FoundEntry]> found;
@@ -429,9 +461,12 @@ component DeviceForm inherits FormPage {
     callback scan;
     property <string> maker-cloud: root.driver-clouds[root.driver-choice];
     property <bool> by-cloud: root.form.use-cloud && root.maker-cloud != "";
+    property <bool> wants-account: root.driver-accounts[root.driver-choice];
+    property <bool> by-account: root.by-cloud && root.wants-account;
     title: root.form.id == "" ? @tr("New device") : @tr("Edit device");
     saved: root.form.id != "";
-    valid: root.form.host != "" || (root.by-cloud && root.form.cloud != "");
+    valid: root.by-account ? root.form.username != ""
+        : root.form.host != "" || (root.by-cloud && root.form.cloud != "");
     save-text: @tr("Save and connect");
     remove-question: @tr("Remove it and its password?");
 
@@ -483,7 +518,28 @@ component DeviceForm inherits FormPage {
             selected => { root.choose-driver(root.driver-ids[self.current-index]); }
         }
     }
-    host-edit := LineEdit {
+    if root.maker-cloud != "" && root.wants-account: VerticalLayout {
+        spacing: 6px;
+        CloudChoice {
+            enabled: !root.busy;
+            checked <=> root.form.use-cloud;
+            text: @tr("With the {} account, over the internet, instead of an address (experimental)", root.maker-cloud);
+            // The usual user of a device is not that of an account.
+            toggled => {
+                if (self.checked && root.form.username == "admin") {
+                    root.form.username = "";
+                } else if (!self.checked && root.form.username == "") {
+                    root.form.username = "admin";
+                }
+            }
+        }
+        if root.by-account: Text {
+            text: @tr("Shows every camera of the account. The video goes over the internet, also at home. The app of the cameras may be logged out: to avoid it, use a second account and share the cameras with it.");
+            color: Theme.text-soft;
+            wrap: word-wrap;
+        }
+    }
+    if !root.by-account: LineEdit {
         placeholder-text: root.by-cloud ? @tr("Address on the local network (optional)") : @tr("Address, or address:port");
         enabled: !root.busy;
         text <=> root.form.host;
@@ -496,7 +552,7 @@ component DeviceForm inherits FormPage {
         accepted => { username-edit.focus(); }
     }
     username-edit := LineEdit {
-        placeholder-text: @tr("User");
+        placeholder-text: root.by-account ? @tr("Email of the account") : @tr("User");
         enabled: !root.busy;
         text <=> root.form.username;
         accepted => { password-edit.focus(); }
@@ -510,27 +566,12 @@ component DeviceForm inherits FormPage {
         edited => { root.form.password-edited = true; }
         accepted => { if (root.valid) { root.save(true); } }
     }
-    // The label of a check box does not wrap, and would widen the form past the window.
-    if root.maker-cloud != "": HorizontalLayout {
-        spacing: 4px;
-        CheckBox {
-            enabled: !root.busy;
-            checked <=> root.form.use-cloud;
-        }
-        Text {
-            text: @tr("Also through the {} cloud, away from the local network (experimental)", root.maker-cloud);
-            color: root.busy ? Theme.text-soft : Palette.foreground;
-            wrap: word-wrap;
-            vertical-alignment: center;
-            horizontal-stretch: 1;
-            TouchArea {
-                enabled: !root.busy;
-                mouse-cursor: pointer;
-                clicked => { root.form.use-cloud = !root.form.use-cloud; }
-            }
-        }
+    if root.maker-cloud != "" && !root.wants-account: CloudChoice {
+        enabled: !root.busy;
+        checked <=> root.form.use-cloud;
+        text: @tr("Also through the {} cloud, away from the local network (experimental)", root.maker-cloud);
     }
-    if root.by-cloud: VerticalLayout {
+    if root.by-cloud && !root.wants-account: VerticalLayout {
         spacing: 6px;
         LineEdit {
             placeholder-text: @tr("Cloud number (the serial number)");
@@ -721,6 +762,7 @@ export component Main inherits Window {
     in property <[string]> driver-labels;
     // The name of the maker's cloud, or empty if the driver does not reach it.
     in property <[string]> driver-clouds;
+    in property <[bool]> driver-accounts;
     in-out property <int> driver-choice;
     callback choose-driver(string);
     // Devices on the local network, for the form of a new device.
@@ -1024,6 +1066,7 @@ export component Main inherits Window {
                 driver-ids: root.driver-ids;
                 driver-labels: root.driver-labels;
                 driver-clouds: root.driver-clouds;
+                driver-accounts: root.driver-accounts;
                 driver-choice <=> root.driver-choice;
                 choose-driver(id) => { root.choose-driver(id); }
                 message: root.message;

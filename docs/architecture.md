@@ -15,11 +15,13 @@ one.
  │           └── crates/device    the contract: what any recorder may do
  └── crates/drivers               the list of drivers
      ├── crates/driver-xmeye      the contract, over crates/dvrip and crates/xmcloud
-     └── crates/driver-dahua      the contract, over crates/dahua, crates/ibcloud and crates/dhcloud
+     ├── crates/driver-dahua      the contract, over crates/dahua, crates/ibcloud and crates/dhcloud
+     └── crates/driver-arenti     the contract, over crates/onvif
 ```
 
 `crates/rtsp` holds the RTSP client, HTTP/RTSP authentication, RTP depacketizers
-and tunnels shared by the drivers that speak RTSP.
+and tunnels shared by the drivers that speak RTSP. `crates/onvif` knows no brand
+either: another driver may use it.
 
 The two branches only meet in the apps. The interface gets drivers as
 `Arc<dyn Driver>` and never learns which they are.
