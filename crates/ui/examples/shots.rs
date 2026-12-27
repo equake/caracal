@@ -12,12 +12,13 @@ use slint::{
 };
 
 const SIZES: [(u32, u32); 4] = [(1280, 720), (1024, 768), (400, 850), (850, 400)];
-const SCENES: [&str; 17] = [
+const SCENES: [&str; 18] = [
     "devices",
     "views",
     "view-form",
     "view",
     "form",
+    "account-form",
     "grid",
     "enlarged",
     "many",
@@ -92,6 +93,7 @@ fn tile(i: usize) -> Tile {
         video: if i == 7 { Image::default() } else { picture(i as u32) },
         // One that is not as wide as its picture.
         ratio: if i == 4 { 4.0 / 3.0 } else { 0.0 },
+        by_cloud: i == 1,
     }
 }
 
@@ -206,6 +208,26 @@ fn recordings(w: &Main) {
 fn scene(w: &Main, name: &str) {
     devices(w);
     match name {
+        "account-form" => {
+            w.set_page(Page::Form);
+            w.set_driver_ids(model(["arenti".into()]));
+            w.set_driver_labels(model(["Arenti / Laxihub".into(), "Other".into()]));
+            w.set_driver_clouds(model(["Arenti".into(), "".into()]));
+            w.set_driver_accounts(model([true, false]));
+            w.set_driver_choice(0);
+            w.set_form(Form {
+                id: "a".into(),
+                name: "Garage".into(),
+                host: "192.168.0.31".into(),
+                username: "admin".into(),
+                has_password: true,
+                use_cloud: true,
+                cloud: "me@example.com".into(),
+                has_account_password: true,
+                country: "BR".into(),
+                ..Default::default()
+            });
+        }
         "form" => {
             w.set_page(Page::Form);
             w.set_form(Form { username: "admin".into(), ..Default::default() });

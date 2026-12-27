@@ -997,8 +997,32 @@ msgstr "Digite o e-mail da conta."
 msgid "Email of the account"
 msgstr "E-mail da conta"
 
-msgid "With the {} account, over the internet, instead of an address (experimental)"
-msgstr "Com a conta {}, pela internet, em vez de um endereço (experimental)"
+msgid "Type the country of the account in two letters, such as BR."
+msgstr "Digite o país da conta em duas letras, como BR."
 
-msgid "Shows every camera of the account. The video goes over the internet, also at home. The app of the cameras may be logged out: to avoid it, use a second account and share the cameras with it."
-msgstr "Mostra todas as câmeras da conta. O vídeo passa pela internet, também em casa. O app das câmeras pode ser desconectado: para evitar isso, use uma segunda conta e compartilhe as câmeras com ela."
+msgid "Also with the {} account, away from the local network (experimental)"
+msgstr "Também com a conta {}, fora da rede local (experimental)"
+
+msgid "Password of the account"
+msgstr "Senha da conta"
+
+msgid "Password of the account (unchanged)"
+msgstr "Senha da conta (sem alteração)"
+
+msgid "Country of the account, in two letters, such as BR"
+msgstr "País da conta, em duas letras, como BR"
+
+msgid "Name of this camera in the account, if there are others"
+msgstr "Nome desta câmera na conta, se houver outras"
+
+msgid "With no address, it shows every camera of the account, and the video goes over the internet, also at home."
+msgstr "Sem endereço, mostra todas as câmeras da conta, e o vídeo passa pela internet, também em casa."
+
+msgid "The video only goes over the internet while the camera does not answer at its address."
+msgstr "O vídeo só passa pela internet enquanto a câmera não responde no endereço dela."
+
+msgid "The app of the cameras may be logged out: to avoid it, use a second account and share the cameras with it."
+msgstr "O app das câmeras pode ser desconectado: para evitar isso, use uma segunda conta e compartilhe as câmeras com ela."
+
+msgid "{} · cloud"
+msgstr "{} · nuvem"

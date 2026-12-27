@@ -28,7 +28,8 @@ before changing code.
 | `crates/dahua` | Dahua/Intelbras protocols: HTTP CGI, discovery, RPC2 |
 | `crates/driver-dahua` | `device` on top of `dahua` |
 | `crates/onvif` | ONVIF: streams of a camera, its identity and discovery, for any brand |
-| `crates/driver-arenti` | Arenti/Laxihub: `device` on top of `onvif` and `rtsp` |
+| `crates/meari` | Meari cloud: the cameras of an Arenti account, from anywhere |
+| `crates/driver-arenti` | Arenti/Laxihub: `device` on top of `onvif` and `rtsp`, and of `meari` away from home |
 | `crates/rtsp` | RTSP client, Digest/Basic authentication, RTP depacketizers and tunnels shared by RTSP drivers |
 | `crates/drivers` | The list of every driver: the only place that names them all |
 | `crates/xmcloud` | XMEye cloud: a device by its serial number, from anywhere |

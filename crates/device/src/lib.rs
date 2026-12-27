@@ -181,6 +181,12 @@ pub struct DeviceInfo {
 pub trait MediaStream: Send {
     /// `None` when the device ended the stream.
     async fn next(&mut self) -> Result<Option<MediaPacket>>;
+
+    /// Whether the last packet came by the maker's cloud, and so over the internet. May change
+    /// along the way.
+    fn by_cloud(&self) -> bool {
+        false
+    }
 }
 
 #[async_trait]
@@ -313,10 +319,28 @@ impl std::fmt::Debug for Credentials {
     }
 }
 
+/// The login in a maker's cloud, which is not that of any device.
+#[derive(Clone, Default, PartialEq, Eq)]
+pub struct Account {
+    pub credentials: Credentials,
+    /// Where it was made, as in `BR`. Empty if it was never asked.
+    pub country: String,
+    /// Which of its cameras the device is, by the name it has there. May be empty if the
+    /// account has no other.
+    pub camera: String,
+}
+
+// Keeps the login and the names of cameras out of logs.
+impl std::fmt::Debug for Account {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Account").field("country", &self.country).finish_non_exhaustive()
+    }
+}
+
 #[derive(Clone, Default)]
 pub struct Endpoint {
     /// On the local network, or anywhere it can be reached. May be empty when the device
-    /// has `cloud`.
+    /// has `cloud` or `account`.
     pub host: String,
     /// `None` uses the driver's default port.
     pub port: Option<u16>,
@@ -327,6 +351,9 @@ pub struct Endpoint {
     /// The cloud to take, as last told by [`DeviceInfo::cloud_via`], when a driver has
     /// more than one; `None` leaves the choice to the driver.
     pub cloud_via: Option<String>,
+    /// For drivers with [`Driver::cloud_by_account`], in place of `cloud`: used when `host`
+    /// does not answer. With no host it stands for a device, with a channel for each camera.
+    pub account: Option<Account>,
 }
 
 // Keeps the cloud id out of logs: with it and a weak password, anyone could get in.
@@ -337,6 +364,7 @@ impl std::fmt::Debug for Endpoint {
             .field("port", &self.port)
             .field("cloud", &self.cloud.as_ref().map(|_| "…"))
             .field("cloud_via", &self.cloud_via)
+            .field("account", &self.account)
             .finish_non_exhaustive()
     }
 }
@@ -382,8 +410,7 @@ pub trait Driver: Send + Sync {
     }
 
     /// Whether that cloud is reached with an account, which has devices of its own, rather
-    /// than with what names one device. The account then stands for a device, with a
-    /// channel for each: its login goes in [`Endpoint::credentials`], and there is no host.
+    /// than with what names one device: see [`Endpoint::account`].
     fn cloud_by_account(&self) -> bool {
         false
     }

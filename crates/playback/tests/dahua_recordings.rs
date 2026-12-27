@@ -33,6 +33,7 @@ async fn device() -> Arc<dyn Device> {
         credentials: Credentials { username: "admin".into(), password: "secret".into() },
         cloud: None,
         cloud_via: None,
+        account: None,
     };
     DahuaDriver::default().connect(&endpoint).await.unwrap()
 }

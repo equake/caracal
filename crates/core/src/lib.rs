@@ -32,7 +32,7 @@ pub use clock::local;
 pub use day::{Day, day_start};
 pub use draft::{Draft, Missing};
 pub use feed::{Feed, feed};
-pub use hub::{Hub, Link, Search};
+pub use hub::{Hub, Link, Passwords, Search, account_key};
 pub use layout::{Layout, page};
 pub use names::media_name;
 pub use password::weak_password;

@@ -16,7 +16,7 @@ one.
  └── crates/drivers               the list of drivers
      ├── crates/driver-xmeye      the contract, over crates/dvrip and crates/xmcloud
      ├── crates/driver-dahua      the contract, over crates/dahua, crates/ibcloud and crates/dhcloud
-     └── crates/driver-arenti     the contract, over crates/onvif
+     └── crates/driver-arenti     the contract, over crates/onvif, crates/rtsp and crates/meari
 ```
 
 `crates/rtsp` holds the RTSP client, HTTP/RTSP authentication, RTP depacketizers

@@ -2,10 +2,14 @@
 //! and RTSP brings them. Both have to be turned on in the app of the camera, which is also
 //! where their password is chosen.
 //!
-//! Nothing of that goes out to the internet. An account, given in place of an address, has
-//! its cameras reached from anywhere. See `docs/protocols/arenti.md`.
+//! Nothing of that goes out to the internet. With an account as well, a camera is reached
+//! from anywhere, but only while its address does not answer: see [`ways`]. An account alone
+//! has all of its cameras. See `docs/protocols/arenti.md`.
 
+#[cfg(not(target_os = "ios"))]
 mod cloud;
+#[cfg(not(target_os = "ios"))]
+mod ways;
 
 use std::sync::Arc;
 
@@ -21,10 +25,16 @@ const USER: &str = "admin";
 const USUAL_PATH: &str = "/Streaming/Channels/101";
 
 pub struct ArentiDriver {
+    ports: Ports,
+    #[cfg(not(target_os = "ios"))]
+    accounts: Arc<cloud::Accounts>,
+}
+
+#[derive(Clone)]
+struct Ports {
     /// Where to look for ONVIF when no port is given.
     onvif: Vec<u16>,
     rtsp: u16,
-    accounts: cloud::Accounts,
 }
 
 impl Default for ArentiDriver {
@@ -36,9 +46,15 @@ impl Default for ArentiDriver {
 impl ArentiDriver {
     /// For cameras on other ports than the usual ones.
     pub fn on_ports(onvif: Vec<u16>, rtsp: u16) -> Self {
-        Self { onvif, rtsp, accounts: cloud::Accounts::default() }
+        Self {
+            ports: Ports { onvif, rtsp },
+            #[cfg(not(target_os = "ios"))]
+            accounts: Arc::default(),
+        }
     }
+}
 
+impl Ports {
     async fn streams(&self, endpoint: &dev::Endpoint) -> dev::Result<Streams> {
         let host = endpoint.host.trim();
         let login = credentials(endpoint);
@@ -113,41 +129,50 @@ impl dev::Driver for ArentiDriver {
     }
 
     fn cloud(&self) -> Option<&'static str> {
-        Some("Arenti")
+        cfg!(not(target_os = "ios")).then_some("Arenti")
     }
 
     fn cloud_by_account(&self) -> bool {
-        true
+        self.cloud().is_some()
     }
 
     async fn connect(&self, endpoint: &dev::Endpoint) -> dev::Result<Arc<dyn dev::Device>> {
         // With an address the internet is never used.
-        if endpoint.host.trim().is_empty() {
-            if endpoint.cloud.is_some() {
-                return self.accounts.connect(&endpoint.credentials).await;
+        let home = Home { ports: self.ports.clone(), endpoint: endpoint.clone() };
+        match (&endpoint.account, endpoint.host.trim().is_empty()) {
+            (None, true) => Err(dev::Error::Protocol("the device address is empty".into())),
+            (None, false) => {
+                let streams = home.streams().await?;
+                Ok(Arc::new(Camera { info: info(streams.model.clone(), ""), home, streams }))
             }
-            return Err(dev::Error::Protocol("the device address is empty".into()));
+            #[cfg(target_os = "ios")]
+            (Some(_), _) => Err(dev::Error::Unsupported),
+            #[cfg(not(target_os = "ios"))]
+            (Some(account), true) => Ok(Arc::new(self.accounts.connect(account).await?)),
+            #[cfg(not(target_os = "ios"))]
+            (Some(account), false) => {
+                let away = ways::OfAccount::new(self.accounts.clone(), account.clone());
+                Ok(Arc::new(ways::Camera::connect(home, away, &account.camera).await?))
+            }
         }
-        let streams = self.streams(endpoint).await?;
-        let channel = dev::Channel {
-            id: dev::ChannelId(0),
-            name: "CH1".into(),
-            model: streams.model.clone(),
-            // Some say they have no motor when they do, so the user is asked.
-            moves: None,
-            presets: vec![],
-        };
-        Ok(Arc::new(Camera {
-            info: dev::DeviceInfo {
-                model: streams.model.clone().unwrap_or_else(|| self.name().into()),
-                channels: vec![channel],
-                cloud_id: None,
-                cloud_via: None,
-            },
-            host: endpoint.host.trim().into(),
-            credentials: credentials(endpoint),
-            streams,
-        }))
+    }
+}
+
+/// Of a single camera, with the name it goes by, if any.
+fn info(model: Option<String>, name: &str) -> dev::DeviceInfo {
+    let channel = dev::Channel {
+        id: dev::ChannelId(0),
+        name: if name.is_empty() { "CH1" } else { name }.into(),
+        model: model.clone(),
+        // Some say they have no motor when they do, so the user is asked.
+        moves: None,
+        presets: vec![],
+    };
+    dev::DeviceInfo {
+        model: model.unwrap_or_else(|| "Arenti / Laxihub".into()),
+        channels: vec![channel],
+        cloud_id: None,
+        cloud_via: None,
     }
 }
 
@@ -157,6 +182,7 @@ struct At {
     path: String,
 }
 
+#[derive(Clone)]
 struct Streams {
     model: Option<String>,
     main: At,
@@ -177,10 +203,31 @@ fn choose(profiles: &[Profile]) -> Option<(&Profile, &Profile)> {
     Some((*usable.first()?, *usable.last()?))
 }
 
+/// A camera at its address.
+struct Home {
+    ports: Ports,
+    endpoint: dev::Endpoint,
+}
+
+impl Home {
+    async fn streams(&self) -> dev::Result<Streams> {
+        self.ports.streams(&self.endpoint).await
+    }
+
+    async fn open(&self, streams: &Streams, stream: dev::StreamKind) -> dev::Result<Stream> {
+        let at = match stream {
+            dev::StreamKind::Main => &streams.main,
+            dev::StreamKind::Sub => &streams.sub,
+        };
+        let (host, login) = (self.endpoint.host.trim(), credentials(&self.endpoint));
+        Ok(Stream(rtsp::connect(host, at.port, &at.path, login).await.map_err(convert)?))
+    }
+}
+
+/// One that has no other way.
 struct Camera {
     info: dev::DeviceInfo,
-    host: String,
-    credentials: Credentials,
+    home: Home,
     streams: Streams,
 }
 
@@ -204,12 +251,7 @@ impl dev::Live for Camera {
         if channel.0 != 0 {
             return Err(dev::Error::NoCamera);
         }
-        let at = match stream {
-            dev::StreamKind::Main => &self.streams.main,
-            dev::StreamKind::Sub => &self.streams.sub,
-        };
-        let session = rtsp::connect(&self.host, at.port, &at.path, self.credentials.clone()).await;
-        Ok(Box::new(Stream(session.map_err(convert)?)))
+        Ok(Box::new(self.home.open(&self.streams, stream).await?))
     }
 }
 

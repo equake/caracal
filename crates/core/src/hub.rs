@@ -3,7 +3,7 @@
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex, MutexGuard};
 
-use nvr_device::{Device, Driver, Endpoint, Error, Found, QrDevice};
+use nvr_device::{Account, Credentials, Device, Driver, Endpoint, Error, Found, QrDevice};
 use tokio::runtime::Handle;
 use tokio::task::JoinSet;
 
@@ -11,6 +11,20 @@ use crate::{SavedDevice, Secrets};
 
 /// How to connect to a device.
 pub type Link = (Arc<dyn Driver>, Endpoint);
+
+/// What a device needs to be reached.
+#[derive(Clone, Default, PartialEq, Eq)]
+pub struct Passwords {
+    /// Empty if the device has no address of its own, only an account.
+    pub device: String,
+    /// Of the account in the maker's cloud, if it is reached with one.
+    pub account: Option<String>,
+}
+
+/// Where the vault has the password of the account of a device.
+pub fn account_key(id: &str) -> String {
+    format!("{id}-account")
+}
 
 /// Its work runs on the runtime, so what it returns may be awaited anywhere, such as in the
 /// event loop of a window.
@@ -64,9 +78,57 @@ impl Hub {
 
     /// Without asking anything: `Auth` if the password of the device is not known.
     pub async fn link(&self, device: &SavedDevice) -> Result<Link, Error> {
+        if self.driver(&device.driver).is_none() {
+            return Err(Error::Unsupported);
+        }
+        let passwords = self.passwords(device).await.ok().flatten().ok_or(Error::Auth)?;
+        self.reach(device, passwords)
+    }
+
+    /// How to connect with these.
+    pub fn reach(&self, device: &SavedDevice, passwords: Passwords) -> Result<Link, Error> {
         let driver = self.driver(&device.driver).ok_or(Error::Unsupported)?.clone();
-        let password = self.password(&device.id).await.ok().flatten().ok_or(Error::Auth)?;
-        Ok((driver, device.endpoint(password)))
+        let mut endpoint = device.endpoint(passwords.device);
+        if let Some(password) = passwords.account.filter(|_| self.by_account(device)) {
+            endpoint.account = Some(Account {
+                credentials: Credentials {
+                    username: endpoint.cloud.take().unwrap_or_default(),
+                    password,
+                },
+                country: device.cloud_country.clone(),
+                camera: device.cloud_camera.clone(),
+            });
+        }
+        Ok((driver, endpoint))
+    }
+
+    /// Whether it is reached, also or only, with an account.
+    pub fn by_account(&self, device: &SavedDevice) -> bool {
+        device.use_cloud && self.driver(&device.driver).is_some_and(|d| d.cloud_by_account())
+    }
+
+    /// All that the device needs, or `None` if any is not known.
+    pub async fn passwords(&self, device: &SavedDevice) -> Result<Option<Passwords>, String> {
+        let account = match self.by_account(device) {
+            true => match self.account_password(device).await? {
+                Some(password) => Some(password),
+                None => return Ok(None),
+            },
+            false => None,
+        };
+        if account.is_some() && device.host.is_empty() {
+            return Ok(Some(Passwords { device: String::new(), account }));
+        }
+        let own = self.password(&device.id).await?;
+        Ok(own.map(|device| Passwords { device, account }))
+    }
+
+    /// Whether or not it is in use.
+    pub async fn account_password(&self, device: &SavedDevice) -> Result<Option<String>, String> {
+        let known = self.password(&account_key(&device.id)).await?;
+        // At first, with no address, it was kept as that of the device.
+        let old = device.host.is_empty() && device.cloud.as_ref() == Some(&device.username);
+        if known.is_none() && old { self.password(&device.id).await } else { Ok(known) }
     }
 
     /// `None` if there is none, and an error if the vault does not tell.
@@ -86,10 +148,13 @@ impl Hub {
         self.vault(move |v| v.set(&id, &password)).await
     }
 
+    /// Also that of its account.
     pub async fn forget_password(&self, id: &str) -> Result<(), String> {
-        self.typed().remove(id);
-        let id = id.to_owned();
-        self.vault(move |v| v.delete(&id)).await
+        let both = [id.to_owned(), account_key(id)];
+        for id in &both {
+            self.typed().remove(id);
+        }
+        self.vault(move |v| both.iter().map(|id| v.delete(id)).fold(Ok(()), Result::and)).await
     }
 
     /// The system may ask the user to unlock the vault, which blocks.
@@ -203,6 +268,80 @@ mod tests {
         assert!(matches!(hub.link(&device).await, Err(Error::Auth)), "forgotten");
         let other = SavedDevice { driver: "gone".into(), ..device };
         assert!(matches!(hub.link(&other).await, Err(Error::Unsupported)));
+    }
+
+    /// One whose cloud wants an account.
+    struct Clouded;
+
+    #[async_trait]
+    impl Driver for Clouded {
+        fn id(&self) -> &'static str {
+            "clouded"
+        }
+        fn name(&self) -> &'static str {
+            "Clouded"
+        }
+        fn cloud_by_account(&self) -> bool {
+            true
+        }
+        async fn connect(&self, _: &Endpoint) -> Result<Arc<dyn Device>, Error> {
+            Err(Error::Unsupported)
+        }
+    }
+
+    struct Empty;
+
+    impl Secrets for Empty {
+        fn get(&self, _: &str) -> Result<Option<String>, String> {
+            Ok(None)
+        }
+        fn set(&self, _: &str, _: &str) -> Result<(), String> {
+            Ok(())
+        }
+        fn delete(&self, _: &str) -> Result<(), String> {
+            Ok(())
+        }
+    }
+
+    #[tokio::test]
+    async fn an_account_has_a_password_of_its_own() {
+        let hub = Hub::new(Handle::current(), vec![Arc::new(Clouded)], Arc::new(Empty));
+        let _ = hub.set_password("1", "camera".into()).await;
+        let _ = hub.set_password(&account_key("1"), "account".into()).await;
+        let device = SavedDevice {
+            id: "1".into(),
+            driver: "clouded".into(),
+            host: "10.0.0.2".into(),
+            username: "admin".into(),
+            cloud: Some("me@example.com".into()),
+            use_cloud: true,
+            cloud_country: "BR".into(),
+            cloud_camera: "Garage".into(),
+            ..SavedDevice::default()
+        };
+        let (_, endpoint) = hub.link(&device).await.unwrap();
+        assert_eq!(endpoint.credentials.password, "camera");
+        assert_eq!((endpoint.credentials.username.as_str(), endpoint.cloud), ("admin", None));
+        let account = endpoint.account.unwrap();
+        assert_eq!(account.credentials.username, "me@example.com");
+        assert_eq!(account.credentials.password, "account");
+        assert_eq!((&*account.country, &*account.camera), ("BR", "Garage"));
+
+        let near = SavedDevice { use_cloud: false, ..device.clone() };
+        let (_, endpoint) = hub.link(&near).await.unwrap();
+        assert!(endpoint.account.is_none() && endpoint.cloud.is_none());
+
+        // Saved before the two were apart.
+        let _ = hub.set_password("2", "old".into()).await;
+        let old = SavedDevice {
+            id: "2".into(),
+            host: String::new(),
+            username: "me@example.com".into(),
+            ..device
+        };
+        let (_, endpoint) = hub.link(&old).await.unwrap();
+        assert_eq!(endpoint.credentials.password, "");
+        assert_eq!(endpoint.account.unwrap().credentials.password, "old");
     }
 
     #[tokio::test]

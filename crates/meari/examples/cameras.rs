@@ -3,7 +3,7 @@
 //!
 //! ```sh
 //! read -r CARACAL_USER && read -rs CARACAL_PASSWORD && export CARACAL_USER CARACAL_PASSWORD
-//! cargo run -p nvr-meari --example probe -- BR 55
+//! cargo run -p nvr-meari --example cameras -- BR 55
 //! ```
 //!
 //! The country and its telephone prefix are those the account was made with. Prints neither

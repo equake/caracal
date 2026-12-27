@@ -67,6 +67,7 @@ fn start(host: String) -> Result<Start> {
             },
             cloud: var("CARACAL_SERIAL").ok(),
             cloud_via: None,
+            account: None,
         },
         focus: std::env::args().nth(1).map(|n| channel(n).context("channel number")).transpose()?,
     })

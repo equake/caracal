@@ -37,3 +37,17 @@ is enlarged.
 Knowing which camera is in each channel, by its serial number or address, would
 solve it. This is postponed, not refused: it is still to find out what recorders
 tell about the cameras of their channels.
+
+## Accounts and app keys of a maker's cloud
+
+Clouds that want an account of the maker and the keys of its app were left out before: they
+depend on what the maker may change or block, and the keys end up in this repository.
+
+Arenti and Laxihub are an exception. Their cameras have no other way in from outside than a VPN,
+which does not serve everyone, and the cloud has no access by serial number alone. So:
+
+- it is off unless the user turns it on, and marked as experimental;
+- the address of the camera always comes first, and the cloud is not contacted while it answers;
+- the relay of the maker is the last resort, after a direct way;
+- the keys are those that tell which app it is, the same in every copy of it. They open nothing
+  without the account of the user.

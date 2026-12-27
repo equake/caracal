@@ -379,7 +379,17 @@ impl Driver for AccountDriver {
     }
 
     async fn connect(&self, endpoint: &Endpoint) -> Result<Arc<dyn Device>, Error> {
-        assert_eq!((endpoint.host.as_str(), endpoint.cloud.is_some()), ("", true));
+        assert!(endpoint.cloud.is_none());
+        let account = endpoint.account.clone().expect("only used with one");
+        assert_eq!(account.credentials.username, "me@example.com");
+        assert_eq!(account.credentials.password, "right");
+        if endpoint.host.is_empty() {
+            assert_eq!(endpoint.credentials.password, "", "not for anyone");
+            return FakeDriver
+                .connect(&Endpoint { credentials: account.credentials, ..endpoint.clone() })
+                .await;
+        }
+        assert_eq!((&*account.country, &*account.camera), ("BR", "Garage"));
         FakeDriver.connect(endpoint).await
     }
 }
@@ -1448,11 +1458,9 @@ async fn logs_in_to_an_account(rt: &tokio::runtime::Runtime) {
     w.invoke_add();
     w.invoke_choose_driver("account".into());
     let form = Form {
-        // Typed before choosing the account.
-        host: "10.0.0.9".into(),
-        username: "".into(),
-        password: "right".into(),
-        password_edited: true,
+        account_password: "right".into(),
+        account_password_edited: true,
+        country: "br".into(),
         use_cloud: true,
         ..w.get_form()
     };
@@ -1460,10 +1468,67 @@ async fn logs_in_to_an_account(rt: &tokio::runtime::Runtime) {
     w.invoke_save(true);
     until("asks for the email", || !w.get_message().is_empty()).await;
     assert_eq!(w.get_page(), Page::Form);
-    w.set_form(Form { username: "me@example.com".into(), ..form });
+    w.set_form(Form { cloud: "me@example.com".into(), ..form });
     w.invoke_save(true);
     until("viewer", || w.get_page() == Page::Viewer).await;
-    let saved = std::fs::read_to_string(&file).unwrap();
-    assert!(saved.contains("\"cloud\": \"me@example.com\"") && !saved.contains("right"), "{saved}");
-    assert!(!saved.contains("10.0.0.9"), "{saved}");
+    let saved = || std::fs::read_to_string(&file).unwrap();
+    let id = w.get_devices().row_data(0).unwrap().id;
+    assert!(saved().contains("\"cloud\": \"me@example.com\"") && !saved().contains("right"));
+    assert_eq!(*vault.entries.lock().unwrap(), [(account_key(&id), "right".into())].into());
+
+    // As the first ones were saved: with the account as the user, and its password as that of
+    // the device.
+    w.invoke_leave();
+    drop(w);
+    std::fs::write(
+        &file,
+        saved().replace("\"username\": \"admin\"", "\"username\": \"me@example.com\""),
+    )
+    .unwrap();
+    *vault.entries.lock().unwrap() = [(id.to_string(), "right".into())].into();
+    let w =
+        start_with_drivers(rt, &file, &vault, vec![Arc::new(FakeDriver), Arc::new(AccountDriver)]);
+    w.invoke_open(id.clone());
+    until("viewer", || w.get_page() == Page::Viewer).await;
+    w.invoke_leave();
+
+    // With an address too, which has a login of its own.
+    w.invoke_edit(id.clone());
+    until("form", || w.get_page() == Page::Form).await;
+    let form = w.get_form();
+    assert_eq!((form.username.as_str(), form.cloud.as_str()), ("admin", "me@example.com"));
+    assert!(form.has_account_password && !form.has_password);
+    w.set_form(Form {
+        host: "10.0.0.9".into(),
+        camera: "Garage".into(),
+        password: "wrong".into(),
+        password_edited: true,
+        ..form
+    });
+    w.invoke_save(true);
+    until("refused", || !w.get_message().is_empty()).await;
+    let both = |own: &str| {
+        HashMap::from([(id.to_string(), own.to_owned()), (account_key(&id), "right".into())])
+    };
+    assert_eq!(*vault.entries.lock().unwrap(), both("wrong"));
+    w.set_form(Form { password: "right".into(), ..w.get_form() });
+    w.invoke_save(true);
+    until("viewer", || w.get_page() == Page::Viewer).await;
+    assert_eq!(*vault.entries.lock().unwrap(), both("right"));
+    assert!(saved().contains("10.0.0.9") && !saved().contains("right"), "{}", saved());
+    w.invoke_leave();
+
+    // Nothing typed changes nothing.
+    w.invoke_edit(id.clone());
+    until("form", || w.get_page() == Page::Form).await;
+    assert!(w.get_form().has_password && w.get_form().has_account_password);
+    w.invoke_save(true);
+    until("viewer", || w.get_page() == Page::Viewer).await;
+    assert_eq!(*vault.entries.lock().unwrap(), both("right"));
+    w.invoke_leave();
+
+    w.invoke_edit(id);
+    until("form", || w.get_page() == Page::Form).await;
+    w.invoke_remove();
+    until("forgotten", || vault.entries.lock().unwrap().is_empty()).await;
 }

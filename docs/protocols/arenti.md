@@ -1,10 +1,11 @@
 # Arenti / Laxihub (ONVIF + RTSP)
 
-Local access to the mains-powered cameras of Arenti and Laxihub, which are made by
+Access to the mains-powered cameras of Arenti and Laxihub, which are made by
 Meari: `crates/onvif` (protocol), `crates/driver-arenti` (driver) and
-`tools/arenti-sim` (fake camera), over the RTSP client in `crates/rtsp`.
+`tools/arenti-sim` (fake camera), over the RTSP client in `crates/rtsp`. Away from the local
+network they are reached by the [Meari cloud](meari-cloud.md).
 
-**Not validated on real hardware by this project yet.** What follows comes from
+**Local access was not validated on real hardware by this project yet.** What follows comes from
 manuals and from logs of others, listed under References.
 
 ## What is known
@@ -34,7 +35,23 @@ M4-TY was reported to have RTSP, and an M1-TY not to.
 4. Without ONVIF, tries the stream in the manual on port 8554. **Never after a refused
    password**, which could lock the camera.
 
-Nothing goes out to the internet.
+Nothing of this goes out to the internet.
+
+## With an account too
+
+`crates/driver-arenti/src/ways.rs` joins both ways, for one camera:
+
+- The address comes first. While it answers, there is **no connection to the cloud**, not even
+  the login. A test counts them.
+- A refused ONVIF password is an error. It does not lead to the cloud.
+- With no answer in 3 s, the camera is taken from the account by its name. Its streams then try
+  the address every 20 s. When it brings a keyframe, the same stream goes on from there and the
+  cloud is left.
+- That try first opens a connection and sends nothing. The login goes only to something that
+  answers. If that is not the camera, the next try is 5 minutes later, and none follows a refused
+  login: away from home, another device may have the same address.
+- The two passwords are apart in the vault: that of ONVIF under the id of the device, and that of
+  the account under the id followed by `-account`.
 
 ## Not known yet
 

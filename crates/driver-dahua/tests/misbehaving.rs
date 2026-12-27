@@ -57,6 +57,7 @@ async fn a_wrong_password_is_sent_once() {
         credentials: nvr_device::Credentials { username: "admin".into(), password: "wrong".into() },
         cloud: None,
         cloud_via: None,
+        account: None,
     };
     let result = DahuaDriver::new().connect(&endpoint).await;
     assert!(matches!(result, Err(nvr_device::Error::Auth)));
@@ -77,6 +78,7 @@ fn with_cloud(port: u16) -> nvr_device::Endpoint {
         credentials: nvr_device::Credentials { username: "admin".into(), password: "wrong".into() },
         cloud: Some("no-such-number".into()),
         cloud_via: None,
+        account: None,
     }
 }
 

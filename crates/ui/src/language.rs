@@ -24,6 +24,19 @@ fn system() -> String {
     if cfg!(test) { String::new() } else { sys_locale::get_locale().unwrap_or_default() }
 }
 
+/// Of the system, in two letters, or empty if it does not tell.
+pub fn region() -> String {
+    region_of(&system())
+}
+
+/// Of a locale such as `pt-BR` or `pt_BR.UTF-8`.
+fn region_of(locale: &str) -> String {
+    let locale = locale.split(['.', '@']).next().unwrap_or_default();
+    let mut parts = locale.split(['-', '_']).skip(1);
+    let two = |p: &&str| p.len() == 2 && p.chars().all(|c| c.is_ascii_alphabetic());
+    parts.find(two).unwrap_or_default().to_ascii_uppercase()
+}
+
 /// Position in the list of choices, where the first is the system's.
 pub fn position(language: Option<&str>) -> i32 {
     CHOICES.iter().position(|c| Some(*c) == language).map_or(0, |i| i as i32 + 1)
@@ -70,6 +83,12 @@ mod tests {
     fn after(text: &str, marker: &str) -> BTreeSet<String> {
         let quoted = |rest: &str| rest.split('"').next().unwrap_or_default().to_owned();
         text.split(marker).skip(1).map(quoted).filter(|t| !t.is_empty()).collect()
+    }
+
+    #[test]
+    fn regions() {
+        let all = ["pt-BR", "pt_BR.UTF-8", "zh-Hans-CN", "ca_ES@valencia", "en", "C.UTF-8", ""];
+        assert_eq!(all.map(super::region_of), ["BR", "BR", "CN", "ES", "", "", ""]);
     }
 
     #[test]

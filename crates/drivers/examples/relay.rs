@@ -42,6 +42,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         },
         cloud: None,
         cloud_via: None,
+        account: None,
     };
     let device = driver.connect(&endpoint).await?;
     println!("{}, on {}", device.info().model, listener.local_addr()?);
@@ -60,6 +61,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             // Nobody may be watching.
             Feed::Packet(MediaPacket::Video(picture)) => drop(pictures.send(picture)),
             Feed::Packet(MediaPacket::Audio(_)) => {}
+            Feed::ByCloud(by_cloud) => println!("by the cloud: {by_cloud}"),
             Feed::Retrying(problem) => println!("again soon: {problem:?}"),
             Feed::Failed(problem) => println!("{problem:?}"),
         }

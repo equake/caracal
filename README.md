@@ -18,7 +18,7 @@ It runs on Linux, macOS, Windows and Android.
 | Events | Yes | Yes; event behavior still needs validation on real devices | Not implemented yet |
 | Recording playback and download | Yes | Yes, on LAN; real-device validation pending | Not implemented yet |
 | Device and camera details/settings | Yes | Not implemented yet | Not implemented yet |
-| Access through the maker's cloud | Experimental (XMEye) | Experimental (Intelbras Cloud, Easy4IP) | Not implemented yet |
+| Access through the maker's cloud | Experimental (XMEye) | Experimental (Intelbras Cloud, Easy4IP) | Experimental (Arenti account); direct to the camera when possible |
 
 Manual entry lets you choose a protocol when the build includes more than one
 driver. Discovered devices and QR codes carry the driver that matched them.
@@ -61,9 +61,11 @@ recorder's service ports to the internet.
 
 Arenti/Laxihub cameras need ONVIF turned on in their own app, with a password for
 it. Neither ONVIF nor RTSP encrypts traffic: never expose ports 8000 and 8554 to
-the internet.
+the internet. Away from home they can be reached with an Arenti account, whose
+password is in the vault too. While a camera answers at its address, nothing is
+sent to the cloud.
 
-Cloud access is experimental and passes through the maker's servers, which can
+Cloud access is experimental and may pass through the maker's servers, which can
 see the unencrypted traffic. Use a strong password and prefer a VPN. See the
 [user guide](docs/user-guide.md#security-and-network) for details.
 

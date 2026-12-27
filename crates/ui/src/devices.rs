@@ -7,7 +7,7 @@ use std::sync::Arc;
 
 use nvr_core::{
     Appearance, Camera, CameraSetup, Diagonals, Draft, Hub, Layout, Link, Missing, Models,
-    Platform, Registry, SavedDevice, SavedView, join_port, weak_password,
+    Passwords, Platform, Registry, SavedDevice, SavedView, account_key, join_port, weak_password,
 };
 use nvr_device::{Changed, Device, Driver, Endpoint, Error, Found};
 use nvr_playback::Downloads;
@@ -640,37 +640,49 @@ impl Devices {
         window.set_message("".into());
         window.set_busy_id(device.id.as_str().into());
         window.set_busy(true);
-        let password = match self.still(epoch, self.hub.password(&device.id).await)? {
-            Ok(Some(password)) => password,
+        let passwords = match self.still(epoch, self.hub.passwords(&device).await)? {
+            Ok(Some(passwords)) => passwords,
             Ok(None) => {
+                let stored = self.still(epoch, self.stored(&device).await)?;
                 let message = window.global::<Texts>().invoke_password_needed();
-                self.show_form(&window, form(&device, false), &message);
+                self.show_form(&window, form(&device, stored.unwrap_or_default()), &message);
                 return None;
             }
             Err(e) => {
                 let message = window.global::<Texts>().invoke_password_without_vault(e.into());
-                self.show_form(&window, form(&device, false), &message);
+                self.show_form(&window, form(&device, Stored::default()), &message);
                 return None;
             }
         };
-        self.connect_saved(&window, device, password, epoch).await
+        self.connect_saved(&window, device, passwords, epoch).await
+    }
+
+    async fn stored(&self, device: &SavedDevice) -> Result<Stored, String> {
+        // With only an account, what may be there is not of the device.
+        let only_account = device.host.is_empty() && self.hub.by_account(device);
+        let own = !only_account && self.hub.password(&device.id).await?.is_some();
+        Ok(Stored { own, account: self.hub.account_password(device).await?.is_some() })
     }
 
     async fn edit(self: Rc<Self>, device: SavedDevice, epoch: u64) -> Option<()> {
-        let stored = self.still(epoch, self.hub.password(&device.id).await)?;
+        let stored = self.still(epoch, self.stored(&device).await)?;
         let window = self.window.upgrade()?;
-        let (has_password, message) = match stored {
-            Ok(password) => (password.is_some(), SharedString::new()),
-            // Assume there is one: an untouched field must not overwrite it.
-            Err(e) => (true, window.global::<Texts>().invoke_vault_unavailable(e.into())),
+        let (stored, message) = match stored {
+            Ok(stored) => (stored, SharedString::new()),
+            // Assume there are some: an untouched field must not overwrite them.
+            Err(e) => (
+                Stored { own: true, account: true },
+                window.global::<Texts>().invoke_vault_unavailable(e.into()),
+            ),
         };
-        self.show_form(&window, form(&device, has_password), &message);
+        self.show_form(&window, form(&device, stored), &message);
         Some(())
     }
 
     async fn save(self: Rc<Self>, connect: bool, epoch: u64) -> Option<()> {
         let window = self.window.upgrade()?;
         let form = window.get_form();
+        let old = self.find(&form.id);
         let device = match self.store(&form, &window.global::<Texts>()) {
             Ok(device) => device,
             Err(e) => {
@@ -683,34 +695,64 @@ impl Devices {
         self.refresh_list(&window);
         window.set_message("".into());
 
-        // Nothing stored and nothing typed means a device without a password.
+        let by_account = self.hub.by_account(&device);
+        window.set_busy(true);
         let mut warning = SharedString::new();
-        let password = if form.password_edited || !form.has_password {
-            let password = String::from(form.password);
-            window.set_busy(true);
-            let kept = self.hub.set_password(&device.id, password.clone()).await;
+        let mut passwords = Passwords::default();
+        // That of the account first, as it may still be where that of the device goes.
+        if by_account {
+            let typed = (form.account_password_edited || !form.has_account_password)
+                .then(|| form.account_password.to_string());
+            let known = match typed {
+                Some(typed) => Ok(Some(typed)),
+                None => self.hub.account_password(old.as_ref().unwrap_or(&device)).await,
+            };
+            let known = self.still(epoch, known)?;
+            passwords.account = Some(self.known(&window, known, connect)?);
+            if let Some(password) = passwords.account.clone().filter(|p| !p.is_empty()) {
+                let kept = self.hub.set_password(&account_key(&device.id), password).await;
+                if let Err(e) = self.still(epoch, kept)? {
+                    warning = window.global::<Texts>().invoke_password_not_kept(e.into());
+                }
+            }
+        }
+        let only_account = by_account && device.host.is_empty();
+        // Nothing stored and nothing typed means a device without a password.
+        if !only_account && (form.password_edited || !form.has_password) {
+            passwords.device = form.password.to_string();
+            let kept = self.hub.set_password(&device.id, passwords.device.clone()).await;
             if let Err(e) = self.still(epoch, kept)? {
                 warning = window.global::<Texts>().invoke_password_not_kept(e.into());
             }
-            password
-        } else {
-            match self.still(epoch, self.hub.password(&device.id).await)? {
-                Ok(password) => password.unwrap_or_default(),
-                Err(_) if !connect => String::new(),
-                Err(e) => {
-                    let message = window.global::<Texts>().invoke_password_without_vault(e.into());
-                    self.fail(&window, &message);
-                    return None;
-                }
-            }
-        };
+        } else if !only_account {
+            let known = self.still(epoch, self.hub.password(&device.id).await)?;
+            passwords.device = self.known(&window, known, connect)?;
+        }
         if connect {
-            return self.connect_saved(&window, device, password, epoch).await;
+            return self.connect_saved(&window, device, passwords, epoch).await;
         }
         window.set_busy(false);
         window.set_message(warning);
         self.show_list(&window);
         Some(())
+    }
+
+    /// What the vault told. `None` if it did not and there is no going on without it.
+    fn known(
+        &self,
+        window: &Main,
+        told: Result<Option<String>, String>,
+        needed: bool,
+    ) -> Option<String> {
+        match told {
+            Ok(password) => Some(password.unwrap_or_default()),
+            Err(_) if !needed => Some(String::new()),
+            Err(e) => {
+                let message = window.global::<Texts>().invoke_password_without_vault(e.into());
+                self.fail(window, &message);
+                None
+            }
+        }
     }
 
     fn store(&self, form: &Form, texts: &Texts) -> Result<SavedDevice, String> {
@@ -734,10 +776,13 @@ impl Devices {
             cloud: form.cloud.to_string(),
             use_cloud: form.use_cloud && reaches_cloud,
             by_account,
+            country: form.country.to_string(),
+            camera: form.camera.to_string(),
         };
         let mut device = draft.check(old).map_err(|missing| match missing {
             Missing::CloudId => texts.invoke_cloud_id_needed(),
             Missing::Account => texts.invoke_account_needed(),
+            Missing::Country => texts.invoke_country_needed(),
             Missing::Address => texts.invoke_address_needed(),
         })?;
         if device.name.is_empty() {
@@ -778,21 +823,29 @@ impl Devices {
         self: &Rc<Self>,
         window: &Main,
         device: SavedDevice,
-        password: String,
+        passwords: Passwords,
         epoch: u64,
     ) -> Option<()> {
-        let Some(driver) = self.hub.driver(&device.driver).cloned() else {
+        window.set_busy(true);
+        let guard = match &passwords.account {
+            Some(account) if device.host.is_empty() => account,
+            _ => &passwords.device,
+        };
+        window.set_weak_password(weak_password(guard));
+        let Ok(link) = self.hub.reach(&device, passwords) else {
             self.fail(window, &window.global::<Texts>().invoke_unknown_driver());
             return None;
         };
-        window.set_busy(true);
-        window.set_weak_password(weak_password(&password));
-        match self.connect((driver, device.endpoint(password)), epoch).await? {
+        match self.connect(link, epoch).await? {
             Ok(connected) => {
                 self.show_device(window, connected, Some(&device.id), &device.name, None);
             }
             Err(e @ Error::Auth) if window.get_page() == Page::Devices => {
-                self.show_form(window, form(&device, true), &e.to_string());
+                self.show_form(
+                    window,
+                    form(&device, Stored { own: true, account: true }),
+                    &e.to_string(),
+                );
             }
             Err(e) => self.fail(window, &language::problem(&window.global::<Texts>(), &e)),
         }
@@ -855,6 +908,10 @@ impl Devices {
                 .or_else(|| self.hub.drivers().first().map(|d| d.id().to_owned()))
                 .unwrap_or_default();
             form.driver = driver.into();
+        }
+        // A guess, for a new one.
+        if form.id.is_empty() && form.country.is_empty() {
+            form.country = language::region().into();
         }
         let choice =
             self.hub.drivers().iter().position(|d| d.id() == form.driver.as_str()).unwrap_or(0)
@@ -924,14 +981,27 @@ fn with_id(
     }
 }
 
-fn form(device: &SavedDevice, has_password: bool) -> Form {
+/// Which passwords of a device are known.
+#[derive(Clone, Copy, Default)]
+struct Stored {
+    own: bool,
+    account: bool,
+}
+
+fn form(device: &SavedDevice, stored: Stored) -> Form {
+    // Saved when that of the account was the only user.
+    let only_account = device.host.is_empty() && device.cloud.as_ref() == Some(&device.username);
+    let username = if only_account { DEFAULT_USER } else { &device.username };
     Form {
         id: device.id.as_str().into(),
         driver: device.driver.as_str().into(),
         name: device.name.as_str().into(),
         host: join_port(&device.host, device.port).into(),
-        username: device.username.as_str().into(),
-        has_password,
+        username: username.into(),
+        has_password: stored.own,
+        has_account_password: stored.account,
+        country: device.cloud_country.as_str().into(),
+        camera: device.cloud_camera.as_str().into(),
         use_cloud: device.use_cloud,
         cloud: device.cloud.as_deref().unwrap_or_default().into(),
         ..Default::default()

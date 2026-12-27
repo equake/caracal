@@ -192,12 +192,15 @@ and add its name to `crates/ui/ui/settings.slint` and
 
 ## Through the cloud
 
-Cloud access is experimental, for XMEye/Sofia and for Dahua/Intelbras devices.
+Cloud access is experimental, for XMEye/Sofia and for Dahua/Intelbras devices, and
+with an account for [Arenti and Laxihub cameras](#arenti-and-laxihub-cameras).
+
+While live pictures come this way, *cloud* shows beside the name of the camera.
 
 In the form of a device, *Also through the XMEye cloud* or *Also through the
 Intelbras Cloud / Easy4IP cloud* takes its cloud number, which is the serial
 number on its label; connecting once on the local network fills it in. No
-account and no key of the maker's app are needed in any of them. When the
+account and no key of the maker's app are needed in these. When the
 address does not answer, the app then asks the maker's servers where the device
 is, by that number alone.
 
@@ -238,7 +241,11 @@ Lorran), [homebridge-intelbras-cloud](https://github.com/italofialho/homebridge-
 ## Arenti and Laxihub cameras
 
 Only those that stay plugged in: battery cameras and doorbells do not offer what the
-app needs. Not tested with a real camera yet.
+app needs.
+
+### At home
+
+Not tested with a real camera yet.
 
 1. In the Arenti or Laxihub app, open the settings of the camera, then *Advanced
    Features > Onvif settings*. Turn it on and choose a password.
@@ -249,6 +256,34 @@ app needs. Not tested with a real camera yet.
 
 The video comes straight from the camera and never goes out to the internet. There is
 live video with sound, and nothing else yet.
+
+### Away from home
+
+In the form of the camera, turn on *Also with the Arenti account* and give the email,
+the password and the country of the account. If it has other cameras, give also the
+name this one has in the Arenti app. Each camera is a device of its own; to see them
+together, put them in a view.
+
+- **The address always comes first.** While the camera answers there, the app does not
+  even log in to the account. When it does not, the picture comes by the account, with
+  *cloud* beside the name. The app keeps looking, and goes back to the address by
+  itself, usually in less than half a minute, with no cut in the picture.
+- If the camera refuses the password of ONVIF, the app says so and does not turn to
+  the account.
+- If the address of the camera changes, the app no longer finds it at home and uses the
+  internet: this is why it should be reserved in the router.
+- By the account the app connects straight to the camera whenever it can. Only when that
+  fails does the video go through a server of the maker.
+
+**Use a second account.** Each login ends the one before, so with your main account the
+Arenti app and Caracal would log each other out. Make another in the Arenti app and
+share the cameras with it.
+
+With the address left empty, the device is the account itself, and shows all its
+cameras. The video then goes over the internet also at home.
+
+The login of the account is encrypted, but take the video as if it were not. This way in is not
+official: the maker may change or block it at any time.
 
 ## Security and network
 

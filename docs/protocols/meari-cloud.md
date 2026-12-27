@@ -4,6 +4,9 @@ What `crates/meari` relies on. It is not official: the login, the signaling and 
 [Ha-CloudEdge-Meari](https://github.com/ajeanney/Ha-CloudEdge-Meari) (MIT). What is below was
 measured on two mains-powered Arenti cameras in December 2026, and other models may differ.
 
+Not built for iOS: its TLS needs the tools of Apple, as that of the Dahua driver does. There the
+driver has no cloud.
+
 ## Ways to the camera
 
 - **The direct way comes first, and the relay is the last resort.** The camera is refused by the
@@ -28,4 +31,6 @@ measured on two mains-powered Arenti cameras in December 2026, and other models 
 ## Account
 
 - Each login ends the one before of the same account, also in the official app.
+- The country is asked for, and goes with its telephone prefix (`country.rs`), as the server of the
+  account depends on it. Only Brazil was tried.
 - Error 1017 is a wrong password and 1018 an account that does not exist. Neither is tried again.

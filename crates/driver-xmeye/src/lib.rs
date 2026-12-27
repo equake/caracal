@@ -351,6 +351,7 @@ impl dev::Live for XmeyeDevice {
             }
         }
         let relayed = conn.io().relayed();
+        let by_cloud = matches!(conn.io(), Link::Cloud(_));
         let monitor = match conn.monitor(channel.0, stream).await {
             // Through the cloud's relay, devices send only the smaller stream.
             Err(dvrip::Error::Ret(122)) if relayed && stream == dvrip::StreamType::Main => {
@@ -361,7 +362,8 @@ impl dev::Live for XmeyeDevice {
             other => other,
         }
         .map_err(convert)?;
-        Ok(Box::new(LiveStream { monitor, channel: channel.0, doubtful: self.doubtful.clone() }))
+        let doubtful = self.doubtful.clone();
+        Ok(Box::new(LiveStream { monitor, channel: channel.0, doubtful, by_cloud }))
     }
 }
 
@@ -369,6 +371,7 @@ struct LiveStream {
     monitor: dvrip::Monitor<Link>,
     channel: u16,
     doubtful: Doubtful,
+    by_cloud: bool,
 }
 
 #[async_trait]
@@ -379,6 +382,10 @@ impl dev::MediaStream for LiveStream {
             lock(&self.doubtful).insert(self.channel);
         }
         Ok(frame.map_err(convert)?.map(packet))
+    }
+
+    fn by_cloud(&self) -> bool {
+        self.by_cloud
     }
 }
 

@@ -10,9 +10,8 @@ use tokio::sync::{Mutex, mpsc, watch};
 use tokio::task::JoinHandle;
 use tokio::time::{Instant, MissedTickBehavior, interval, sleep, sleep_until, timeout};
 
-/// Where the account was made, and the telephone prefix.
-// TODO: ask the user, before this goes to anyone elsewhere.
-const COUNTRY: (&str, &str) = ("BR", "55");
+/// Where the accounts that do not tell were made: those saved before it was asked.
+const COUNTRY: &str = "BR";
 const OPENING: Duration = Duration::from_secs(40);
 const CLOSING: Duration = Duration::from_secs(3);
 /// The cameras stop sending about 118 s after the start, with no warning. Another session takes
@@ -35,40 +34,43 @@ const WAITING: usize = 256;
 
 /// The one in use, as each login ends the one before.
 #[derive(Default)]
-pub struct Accounts(Mutex<Option<(dev::Credentials, Arc<Account>)>>);
+pub struct Accounts(Mutex<Option<(dev::Account, Arc<Account>)>>);
 
 impl Accounts {
-    pub async fn connect(&self, login: &dev::Credentials) -> dev::Result<Arc<dyn dev::Device>> {
+    pub async fn connect(&self, login: &dev::Account) -> dev::Result<Cloud> {
         let start = Instant::now();
         let mut last = self.0.lock().await;
         if let Some((known, account)) = &*last
-            && known == login
+            && (&known.credentials, &known.country) == (&login.credentials, &login.country)
         {
             match account.cameras().await {
                 Ok(cameras) => {
                     log::debug!("the same session, in {:.1?}", start.elapsed());
-                    return Ok(Arc::new(Cloud::new(account.clone(), cameras)));
+                    return Ok(Cloud::new(account.clone(), cameras));
                 }
                 Err(e @ (Error::Io(_) | Error::Timeout(_))) => return Err(convert(e)),
                 Err(e) => log::debug!("the session of the account is over: {e}"),
             }
         }
         *last = None;
+        let country = if login.country.is_empty() { COUNTRY } else { &login.country };
+        let prefix = nvr_meari::prefix(country)
+            .ok_or_else(|| dev::Error::Protocol(format!("there is no country {country}")))?;
         let login_there = Login {
-            email: login.username.trim().into(),
-            password: login.password.clone(),
-            country: COUNTRY.0.into(),
-            prefix: COUNTRY.1.into(),
+            email: login.credentials.username.trim().into(),
+            password: login.credentials.password.clone(),
+            country: country.into(),
+            prefix: prefix.into(),
         };
         let account = Arc::new(Account::open(&login_there).await.map_err(convert)?);
         let cameras = account.cameras().await.map_err(convert)?;
         log::debug!("a new session, with {} cameras, in {:.1?}", cameras.len(), start.elapsed());
         *last = Some((login.clone(), account.clone()));
-        Ok(Arc::new(Cloud::new(account, cameras)))
+        Ok(Cloud::new(account, cameras))
     }
 }
 
-struct Cloud {
+pub struct Cloud {
     info: dev::DeviceInfo,
     account: Arc<Account>,
     cameras: Vec<Camera>,
@@ -93,6 +95,27 @@ impl Cloud {
         };
         let sessions = cameras.iter().map(|_| Lock::default()).collect();
         Self { info, account, cameras, sessions }
+    }
+
+    /// The channel of a camera by its name, or of the only one there is.
+    pub fn find(&self, camera: &str) -> dev::Result<dev::ChannelId> {
+        let names = self.cameras.iter().map(|c| c.name.as_str());
+        find(names, camera).map(dev::ChannelId)
+    }
+}
+
+fn find<'a>(names: impl Iterator<Item = &'a str> + Clone, wanted: &str) -> dev::Result<u16> {
+    let same = |name: &str| name.trim().to_lowercase() == wanted.trim().to_lowercase();
+    let mut fitting = names.clone().enumerate().filter(|(_, n)| wanted.is_empty() || same(n));
+    match (fitting.next(), fitting.next()) {
+        (Some((i, _)), None) => Ok(i as u16),
+        (None, _) if wanted.is_empty() => Err(dev::Error::NotInCloud),
+        // The names are shown to the user, who can then type the right one.
+        (found, _) => {
+            let all = names.collect::<Vec<_>>().join(", ");
+            let why = if found.is_some() { "more than one camera" } else { "no such camera" };
+            Err(dev::Error::Protocol(format!("{why} in the account, which has: {all}")))
+        }
     }
 }
 
@@ -505,6 +528,10 @@ impl dev::MediaStream for Stream {
             None => self.1.recv().await.transpose(),
         }
     }
+
+    fn by_cloud(&self) -> bool {
+        true
+    }
 }
 
 fn media(packet: Packet) -> dev::MediaPacket {
@@ -821,6 +848,20 @@ mod tests {
         };
         assert!(matches!(first(&open, 0).await, Err(Error::Refused(_))));
         assert_eq!(count.load(Ordering::Relaxed), 1);
+    }
+
+    #[test]
+    fn finds_a_camera_by_its_name() {
+        let found = |names: &[&str], wanted| find(names.iter().copied(), wanted);
+        assert_eq!(found(&["Garage", "Street "], "street").unwrap(), 1);
+        assert_eq!(found(&["Garage"], "").unwrap(), 0);
+        assert!(matches!(found(&[], ""), Err(dev::Error::NotInCloud)));
+        for (names, wanted) in
+            [(&["Garage", "Street"][..], ""), (&["Garage", "garage"], "Garage"), (&["Garage"], "x")]
+        {
+            let e = found(names, wanted).unwrap_err().to_string();
+            assert!(e.contains("Garage") && !e.contains("\n"), "{e}");
+        }
     }
 
     #[test]

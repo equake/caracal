@@ -17,6 +17,8 @@ const RECHECK_EMPTY: Duration = Duration::from_secs(300);
 #[derive(Debug, Clone)]
 pub enum Feed {
     Packet(MediaPacket),
+    /// Whether what comes from here on comes by the maker's cloud. Not told until it does.
+    ByCloud(bool),
     /// The connection was lost, or not made. After any gap, decoding can only start again
     /// at a key frame.
     Retrying(Problem),
@@ -35,9 +37,10 @@ pub async fn feed(
     mut to: impl FnMut(Feed) -> ControlFlow<()> + Send,
 ) {
     let mut retry = Retry::new();
+    let mut by_cloud = false;
     loop {
         retry.start();
-        let reason = match receive(device, channel, stream, &mut to).await {
+        let reason = match receive(device, channel, stream, &mut by_cloud, &mut to).await {
             Ok(ControlFlow::Break(())) => return,
             Ok(ControlFlow::Continue(())) => Problem::Ended,
             Err(e) if e.is_final() => {
@@ -68,10 +71,17 @@ async fn receive(
     device: &dyn Device,
     channel: ChannelId,
     stream: StreamKind,
+    by_cloud: &mut bool,
     to: &mut (impl FnMut(Feed) -> ControlFlow<()> + Send),
 ) -> Result<ControlFlow<()>> {
     let mut media = device.live().ok_or(Error::Unsupported)?.open(channel, stream).await?;
     while let Some(packet) = media.next().await? {
+        if media.by_cloud() != *by_cloud {
+            *by_cloud = media.by_cloud();
+            if to(Feed::ByCloud(*by_cloud)).is_break() {
+                return Ok(ControlFlow::Break(()));
+            }
+        }
         if to(Feed::Packet(packet)).is_break() {
             return Ok(ControlFlow::Break(()));
         }
@@ -121,6 +131,10 @@ mod tests {
             let codec = AudioCodec::PcmAlaw;
             Ok(Some(MediaPacket::Audio(AudioPacket { codec, sample_rate: 8000, data })))
         }
+        /// Until there are few left.
+        fn by_cloud(&self) -> bool {
+            self.0 >= 100
+        }
     }
 
     async fn followed(answers: Vec<Result<u8>>, most: usize) -> Vec<String> {
@@ -131,6 +145,7 @@ mod tests {
         feed(&fake, ChannelId(0), StreamKind::Main, |fed| {
             all.push(match fed {
                 Feed::Packet(_) => "packet".into(),
+                Feed::ByCloud(by) => format!("cloud {by}"),
                 Feed::Retrying(p) => format!("retrying {p:?}"),
                 Feed::Failed(p) => format!("failed {p:?}"),
             });
@@ -138,6 +153,12 @@ mod tests {
         })
         .await;
         all
+    }
+
+    #[tokio::test]
+    async fn tells_when_it_comes_by_the_cloud() {
+        let all = followed(vec![Ok(102)], 6).await;
+        assert_eq!(all, ["cloud true", "packet", "packet", "cloud false", "packet", "packet"]);
     }
 
     #[tokio::test(start_paused = true)]

@@ -33,8 +33,8 @@ pub struct SavedDevice {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub port: Option<u16>,
     pub username: String,
-    /// What names it in the maker's cloud, such as its serial number: kept once known,
-    /// even if not used.
+    /// What names it in the maker's cloud, such as its serial number, or the account there:
+    /// kept once known, even if not used.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub cloud: Option<String>,
     /// Whether to reach it through the cloud when `host` does not answer.
@@ -44,6 +44,12 @@ pub struct SavedDevice {
     /// time, until the number in `cloud` changes or the device is removed.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub cloud_via: Option<String>,
+    /// Where the account in `cloud` was made, if the cloud wants one, and which of its
+    /// cameras this is.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub cloud_country: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub cloud_camera: String,
     #[serde(default, skip_serializing_if = "Layout::is_default")]
     pub layout: Layout,
     /// As the device told the last time, to choose from without connecting.
@@ -52,7 +58,8 @@ pub struct SavedDevice {
 }
 
 impl SavedDevice {
-    pub fn endpoint(&self, password: String) -> Endpoint {
+    /// Without the account, if there is one: see [`crate::Hub::reach`].
+    pub(crate) fn endpoint(&self, password: String) -> Endpoint {
         Endpoint {
             host: self.host.clone(),
             port: self.port,
@@ -60,6 +67,7 @@ impl SavedDevice {
             // If the user chose to reach it there.
             cloud: self.cloud.clone().filter(|c| self.use_cloud && !c.is_empty()),
             cloud_via: self.cloud_via.clone().filter(|v| !v.is_empty()),
+            account: None,
         }
     }
 }

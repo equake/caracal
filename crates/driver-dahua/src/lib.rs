@@ -616,17 +616,24 @@ impl dev::Live for DahuaDevice {
             .live(self.profile.rtsp_port, &path, credentials)
             .await
             .map_err(convert_rtsp)?;
-        Ok(Box::new(LiveStream(session)))
+        Ok(Box::new(LiveStream { session, by_cloud: self.link.cloud_via().is_some() }))
     }
 }
 
-struct LiveStream(nvr_dahua::rtsp::RtspSession);
+struct LiveStream {
+    session: nvr_dahua::rtsp::RtspSession,
+    by_cloud: bool,
+}
 
 #[async_trait]
 impl dev::MediaStream for LiveStream {
     async fn next(&mut self) -> dev::Result<Option<dev::MediaPacket>> {
-        let packet = self.0.next_packet().await.map_err(convert_rtsp)?;
+        let packet = self.session.next_packet().await.map_err(convert_rtsp)?;
         Ok(packet.map(|packet| media(packet, None)))
+    }
+
+    fn by_cloud(&self) -> bool {
+        self.by_cloud
     }
 }
 
@@ -804,6 +811,7 @@ mod tests {
             credentials: dev::Credentials { username: "admin".into(), password: "secret".into() },
             cloud: None,
             cloud_via: None,
+            account: None,
         };
         let device = DahuaDriver::new().connect_on(&endpoint, link).await.unwrap();
         // What names the device on the maker's cloud is the serial it tells.

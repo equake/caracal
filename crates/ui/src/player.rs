@@ -1206,7 +1206,18 @@ impl Watched {
                 grab(frame);
             }
         }
-        let status = match self.view.state() {
+        let state = self.view.state();
+        let by_cloud = match state {
+            State::Playing { .. } => self.view.by_cloud(),
+            // It shows what the small one last did.
+            State::Connecting => tile.by_cloud,
+            _ => false,
+        };
+        if tile.by_cloud != by_cloud {
+            tile.by_cloud = by_cloud;
+            changed = true;
+        }
+        let status = match state {
             // There is something better to look at.
             State::Connecting if tile.video.size().width > 0 => String::new(),
             State::Connecting => texts.invoke_connecting().into(),
