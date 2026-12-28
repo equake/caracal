@@ -26,8 +26,11 @@ const RENEW: Duration = Duration::from_secs(108);
 const OLD: Duration = Duration::from_secs(90);
 /// Seconds before what was shown last where to go on after a cut: there has to be a keyframe.
 const BACK: i64 = 5;
-/// The camera sends all the time while there is something to play.
+/// For the first picture of a new session.
 const SILENCE: Duration = Duration::from_secs(8);
+/// The camera sends all the time while there is something to play, with gaps of up to 3 s. It
+/// may stop for good when another session searches, and goes on if asked again.
+const QUIET: Duration = Duration::from_secs(4);
 /// This close to the end, in milliseconds, it may be over already.
 const NEAR: i64 = 5_000;
 /// More than this between two pictures, in milliseconds, is not the same recording any more.
@@ -301,7 +304,7 @@ impl dev::MediaStream for Stream {
 /// waits while nobody reads, and ends once dropped.
 struct Playing<S> {
     packets: mpsc::Receiver<Packet>,
-    /// Gives the session back if it still serves, or why it ended.
+    /// Gives the session back if it still serves or went quiet, or why it ended.
     task: Option<JoinHandle<Result<Option<S>, Error>>>,
     /// The second it was asked to start from.
     from: i64,
@@ -315,11 +318,9 @@ impl<S: Source> Playing<S> {
         let task = tokio::spawn(async move {
             card.play(from);
             let why = pump(&mut card, &to, patience).await;
-            if why.is_none() && to.is_closed() {
-                return Ok(Some(card));
-            }
+            let Some(why) = why else { return Ok(Some(card)) };
             close(card).await;
-            why.map_or(Ok(None), Err)
+            Err(why)
         });
         Self { packets, task: Some(task), from, opened }
     }
@@ -361,7 +362,7 @@ async fn pump(
             packet = card.next(patience) => packet,
             () = to.closed() => return None,
         };
-        patience = SILENCE;
+        patience = QUIET;
         match packet {
             Ok(Some(packet)) => room.send(packet),
             Ok(None) => return None,
@@ -377,6 +378,8 @@ struct Position {
     /// What comes was already given, up to the last.
     repeats: bool,
     end: i64,
+    /// When the last keyframe was, and how many pictures were given from it on.
+    keyframe: Option<(u32, u32)>,
 }
 
 enum Step {
@@ -405,6 +408,14 @@ impl Position {
             (self.known, self.last) = (Some((time, from)), last);
         }
         self.repeats = self.last.is_some();
+    }
+
+    /// Pictures a second since the last keyframe, which the camera does not tell.
+    fn rate(&self, now: u32) -> Option<u8> {
+        let (from, count) = self.keyframe?;
+        let took = now.wrapping_sub(from);
+        let rate = (count * 1000 + took / 2).checked_div(took)?;
+        u8::try_from(rate).ok().filter(|r| (1..=60).contains(r))
     }
 
     fn step(&mut self, packet: Packet) -> Step {
@@ -436,7 +447,17 @@ impl Position {
         }
         (self.last, self.repeats) = (Some(time), false);
         let told = keyframe.then(|| dev::time_at(at.div_euclid(1000)));
-        Step::Give(media(packet, told))
+        let mut packet = media(packet, told);
+        if keyframe {
+            if let dev::MediaPacket::Video(video) = &mut packet {
+                video.fps = self.rate(time);
+            }
+            self.keyframe = Some((time, 0));
+        }
+        if let Some((_, count)) = &mut self.keyframe {
+            *count += 1;
+        }
+        Step::Give(packet)
     }
 }
 
@@ -464,7 +485,8 @@ where
 {
     let asked = Instant::now();
     let mut shown = false;
-    let mut position = Position { known: None, last: None, repeats: false, end: to * 1000 };
+    let mut position =
+        Position { known: None, last: None, repeats: false, end: to * 1000, keyframe: None };
     let mut start = from;
     // Sessions in a row that brought nothing.
     let mut useless = 0;
@@ -491,8 +513,8 @@ where
         let patience = if doubt.is_some() { STILL_THERE } else { SILENCE };
         let mut now = Playing::start(card, opened, start, patience);
         let mut met = false;
-        // Why this one ended.
-        let why = loop {
+        // Why this one ended, and the session if it only went quiet.
+        let (why, quiet) = loop {
             // While nobody reads, nothing goes on.
             let Ok(room) = out.reserve().await else {
                 return leave(now, position.known).await;
@@ -503,8 +525,12 @@ where
             };
             let Some(packet) = packet else {
                 break match now.task.take() {
-                    Some(task) => task.await.ok().and_then(Result::err),
-                    None => None,
+                    Some(task) => match task.await {
+                        Ok(Ok(card)) => (None, card),
+                        Ok(Err(e)) => (Some(e), None),
+                        Err(_) => (None, None),
+                    },
+                    None => (None, None),
                 };
             };
             if !met {
@@ -546,6 +572,7 @@ where
                     log::debug!("the recording jumped");
                     position.last = None;
                     position.known = None;
+                    position.keyframe = None;
                     // What came first was left over.
                     let early = doubt.is_some_and(|until| Instant::now() < until);
                     start = if early { now.from } else { at };
@@ -558,12 +585,24 @@ where
                 }
             }
         };
-        let age = now.opened.elapsed();
-        now.end().await;
-        match position.last_at() {
-            Some(last) if why.is_none() && position.end - last < NEAR => break None,
-            Some(last) => start = (last / 1000 - BACK).max(from),
-            None => {}
+        let (opened, age) = (now.opened, now.opened.elapsed());
+        let last = position.last_at();
+        let over = why.is_none() && last.is_some_and(|last| position.end - last < NEAR);
+        if let Some(last) = last {
+            start = (last / 1000 - BACK).max(from);
+        }
+        if let Some(card) = quiet {
+            // Asked again only once, unless it brings something new.
+            if !over && met && useless == 0 && age < RENEW {
+                log::debug!("the camera went quiet after {age:.0?}: asking again");
+                useless += 1;
+                first = Some(Kept { card, opened, played: true, clock: position.known });
+                continue;
+            }
+            close(card).await;
+        }
+        if over {
+            break None;
         }
         useless += 1;
         log::debug!("the recording was cut after {age:.0?}: {why:?}");

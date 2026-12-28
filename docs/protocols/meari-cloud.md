@@ -59,6 +59,10 @@ saw an app do. Nothing in the camera is changed.
 - To jump, `0x131A` is sent again **in the same session**: the first picture took 0.2 to 0.8 s in
   one camera and 0.4 to 1.5 s in the other, against about 2 s for a new session. What was on its
   way from the old place comes first, so all before the answer `0x131B` is left out.
+- **Searching in another session may stop what plays**, with no word of it: once in 8 searches by
+  day and never in 8 by month, on the camera that sends faster. A single search did not in two tries,
+  nor did only having another session. Asked again in the same session, it went on in about a second,
+  so that is done after 4 s with nothing. Pauses of up to 2.7 s are usual there.
 - Live video goes on beside it. A download stops the recording of the same camera that plays, and
   comes in one part.
 - For a camera at its address, only its private address is taken (`Ways::OnlyLocal`): neither the

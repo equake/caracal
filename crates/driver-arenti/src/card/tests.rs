@@ -22,6 +22,8 @@ struct Fake {
     mute: bool,
     /// How many pictures still come from where it was, after another place is asked for.
     leftovers: usize,
+    /// Where it stops sending until asked again, once each.
+    stops: Arc<Lock<Vec<i64>>>,
     sessions: Arc<AtomicU32>,
     closed: Arc<AtomicU32>,
     asked: Arc<Lock<Vec<i64>>>,
@@ -47,6 +49,7 @@ impl Fake {
             clocks: false,
             mute: false,
             leftovers: 0,
+            stops: Arc::default(),
             sessions: Arc::default(),
             closed: Arc::default(),
             asked: Arc::default(),
@@ -113,6 +116,15 @@ impl Source for Session {
             sleep(most).await;
             return Ok(None);
         };
+        let stops = {
+            let mut stops = self.camera.stops.lock().unwrap();
+            stops.first().is_some_and(|stop| at >= *stop).then(|| stops.remove(0)).is_some()
+        };
+        if stops {
+            self.at = None;
+            sleep(most).await;
+            return Ok(None);
+        }
         sleep_until(self.due).await;
         self.due += Duration::from_millis(STEP as u64) / self.camera.speed;
         self.at = Some(at + STEP);
@@ -301,4 +313,34 @@ async fn one_after_the_other() {
     let asked = camera.asked.lock().unwrap().clone();
     assert_eq!(asked.len(), camera.sessions.load(Ordering::Relaxed) as usize, "none ignored");
     assert!(asked.len() >= 2 && asked.is_sorted());
+}
+
+#[tokio::test(start_paused = true)]
+async fn tells_the_rate_from_the_second_keyframe_on() {
+    let camera = Fake::new(50, 1);
+    let (out, mut packets) = mpsc::channel(WAITING);
+    let source = camera.clone();
+    tokio::spawn(async move { reel(|| source.open(), None, (0, 200), &out).await.is_some() });
+    let mut rates = vec![];
+    while let Some(packet) = packets.recv().await {
+        if let dev::MediaPacket::Video(v) = packet.unwrap() {
+            assert!(v.keyframe || v.fps.is_none());
+            rates.extend(v.keyframe.then_some(v.fps));
+        }
+    }
+    // By other sessions too.
+    assert!(camera.sessions.load(Ordering::Relaxed) > 1);
+    assert_eq!((rates.len(), rates[0]), (50, None));
+    assert!(rates[1..].iter().all(|r| *r == Some(10)), "{rates:?}");
+}
+
+#[tokio::test(start_paused = true)]
+async fn asks_again_if_the_camera_goes_quiet() {
+    let camera = Fake::new(118, 9);
+    camera.stops.lock().unwrap().extend([90_300, 250_000]);
+    let (_, all, error) = camera.play(0, 400).await;
+    assert!(error.is_none());
+    assert_eq!(all, whole(0, 400));
+    assert_eq!(camera.sessions.load(Ordering::Relaxed), 1, "the same goes on");
+    assert_eq!(*camera.asked.lock().unwrap(), [0, 85, 244]);
 }
