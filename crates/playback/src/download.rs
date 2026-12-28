@@ -29,6 +29,9 @@ const DEFAULT_FPS: f64 = 25.0;
 const RETRIES: u32 = 3;
 /// Seconds of pictures to wait for sound before the file is started without it.
 const SOUND_WAIT: f64 = 2.0;
+/// Pictures to wait for a device to tell its rate, at most. Some only do in the second key
+/// frame.
+const RATE_WAIT: usize = 250;
 /// Of the times worked out from the rate, away from those of the key frames, before
 /// these win: after a gap, or a wrong rate.
 const DRIFT: f64 = 2.0;
@@ -182,7 +185,8 @@ async fn fetch_piece(
     path: &Path,
     report: Report,
 ) -> nvr_device::Result<Writing> {
-    let plan = Arc::new(Plan::new(&piece, report));
+    let one = device.recordings().is_some_and(|r| r.one_at_a_time(channel));
+    let plan = Arc::new(Plan::new(&piece, if one { 1 } else { PARTS }, report));
     let recording = piece.recording;
     let parts = plan.starts.len();
     let spools: Vec<Partial> = (1..parts).map(|k| Partial(spool_path(path, k))).collect();
@@ -276,10 +280,10 @@ enum Begun {
 }
 
 impl Plan {
-    fn new(piece: &Piece, report: Report) -> Self {
+    fn new(piece: &Piece, most: i64, report: Report) -> Self {
         let (from, end) = (seconds(piece.from), seconds(piece.to));
         let length = (end - from).max(1);
-        let parts = (length / MIN_PART).clamp(1, PARTS);
+        let parts = (length / MIN_PART).clamp(1, most);
         let starts: Vec<i64> = (0..parts).map(|k| from + length * k / parts).collect();
         Self {
             begun: starts.iter().map(|_| watch::Sender::new(Begun::Waiting)).collect(),
@@ -740,22 +744,26 @@ impl Writing {
         }
         self.waiting.push(packet);
         let pictures = self.waiting.iter().filter(|p| matches!(p, MediaPacket::Video(_))).count();
-        if self.sound_rate.is_some() || pictures as f64 >= self.fps() * SOUND_WAIT {
+        let sound = self.sound_rate.is_some()
+            || pictures as f64 >= self.told().unwrap_or(DEFAULT_FPS) * SOUND_WAIT;
+        if sound && self.told().is_some() || pictures >= RATE_WAIT {
             self.begin(path)?;
         }
         Ok(())
     }
 
-    fn fps(&self) -> f64 {
+    /// The rate, by what waits.
+    fn told(&self) -> Option<f64> {
         let told = self.waiting.iter().find_map(|p| match p {
             MediaPacket::Video(v) => v.fps,
             MediaPacket::Audio(_) => None,
         });
-        told.map_or(DEFAULT_FPS, f64::from)
+        told.map(|fps| f64::from(fps).max(1.0))
     }
 
     /// Starts the file with what came so far.
     fn begin(&mut self, path: &Path) -> nvr_device::Result<()> {
+        self.fps = self.told().unwrap_or(self.fps);
         let waiting = std::mem::take(&mut self.waiting);
         let Some(MediaPacket::Video(key)) = waiting.first() else { return Ok(()) };
         let mp4 = Mp4::create(path, key.codec, &key.data, self.sound_rate)
@@ -807,6 +815,47 @@ impl Writing {
         let told = (at - first) as f64;
         if (told - self.clock).abs() > DRIFT {
             self.clock = told.max(self.clock);
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// As from a device that tells its rate only from the second key frame on.
+    #[test]
+    fn goes_on_evenly_whatever_the_rate() {
+        let folder = tempfile::tempdir().unwrap();
+        let data: &[u8] = include_bytes!("../../media/tests/data/red.h264");
+        for rate in [10u32, 15, 25] {
+            let path = folder.path().join(format!("{rate}.mp4"));
+            let mut writing = Writing::new();
+            let mut before: Option<f64> = None;
+            for i in 0..rate * 60 {
+                let keyframe = i % (rate * 4) == 0;
+                let packet = VideoPacket {
+                    codec: VideoCodec::H264,
+                    keyframe,
+                    fps: (keyframe && i > 0).then_some(rate as u8),
+                    at: keyframe.then(|| time_at(1_000_000 + i64::from(i / rate))),
+                    data: data.to_vec().into(),
+                };
+                writing.take(MediaPacket::Video(packet), &path).unwrap();
+                if writing.mp4.is_none() {
+                    continue;
+                }
+                if let Some(before) = before {
+                    let step = (writing.clock - before) * f64::from(rate);
+                    assert!((0.9..1.1).contains(&step), "{rate}: {step} at {i}");
+                } else {
+                    // Those that waited have the right times too.
+                    let expected = f64::from(i + 1) / f64::from(rate);
+                    assert!((writing.clock - expected).abs() < 0.1, "{rate}: {}", writing.clock);
+                }
+                before = Some(writing.clock);
+            }
+            assert!(before.is_some());
         }
     }
 }

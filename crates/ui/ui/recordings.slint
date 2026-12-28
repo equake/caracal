@@ -45,6 +45,8 @@ export global Recordings {
     in property <bool> paused;
     // Times faster than recorded.
     in property <int> speed: 1;
+    // Not if the device sends only as fast as it recorded.
+    in property <bool> can-faster: true;
     // When what is shown was recorded.
     in property <string> clock;
     // The day it belongs to, which may not be the one chosen in the calendar, and where in
@@ -226,7 +228,7 @@ export component RecordingList inherits Rectangle {
                 clip: true;
                 for span in Recordings.spans: Rectangle {
                     x: parent.width * span.from;
-                    width: max(1px, parent.width * (span.to - span.from));
+                    width: max(span.kind == 1 ? 2px : 1px, parent.width * (span.to - span.from));
                     background: Theme.recording(span.kind);
                 }
                 if Recordings.now >= 0: Rectangle {
@@ -456,7 +458,7 @@ component Timeline inherits Rectangle {
         clip: true;
         for span in Recordings.track: Rectangle {
             x: root.place(span.from);
-            width: max(1px, root.width * ((span.to - span.from) / root.span));
+            width: max(span.kind == 1 ? 2px : 1px, root.width * ((span.to - span.from) / root.span));
             visible: span.to >= root.from && span.from <= root.from + root.span;
             background: Theme.recording(span.kind);
         }
@@ -632,12 +634,15 @@ component PaceButtons inherits HorizontalLayout {
     Rectangle {
         width: 48px;
         border-radius: 4px;
-        background: speed-touch.pressed ? Bar.pressed : speed-touch.has-hover ? Bar.raised : transparent;
+        background: speed-touch.pressed ? Bar.pressed : speed-touch.has-hover && Recordings.can-faster ? Bar.raised : transparent;
         accessible-role: button;
         accessible-label: @tr("Speed");
+        accessible-enabled: Recordings.can-faster;
+        opacity: Recordings.can-faster ? 1 : 0.35;
         accessible-value: Recordings.speed + "×";
-        accessible-action-default => { speed-touch.clicked(); }
+        accessible-action-default => { if (Recordings.can-faster) { speed-touch.clicked(); } }
         speed-touch := TouchArea {
+            enabled: Recordings.can-faster;
             clicked => { Recordings.faster(); }
         }
         Text {

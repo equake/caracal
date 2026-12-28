@@ -1,0 +1,19 @@
+[package]
+name = "nvr-onvif"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+base64.workspace = true
+chrono.workspace = true
+if-addrs = "0.16"
+log.workspace = true
+nvr-rtsp.workspace = true
+roxmltree = "0.21"
+sha1.workspace = true
+socket2.workspace = true
+thiserror.workspace = true
+tokio.workspace = true

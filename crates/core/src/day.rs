@@ -1,6 +1,6 @@
 //! What was recorded in a day, as a timeline to move in.
 
-use nvr_device::{DateTime, Recording, RecordingKind, seconds, time_at};
+use nvr_device::{DateTime, EventKind, Moment, Recording, RecordingKind, seconds, time_at};
 
 /// Seconds to see before something happens.
 const BEFORE: i64 = 5;
@@ -8,6 +8,8 @@ const BEFORE: i64 = 5;
 const SAME_MOTION: i64 = 30;
 /// Seconds the recording of an event may take to start.
 const LATE: i64 = 30;
+/// Of a moment in the timeline, from [`BEFORE`] it, as only its start is known.
+const MOMENT: i64 = 30;
 const SECONDS: i64 = 86_400;
 
 /// Midnight.
@@ -27,6 +29,8 @@ pub struct Day {
     start: DateTime,
     /// By when they start.
     files: Vec<Recording>,
+    /// What was noticed apart from the files, from when to when.
+    moments: Vec<(i64, i64)>,
     /// Where each motion starts.
     motions: Vec<i64>,
 }
@@ -37,8 +41,17 @@ pub type Spot = (usize, DateTime);
 impl Day {
     /// `start` is its midnight, and the files come as the device gives them, by time.
     pub fn new(start: DateTime, files: Vec<Recording>) -> Self {
-        let motions = motions(&files);
-        Self { start, files, motions }
+        let motions = motions(&files, &[]);
+        Self { start, files, moments: vec![], motions }
+    }
+
+    /// The same, with what the device noticed in it.
+    pub fn with(mut self, moments: &[Moment]) -> Self {
+        let about_camera = moments.iter().filter(|m| m.kind != EventKind::Storage);
+        let from = about_camera.map(|m| seconds(m.at) - BEFORE);
+        self.moments = from.map(|from| (from, from + MOMENT)).collect();
+        self.motions = motions(&self.files, &self.moments);
+        self
     }
 
     pub fn start(&self) -> DateTime {
@@ -88,12 +101,14 @@ impl Day {
         Some(time_at((seconds(from) + by).min(last).max(first)))
     }
 
-    /// Where each file is, from 0 to 1. One that began the day before starts at 0.
+    /// Where each file is, from 0 to 1, and then what goes over them. One that began the day
+    /// before starts at 0.
     pub fn spans(&self) -> impl Iterator<Item = (f32, f32, RecordingKind)> + '_ {
         let start = seconds(self.start);
-        let place =
-            move |t: DateTime| ((seconds(t) - start) as f32 / SECONDS as f32).clamp(0.0, 1.0);
-        self.files.iter().map(move |f| (place(f.from), place(f.to), f.kind))
+        let place = move |at: i64| ((at - start) as f32 / SECONDS as f32).clamp(0.0, 1.0);
+        let files = self.files.iter().map(|f| (seconds(f.from), seconds(f.to), f.kind));
+        let moments = self.moments.iter().map(|(from, to)| (*from, *to, RecordingKind::Motion));
+        files.chain(moments).map(move |(from, to, kind)| (place(from), place(to), kind))
     }
 
     /// The file recorded at a time.
@@ -149,17 +164,19 @@ fn at(files: &[Recording], time: DateTime) -> Option<Spot> {
     files.iter().position(|f| f.from <= time && time < f.to).map(|i| (i, time))
 }
 
-fn motions(files: &[Recording]) -> Vec<i64> {
+fn motions(files: &[Recording], moments: &[(i64, i64)]) -> Vec<i64> {
+    let files =
+        files.iter().filter(|f| matches!(f.kind, RecordingKind::Motion | RecordingKind::Alarm));
+    let mut all: Vec<_> = files.map(|f| (seconds(f.from), seconds(f.to))).collect();
+    all.extend(moments);
+    all.sort_by_key(|(from, _)| *from);
     let mut starts = vec![];
     let mut end = i64::MIN;
-    for file in
-        files.iter().filter(|f| matches!(f.kind, RecordingKind::Motion | RecordingKind::Alarm))
-    {
-        let from = seconds(file.from);
+    for (from, to) in all {
         if from > end.saturating_add(SAME_MOTION) {
             starts.push(from);
         }
-        end = end.max(seconds(file.to));
+        end = end.max(to);
     }
     starts
 }
@@ -217,6 +234,24 @@ mod tests {
         assert_eq!([to(400, false), to(303, false), to(102, false)], [Some(300), Some(100), None]);
         let (first, last) = day.motion_ends().unwrap();
         assert!((first * 86_400.0 - 100.0).abs() < 0.1 && (last * 86_400.0 - 300.0).abs() < 0.1);
+    }
+
+    #[test]
+    fn moments_in_a_long_file() {
+        let (day, zero) = day(&[(0, 80_000, Other)]);
+        let moment = |at, kind| Moment { at: time_at(zero + at), kind };
+        let day = day.with(&[
+            moment(5000, EventKind::Person),
+            moment(1040, EventKind::Motion),
+            moment(1000, EventKind::Motion),
+            moment(3000, EventKind::Storage),
+        ]);
+        let next = |now| day.motion(time_at(zero + now), true).map(|at| seconds(at) - zero);
+        assert_eq!([next(0), next(995), next(4995)], [Some(995), Some(4995), None]);
+        assert_eq!(day.spans().map(|s| s.2).collect::<Vec<_>>(), [Other, Motion, Motion, Motion]);
+        // Played as one, all the same.
+        assert_eq!(day.queue(0).len(), 1);
+        assert_eq!(day.with(&[]).motion_ends(), None);
     }
 
     #[test]

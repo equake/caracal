@@ -36,6 +36,7 @@ async fn channels_without_a_camera() {
         credentials: Credentials { username: "admin".into(), password: "".into() },
         cloud: None,
         cloud_via: None,
+        account: None,
     };
     let device = XmeyeDriver.connect(&endpoint).await.unwrap();
     let live = device.live().unwrap();

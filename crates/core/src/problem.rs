@@ -27,6 +27,8 @@ pub enum Problem {
     BadText(Fault),
     /// Damaged, or of another kind of device.
     WrongCopy,
+    /// Another recording of the camera is not over.
+    Busy,
     /// It sent nothing to show for a recording.
     NoRecording,
     Other(String),
@@ -43,6 +45,7 @@ impl From<&Error> for Problem {
             Error::NoCamera => Self::NoCamera,
             Error::CameraOffline => Self::CameraOffline,
             Error::Vacant => Self::Vacant,
+            Error::Busy => Self::Busy,
             Error::NotInCloud => Self::NotInCloud,
             Error::Outdated => Self::Outdated,
             Error::Ignored => Self::Ignored,

@@ -17,6 +17,8 @@ export struct Tile {
     video: image,
     // Width over height of the main stream, or 0 if not known yet.
     ratio: float,
+    // Whether the pictures come by the maker's cloud, and so over the internet.
+    by-cloud: bool,
 }
 
 global Proportion {
@@ -324,6 +326,12 @@ component Corners inherits Rectangle {
     }
 }
 
+global TileName {
+    pure public function of(tile: Tile) -> string {
+        return tile.by-cloud ? @tr("{} · cloud", tile.name) : tile.name;
+    }
+}
+
 component TileView inherits Rectangle {
     in property <Tile> tile;
     in property <bool> selected;
@@ -374,7 +382,7 @@ component TileView inherits Rectangle {
         x: 6px;
         y: 6px;
         room: root.width - 12px;
-        text: root.tile.name;
+        text: TileName.of(root.tile);
     }
     if root.tile.alarm != "": AlarmLabel {
         x: 6px;
@@ -556,7 +564,7 @@ component ZoomView inherits Rectangle {
         y: root.button-room ? 8px + ((Shape.wide ? 40px : 52px) - self.height) / 2 : 6px;
         animate x, y { duration: root.pace; easing: ease-out; }
         room: root.width - self.x - 6px;
-        text: root.tile.name + (root.zoom > 1 ? "  " + round(root.zoom * 10) / 10 + "×" : "");
+        text: TileName.of(root.tile) + (root.zoom > 1 ? "  " + round(root.zoom * 10) / 10 + "×" : "");
     }
     if root.tile.alarm != "": AlarmLabel {
         x: caption.x;

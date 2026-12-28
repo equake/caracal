@@ -19,7 +19,7 @@ pub use details::{
     Change, Changed, DateTime, Details, Edit, Fault, Field, Group, Item, Keep, Part, Raw,
     RawChange, Span, Topic, Value, Word,
 };
-pub use recordings::{Recording, RecordingKind, Recordings};
+pub use recordings::{Moment, Recording, RecordingKind, Recordings};
 pub use time::{seconds, time_at, time_of_day};
 
 #[derive(Debug, thiserror::Error)]
@@ -47,6 +47,9 @@ pub enum Error {
     /// The cloud does not know it, or it is not connected to it.
     #[error("The device is not connected to the cloud")]
     NotInCloud,
+    /// It plays one recording at a time, and another is not over.
+    #[error("The camera is already playing a recording")]
+    Busy,
     #[error("It was changed by someone else in the meantime")]
     Outdated,
     #[error("The device accepted the change but did not apply it")]
@@ -66,7 +69,7 @@ impl Error {
     /// Whether asking again cannot help until someone does something about it. With a
     /// wrong password, insisting could even lock the account.
     pub fn is_final(&self) -> bool {
-        matches!(self, Self::Auth | Self::Unsupported | Self::Forbidden | Self::Vacant)
+        matches!(self, Self::Auth | Self::Unsupported | Self::Forbidden | Self::Vacant | Self::Busy)
     }
 }
 
@@ -181,6 +184,12 @@ pub struct DeviceInfo {
 pub trait MediaStream: Send {
     /// `None` when the device ended the stream.
     async fn next(&mut self) -> Result<Option<MediaPacket>>;
+
+    /// Whether the last packet came by the maker's cloud, and so over the internet. May change
+    /// along the way.
+    fn by_cloud(&self) -> bool {
+        false
+    }
 }
 
 #[async_trait]
@@ -313,10 +322,28 @@ impl std::fmt::Debug for Credentials {
     }
 }
 
+/// The login in a maker's cloud, which is not that of any device.
+#[derive(Clone, Default, PartialEq, Eq)]
+pub struct Account {
+    pub credentials: Credentials,
+    /// Where it was made, as in `BR`. Empty if it was never asked.
+    pub country: String,
+    /// Which of its cameras the device is, by the name it has there. May be empty if the
+    /// account has no other.
+    pub camera: String,
+}
+
+// Keeps the login and the names of cameras out of logs.
+impl std::fmt::Debug for Account {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Account").field("country", &self.country).finish_non_exhaustive()
+    }
+}
+
 #[derive(Clone, Default)]
 pub struct Endpoint {
     /// On the local network, or anywhere it can be reached. May be empty when the device
-    /// has `cloud`.
+    /// has `cloud` or `account`.
     pub host: String,
     /// `None` uses the driver's default port.
     pub port: Option<u16>,
@@ -327,6 +354,9 @@ pub struct Endpoint {
     /// The cloud to take, as last told by [`DeviceInfo::cloud_via`], when a driver has
     /// more than one; `None` leaves the choice to the driver.
     pub cloud_via: Option<String>,
+    /// For drivers with [`Driver::cloud_by_account`], in place of `cloud`: used when `host`
+    /// does not answer. With no host it stands for a device, with a channel for each camera.
+    pub account: Option<Account>,
 }
 
 // Keeps the cloud id out of logs: with it and a weak password, anyone could get in.
@@ -337,6 +367,7 @@ impl std::fmt::Debug for Endpoint {
             .field("port", &self.port)
             .field("cloud", &self.cloud.as_ref().map(|_| "…"))
             .field("cloud_via", &self.cloud_via)
+            .field("account", &self.account)
             .finish_non_exhaustive()
     }
 }
@@ -379,6 +410,12 @@ pub trait Driver: Send + Sync {
     /// [`Endpoint::cloud`].
     fn cloud(&self) -> Option<&'static str> {
         None
+    }
+
+    /// Whether that cloud is reached with an account, which has devices of its own, rather
+    /// than with what names one device: see [`Endpoint::account`].
+    fn cloud_by_account(&self) -> bool {
+        false
     }
 
     async fn connect(&self, endpoint: &Endpoint) -> Result<Arc<dyn Device>>;

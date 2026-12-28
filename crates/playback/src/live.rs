@@ -38,6 +38,7 @@ pub(crate) struct Shared {
     pub(crate) latest: Mutex<Option<Frame>>,
     pub(crate) decoded: AtomicU64,
     pub(crate) has_audio: AtomicBool,
+    pub(crate) by_cloud: AtomicBool,
     pub(crate) audio: Mutex<Option<AudioSink>>,
     pub(crate) changed: Box<dyn Fn() + Send + Sync>,
 }
@@ -54,6 +55,7 @@ impl Shared {
             latest: Mutex::new(None),
             decoded: AtomicU64::new(0),
             has_audio: AtomicBool::new(false),
+            by_cloud: AtomicBool::new(false),
             audio: Mutex::new(None),
             changed: Box::new(changed),
         });
@@ -118,6 +120,11 @@ impl LiveView {
         self.shared.has_audio.load(Ordering::Relaxed)
     }
 
+    /// Whether the pictures come by the maker's cloud, and so over the internet.
+    pub fn by_cloud(&self) -> bool {
+        self.shared.by_cloud.load(Ordering::Relaxed)
+    }
+
     /// Where to send the sound. Without it, sound is ignored.
     pub fn set_audio(&self, sink: Option<AudioSink>) {
         *lock(&self.shared.audio) = sink;
@@ -149,6 +156,11 @@ async fn network_loop(
             Feed::Packet(MediaPacket::Video(video)) => video,
             Feed::Packet(MediaPacket::Audio(audio)) => {
                 shared.hear(&audio);
+                return ControlFlow::Continue(());
+            }
+            Feed::ByCloud(by_cloud) => {
+                shared.by_cloud.store(by_cloud, Ordering::Relaxed);
+                (shared.changed)();
                 return ControlFlow::Continue(());
             }
             Feed::Retrying(problem) => {

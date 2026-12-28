@@ -6,8 +6,8 @@ use std::sync::{Arc, Mutex, OnceLock};
 use async_trait::async_trait;
 use nvr_device::{
     Change, Changed, Channel, ChannelId, DateTime, Details, Device, DeviceInfo, Error, Event,
-    EventKind, EventStream, Events, Group, Keep, Live, MediaStream, Ptz, PtzSession, Recording,
-    Recordings, Result, StreamKind,
+    EventKind, EventStream, Events, Group, Keep, Live, MediaStream, Moment, Ptz, PtzSession,
+    Recording, Recordings, Result, StreamKind,
 };
 use tokio::sync::mpsc::{UnboundedReceiver, UnboundedSender, unbounded_channel};
 use tokio::task::JoinSet;
@@ -217,6 +217,24 @@ impl Recordings for VirtualDevice {
     ) -> Result<Box<dyn MediaStream>> {
         let (device, channel) = VirtualDevice::find(self, channel).await?;
         device.recordings().ok_or(Error::Unsupported)?.play(channel, recording, from).await
+    }
+
+    async fn noticed(
+        &self,
+        channel: ChannelId,
+        from: DateTime,
+        to: DateTime,
+    ) -> Result<Vec<Moment>> {
+        let (device, channel) = VirtualDevice::find(self, channel).await?;
+        device.recordings().ok_or(Error::Unsupported)?.noticed(channel, from, to).await
+    }
+
+    fn one_at_a_time(&self, channel: ChannelId) -> bool {
+        let place = self.places.iter().find(|p| p.id == channel).and_then(|p| p.from);
+        place.is_some_and(|(member, channel)| {
+            let device = self.members.get(member).and_then(|m| m.connected());
+            device.and_then(|d| d.recordings()).is_some_and(|r| r.one_at_a_time(channel))
+        })
     }
 }
 

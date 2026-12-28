@@ -18,6 +18,7 @@ async fn main() -> Result<(), Error> {
         },
         cloud: var("CARACAL_SERIAL").ok(),
         cloud_via: None,
+        account: None,
     };
     let device = XmeyeDriver.connect(&endpoint).await?;
     let details = device.details().ok_or(Error::Unsupported)?;

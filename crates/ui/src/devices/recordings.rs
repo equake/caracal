@@ -2,10 +2,13 @@
 
 use std::collections::HashMap;
 use std::rc::Rc;
+use std::sync::Arc;
 
 use chrono::{Datelike, NaiveDate};
 use nvr_core::{Day, day_start};
-use nvr_device::{ChannelId, DateTime, Error, Recording, RecordingKind, time_of_day};
+use nvr_device::{
+    ChannelId, DateTime, Device, Error, Moment, Recording, RecordingKind, time_of_day,
+};
 use nvr_playback::Clip;
 use slint::{ComponentHandle, ModelRc, SharedString, VecModel};
 
@@ -28,6 +31,8 @@ pub(super) struct RecordingState {
     /// device makes room, and asking again costs the device.
     days: HashMap<(ChannelId, i32, u32), Vec<u8>>,
     found: HashMap<(ChannelId, i32, u32, u8), Vec<Recording>>,
+    /// What was noticed in each day, and whether that is all, as the day was over.
+    noticed: HashMap<(ChannelId, DateTime), (bool, Vec<Moment>)>,
     /// Where taps on skip go, and how many there were.
     skipping: Option<(DateTime, u32)>,
     /// The day that plays, which may not be the one shown.
@@ -37,6 +42,12 @@ pub(super) struct RecordingState {
 impl RecordingState {
     pub(super) fn channel(&self) -> Option<ChannelId> {
         self.channel
+    }
+
+    /// With what is known to have been noticed in it.
+    fn day(&self, channel: Option<ChannelId>, start: DateTime, files: Vec<Recording>) -> Day {
+        let moments = channel.and_then(|c| self.noticed.get(&(c, start)));
+        Day::new(start, files).with(moments.map_or(&[], |(_, moments)| moments))
     }
 
     /// Of the day shown.
@@ -125,8 +136,60 @@ impl Devices {
     }
 
     fn day_shown(&self) -> Day {
-        let files = self.recordings.borrow().files.clone();
-        Day::new(self.shown_start(), files)
+        let start = self.shown_start();
+        let state = self.recordings.borrow();
+        state.day(state.channel, start, state.files.clone())
+    }
+
+    /// Asks what was noticed in a day, beside its recordings and without holding them back.
+    fn notice(self: &Rc<Self>, device: Arc<dyn Device>, channel: ChannelId, start: DateTime) {
+        let key = (channel, start);
+        if self.recordings.borrow().noticed.get(&key).is_some_and(|(all, _)| *all) {
+            return;
+        }
+        let today = chrono::Local::now().date_naive();
+        let day = NaiveDate::from_ymd_opt(start.year.into(), start.month.into(), start.day.into());
+        let over = day.is_some_and(|d| d < today);
+        let asked = device.clone();
+        let run = self.hub.run(async move {
+            let end = DateTime { hour: 23, minute: 59, second: 59, ..start };
+            asked.recordings().ok_or(Error::Unsupported)?.noticed(channel, start, end).await
+        });
+        let this = self.clone();
+        self.show(async move {
+            let result = run.await;
+            let Some(window) = this.window.upgrade() else { return };
+            // Another one was opened meanwhile.
+            if !this.player.borrow().device().is_some_and(|d| Arc::ptr_eq(&d, &device)) {
+                return;
+            }
+            match result {
+                Ok(moments) => {
+                    this.recordings.borrow_mut().noticed.insert(key, (over, moments));
+                    this.show_noticed(&window, channel, start);
+                }
+                // The recordings are there without the marks.
+                Err(e) => log::info!("what was noticed in a day: {e}"),
+            }
+        });
+    }
+
+    /// In the timelines of that day.
+    fn show_noticed(&self, window: &Main, channel: ChannelId, start: DateTime) {
+        let recordings = window.global::<Recordings>();
+        let chosen = self.recordings.borrow().channel == Some(channel);
+        if chosen && recordings.get_day() > 0 && self.shown_start() == start {
+            recordings.set_spans(spans(&self.day_shown()));
+        }
+        let enlarged = self.player.borrow().enlarged_channel().map(|c| c.id);
+        let mut state = self.recordings.borrow_mut();
+        let played =
+            state.played.as_ref().filter(|d| enlarged == Some(channel) && d.start() == start);
+        if let Some(files) = played.map(|day| day.files().to_vec()) {
+            let day = state.day(Some(channel), start, files);
+            show_track(&recordings, &day);
+            state.played = Some(day);
+        }
     }
 
     fn shown_start(&self) -> DateTime {
@@ -156,11 +219,8 @@ impl Devices {
         let mut state = self.recordings.borrow_mut();
         state.skipping = None;
         if state.played.as_ref() != Some(&day) {
-            recordings.set_track(spans(&day));
+            show_track(&recordings, &day);
             recordings.set_cutting(false);
-            let (first, last) = day.motion_ends().unwrap_or((-1.0, -1.0));
-            recordings.set_first_motion(first);
-            recordings.set_last_motion(last);
             state.played = Some(day);
         }
         drop(state);
@@ -276,6 +336,7 @@ impl Devices {
             state.asked_event += 1;
             state.asked_event
         };
+        self.notice(device.clone(), id, day);
         let run = self.hub.run(async move {
             let end = DateTime { hour: 23, minute: 59, second: 59, ..day };
             device.recordings().ok_or(Error::Unsupported)?.find(id, day, end).await
@@ -295,7 +356,7 @@ impl Devices {
             let texts = window.global::<Texts>();
             match result {
                 Ok(files) => {
-                    let day = Day::new(day, files);
+                    let day = this.recordings.borrow().day(Some(id), day, files);
                     match day.around(time) {
                         Some(spot) => this.play_day(day, spot, false),
                         None => window.invoke_show_notice(texts.invoke_not_recorded()),
@@ -345,6 +406,7 @@ impl Devices {
                 played: old.played,
                 days: old.days,
                 found: old.found,
+                noticed: old.noticed,
                 ..Default::default()
             };
         }
@@ -465,6 +527,7 @@ impl Devices {
         let today = chrono::Local::now().date_naive();
         let past = NaiveDate::from_ymd_opt(year, month, day.into()).is_some_and(|d| d < today);
         let cached = self.recordings.borrow().found.get(&key).cloned();
+        self.notice(device.clone(), channel, from);
         let run = self.hub.run(async move {
             if let Some(files) = cached {
                 return Ok(files);
@@ -487,8 +550,8 @@ impl Devices {
                 Ok(files) => {
                     let rows: Vec<FileRow> = files.iter().map(|f| row(&texts, f)).collect();
                     recordings.set_files(ModelRc::new(VecModel::from(rows)));
-                    recordings.set_spans(spans(&Day::new(from, files.clone())));
                     this.recordings.borrow_mut().files = files;
+                    recordings.set_spans(spans(&this.day_shown()));
                     let playing = this.playing().map_or(-1, |i| i as i32);
                     window.global::<Recordings>().set_playing(playing);
                 }
@@ -541,6 +604,14 @@ fn size(bytes: u64) -> String {
     } else {
         format!("{} MB", bytes.div_ceil(MB))
     }
+}
+
+/// The timeline of the day that plays.
+fn show_track(recordings: &Recordings, day: &Day) {
+    recordings.set_track(spans(day));
+    let (first, last) = day.motion_ends().unwrap_or((-1.0, -1.0));
+    recordings.set_first_motion(first);
+    recordings.set_last_motion(last);
 }
 
 /// Where each file is in the day.

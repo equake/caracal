@@ -1306,6 +1306,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "des"
+version = "0.9.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "916a94e407b54f9034d71dd748234cd1e516ced6284009906ae246f177eafe5a"
+dependencies = [
+ "cipher",
+]
+
+[[package]]
 name = "digest"
 version = "0.10.7"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -3501,6 +3510,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "nvr-arenti-sim"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "base64 0.22.1",
+ "md-5",
+ "sha1",
+ "tokio",
+]
+
+[[package]]
 name = "nvr-audio"
 version = "0.1.0"
 dependencies = [
@@ -3574,6 +3594,21 @@ dependencies = [
 ]
 
 [[package]]
+name = "nvr-driver-arenti"
+version = "0.1.0"
+dependencies = [
+ "async-trait",
+ "chrono",
+ "log",
+ "nvr-arenti-sim",
+ "nvr-device",
+ "nvr-meari",
+ "nvr-onvif",
+ "nvr-rtsp",
+ "tokio",
+]
+
+[[package]]
 name = "nvr-driver-dahua"
 version = "0.1.0"
 dependencies = [
@@ -3613,6 +3648,7 @@ version = "0.1.0"
 dependencies = [
  "nvr-core",
  "nvr-device",
+ "nvr-driver-arenti",
  "nvr-driver-dahua",
  "nvr-driver-xmeye",
  "tokio",
@@ -3655,6 +3691,29 @@ dependencies = [
 ]
 
 [[package]]
+name = "nvr-meari"
+version = "0.1.0"
+dependencies = [
+ "aes",
+ "base64 0.22.1",
+ "cbc",
+ "chrono",
+ "des",
+ "env_logger",
+ "getrandom 0.4.4",
+ "log",
+ "md-5",
+ "rustls",
+ "serde_json",
+ "sha1",
+ "socket2",
+ "thiserror 2.0.21",
+ "tokio",
+ "tokio-rustls",
+ "webpki-roots",
+]
+
+[[package]]
 name = "nvr-media"
 version = "0.1.0"
 dependencies = [
@@ -3665,6 +3724,22 @@ dependencies = [
  "nvr-dvrip-sim",
  "tempfile",
  "thiserror 2.0.21",
+]
+
+[[package]]
+name = "nvr-onvif"
+version = "0.1.0"
+dependencies = [
+ "base64 0.22.1",
+ "chrono",
+ "if-addrs",
+ "log",
+ "nvr-rtsp",
+ "roxmltree",
+ "sha1",
+ "socket2",
+ "thiserror 2.0.21",
+ "tokio",
 ]
 
 [[package]]
@@ -6230,6 +6305,15 @@ dependencies = [
  "objc2-foundation 0.3.2",
  "url",
  "web-sys",
+]
+
+[[package]]
+name = "webpki-roots"
+version = "1.0.12"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "7265c9301c16a8711c992c2d8da90ee77ef54b1ed51482d6dfeb00dc756b1297"
+dependencies = [
+ "rustls-pki-types",
 ]
 
 [[package]]

@@ -805,6 +805,9 @@ msgstr "Reproduzir"
 msgid "Speed"
 msgstr "Velocidade"
 
+msgid "This camera plays one recording at a time, and another is playing or being downloaded."
+msgstr "Esta câmera reproduz uma gravação por vez, e outra está sendo reproduzida ou baixada."
+
 msgid "The device sent no video of this recording."
 msgstr "O aparelho não enviou vídeo desta gravação."
 
@@ -813,6 +816,9 @@ msgstr "Baixar"
 
 msgid "Downloading {}"
 msgstr "Baixando {}"
+
+msgid "Downloading {}. This camera plays one recording at a time, so this is live."
+msgstr "Baixando {}. Esta câmera reproduz uma gravação por vez, então isto é ao vivo."
 
 msgid "Downloading {} ({} more waiting)"
 msgstr "Baixando {} (mais {} na fila)"
@@ -990,3 +996,39 @@ msgstr "Adicione primeiro os seus dispositivos. Uma view mostra juntos canais de
 
 msgid "Protocol"
 msgstr "Protocolo"
+
+msgid "Type the email of the account."
+msgstr "Digite o e-mail da conta."
+
+msgid "Email of the account"
+msgstr "E-mail da conta"
+
+msgid "Type the country of the account in two letters, such as BR."
+msgstr "Digite o país da conta em duas letras, como BR."
+
+msgid "Also with the {} account, away from the local network (experimental)"
+msgstr "Também com a conta {}, fora da rede local (experimental)"
+
+msgid "Password of the account"
+msgstr "Senha da conta"
+
+msgid "Password of the account (unchanged)"
+msgstr "Senha da conta (sem alteração)"
+
+msgid "Country of the account, in two letters, such as BR"
+msgstr "País da conta, em duas letras, como BR"
+
+msgid "Name of this camera in the account, if there are others"
+msgstr "Nome desta câmera na conta, se houver outras"
+
+msgid "With no address, it shows every camera of the account, and the video goes over the internet, also at home."
+msgstr "Sem endereço, mostra todas as câmeras da conta, e o vídeo passa pela internet, também em casa."
+
+msgid "The video only goes over the internet while the camera does not answer at its address."
+msgstr "O vídeo só passa pela internet enquanto a câmera não responde no endereço dela."
+
+msgid "The app of the cameras may be logged out: to avoid it, use a second account and share the cameras with it."
+msgstr "O app das câmeras pode ser desconectado: para evitar isso, use uma segunda conta e compartilhe as câmeras com ela."
+
+msgid "{} · cloud"
+msgstr "{} · nuvem"

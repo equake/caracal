@@ -1,0 +1,28 @@
+[package]
+name = "nvr-meari"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+aes.workspace = true
+base64.workspace = true
+cbc = { workspace = true, features = ["alloc"] }
+chrono.workspace = true
+des = "0.9"
+getrandom = "0.4"
+log.workspace = true
+md-5.workspace = true
+rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12"] }
+serde_json.workspace = true
+sha1.workspace = true
+socket2.workspace = true
+thiserror.workspace = true
+tokio.workspace = true
+tokio-rustls = { version = "0.26", default-features = false, features = ["ring", "tls12"] }
+webpki-roots = "1"
+
+[dev-dependencies]
+env_logger = { version = "0.11", default-features = false }

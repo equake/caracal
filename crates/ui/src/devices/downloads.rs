@@ -60,13 +60,15 @@ impl Devices {
         };
         recordings.set_cutting(false);
         // The list, which shows how far it is, may be closed.
-        if let Some(what) = self.download(channel, clip) {
+        // Unless it had more to tell.
+        if let Some((what, false)) = self.download(channel, clip) {
             window.invoke_show_notice(texts.invoke_downloading(what.into()));
         }
     }
 
-    /// After those asked before. Returns what it is, as shown.
-    fn download(self: &Rc<Self>, channel: ChannelId, clip: Clip) -> Option<String> {
+    /// After those asked before. Returns what it is, as shown, and whether what was playing had
+    /// to stop for it.
+    fn download(self: &Rc<Self>, channel: ChannelId, clip: Clip) -> Option<(String, bool)> {
         let (Some(window), Some(device)) = (self.window.upgrade(), self.player.borrow().device())
         else {
             return None;
@@ -76,10 +78,20 @@ impl Devices {
         let (start, end) = clip.times();
         let what = format!("{camera} · {} – {}", time_of_day(start), time_of_day(end));
         let name = media_name(&device_name, &camera, start);
+        let one = device.recordings().is_some_and(|r| r.one_at_a_time(channel));
+        let playing = {
+            let player = self.player.borrow();
+            player.replay().is_some() && player.enlarged_channel().is_some_and(|c| c.id == channel)
+        };
+        if one && playing {
+            self.player.borrow_mut().set_replay(&window, None);
+            let texts = window.global::<Texts>();
+            window.invoke_show_notice(texts.invoke_downloading_instead(what.clone().into()));
+        }
         let job = Job { device, channel, clip, name, what: what.clone() };
         self.downloads.borrow_mut().add(job);
         self.show_downloads();
-        Some(what)
+        Some((what, one && playing))
     }
 
     /// When the download goes on, ends or fails.

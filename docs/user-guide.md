@@ -17,6 +17,7 @@ Adding a device also searches the local network for it:
   let replies in: Windows asks the first time, while on Linux it may need a rule
   such as `sudo ufw allow 34569/udp`.
 - Dahua/Intelbras discovery uses UDP port 37810.
+- Arenti/Laxihub cameras are not found yet: type their address.
 
 The search does not cross routers or VLANs; type the address in that case.
 
@@ -145,7 +146,8 @@ A file plays in the place of the live picture, with pause, 10 seconds back or
 forward and 1× to 8×, and the next file follows. Under it, the timeline of the
 day: touch it to go to a time, drag it to go along, zoom from the whole day to 5
 minutes (mouse wheel, two fingers or the buttons), and jump to the previous or
-next motion. The device sends as fast as the app reads, so the app reads a
+next motion. If the device sends only as fast as it recorded, the app finds out in
+about 10 seconds, goes back to 1× and turns the speed button off. Others send as fast as the app reads, so the app reads a
 little ahead of the pictures, up to 8 MB, and asks for the next file a few
 seconds before the current one ends.
 
@@ -161,7 +163,8 @@ for that time, a little before or after. Files are downloaded one at a time, and
 the list shows how far it is. If the device hangs up, it goes on from the last
 key frame; what is not finished is removed.
 
-Recordings playback and download are available for XMEye/Sofia and for
+Recordings playback and download are available for XMEye/Sofia, for
+[Arenti/Laxihub with an account](#events-and-recordings) and for
 Dahua/Intelbras on the local network. Dahua/Intelbras playback needs absolute
 keyframe timestamps and a known fixed device UTC offset with DST disabled;
 otherwise it reports `Unsupported` rather than inventing times. Playback speed
@@ -191,12 +194,15 @@ and add its name to `crates/ui/ui/settings.slint` and
 
 ## Through the cloud
 
-Cloud access is experimental, for XMEye/Sofia and for Dahua/Intelbras devices.
+Cloud access is experimental, for XMEye/Sofia and for Dahua/Intelbras devices, and
+with an account for [Arenti and Laxihub cameras](#arenti-and-laxihub-cameras).
+
+While live pictures come this way, *cloud* shows beside the name of the camera.
 
 In the form of a device, *Also through the XMEye cloud* or *Also through the
 Intelbras Cloud / Easy4IP cloud* takes its cloud number, which is the serial
 number on its label; connecting once on the local network fills it in. No
-account and no key of the maker's app are needed in any of them. When the
+account and no key of the maker's app are needed in these. When the
 address does not answer, the app then asks the maker's servers where the device
 is, by that number alone.
 
@@ -233,6 +239,72 @@ Learned from [xmeye-cloud](https://github.com/derivia/xmeye-cloud) (MIT,
 Lorran), [homebridge-intelbras-cloud](https://github.com/italofialho/homebridge-intelbras-cloud)
 (Apache-2.0), [dahua-p2p-bridge](https://github.com/ducdt1298/dahua-p2p-bridge)
 (MIT) and [dh-p2p](https://github.com/khoanguyen-3fc/dh-p2p) (MIT).
+
+## Arenti and Laxihub cameras
+
+Only those that stay plugged in: battery cameras and doorbells do not offer what the
+app needs.
+
+### At home
+
+Not tested with a real camera yet.
+
+1. In the Arenti or Laxihub app, open the settings of the camera, then *Advanced
+   Features > Onvif settings*. Turn it on and choose a password.
+2. In Caracal, add a device by hand with the protocol *Arenti / Laxihub*, the address
+   that the other app shows, the user `admin` and that password, which is not the one
+   of your Arenti account.
+3. Reserve the address of the camera in your router, so that it does not change.
+
+The video comes straight from the camera and never goes out to the internet. There is
+live video with sound. Events and recordings need the account too.
+
+### Away from home
+
+In the form of the camera, turn on *Also with the Arenti account* and give the email,
+the password and the country of the account. If it has other cameras, give also the
+name this one has in the Arenti app. Each camera is a device of its own; to see them
+together, put them in a view.
+
+- **The address always comes first.** While the camera answers there, live video does
+  not use the account. When it does not, the picture comes by the account, with
+  *cloud* beside the name. The app keeps looking, and goes back to the address by
+  itself, usually in less than half a minute, with no cut in the picture.
+- If the camera refuses the password of ONVIF, the app says so and does not turn to
+  the account.
+- If the address of the camera changes, the app no longer finds it at home and uses the
+  internet: this is why it should be reserved in the router.
+- By the account the app connects straight to the camera whenever it can. Only when that
+  fails does the video go through a server of the maker.
+
+### Events and recordings
+
+Both need the account, also at home.
+
+- **Events** arrive up to about 15 seconds late. The camera does the detecting, so motion
+  has to be turned on in the Arenti app. If something else logs in with the same account,
+  they stop for 5 minutes.
+- **Recordings** are those in the card of the camera, not those of a paid plan. Only one
+  plays or downloads at a time for each camera, so a download takes the place of the one
+  that plays, and the picture goes back to live.
+- Events are marked in orange in the timeline of each day. The cloud only tells when they
+  start, so each mark is 30 seconds long. Without internet the recordings have no marks.
+- Some cameras send recordings only as fast as they were recorded. A part of 10 minutes
+  takes 10 minutes to download from those, and they play only at 1×, with a pause of up
+  to 2 seconds every 2 minutes.
+- At home only the notice of an event and the introduction to the camera go by the
+  internet. The video of a recording stays in the local network, or else the app shows an
+  error. This was not tested at home yet.
+
+**Use a second account.** Each login ends the one before, so with your main account the
+Arenti app and Caracal would log each other out. Make another in the Arenti app and
+share the cameras with it.
+
+With the address left empty, the device is the account itself, and shows all its
+cameras. The video then goes over the internet also at home.
+
+The login of the account is encrypted, but take the video as if it were not. This way in is not
+official: the maker may change or block it at any time.
 
 ## Security and network
 

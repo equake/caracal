@@ -48,9 +48,19 @@ const READ_AHEAD: u32 = 8 * 1024;
 /// pictures come.
 const FIRST_AHEAD: u32 = 1024;
 
+/// To tell how fast a device sends. Key frames are some seconds apart.
+const JUDGE: Duration = Duration::from_secs(8);
+/// Less than this many times faster than recorded is not enough for any of [`SPEEDS`].
+const ENOUGH: f64 = 1.5;
+/// Seconds recorded that have to come fast to believe it. What was on its way during a pause
+/// is less.
+const BELIEVE: i64 = 20;
+
 pub(crate) struct Pace {
     paused: AtomicBool,
     speed: AtomicU8,
+    /// The device sends about as fast as it recorded, so it cannot be shown faster.
+    slow: AtomicBool,
     /// Of the picture shown last, in [`seconds`].
     clock: AtomicI64,
     ended: AtomicBool,
@@ -75,6 +85,7 @@ impl LiveView {
         let pace = Arc::new(Pace {
             paused: AtomicBool::new(false),
             speed: AtomicU8::new(1),
+            slow: AtomicBool::new(false),
             clock: AtomicI64::new(NO_CLOCK),
             ended: AtomicBool::new(false),
             shown: AtomicU64::new(0),
@@ -120,6 +131,41 @@ impl LiveView {
             pace.speed.store(times.clamp(1, 16), Ordering::Relaxed);
         }
     }
+
+    /// Whether the device sends about as fast as it recorded, so that other speeds would
+    /// change nothing. Takes some seconds to be known.
+    pub fn slow(&self) -> bool {
+        self.pace.as_ref().is_some_and(|p| p.slow.load(Ordering::Relaxed))
+    }
+
+    /// As found before, until it is known again.
+    pub fn set_slow(&self, slow: bool) {
+        if let Some(pace) = &self.pace {
+            pace.slow.store(slow, Ordering::Relaxed);
+        }
+    }
+}
+
+/// How fast a recording comes, by the times in it, while nothing holds it back.
+#[derive(Default)]
+struct Rate(Option<(i64, Instant)>);
+
+impl Rate {
+    /// Whether it is too slow to be shown faster, once that is known.
+    fn key(&mut self, at: i64, now: Instant) -> Option<bool> {
+        let (first, begun) = *self.0.get_or_insert((at, now));
+        let (came, took) = (at - first, now - begun);
+        let slow = (came as f64) < took.as_secs_f64() * ENOUGH;
+        if came < 0 || took >= JUDGE || (came >= BELIEVE && !slow) {
+            self.0 = Some((at, now));
+            return (came >= 0 && (slow || came >= BELIEVE)).then_some(slow);
+        }
+        None
+    }
+
+    fn held_back(&mut self) {
+        self.0 = None;
+    }
 }
 
 type Opening = tokio::task::JoinHandle<Result<Ahead>>;
@@ -134,12 +180,14 @@ struct Ahead {
 }
 
 impl Ahead {
-    fn new(mut media: Box<dyn MediaStream>) -> Self {
+    /// Tells whether it comes too slow to be shown faster, each time that is found out.
+    fn new(mut media: Box<dyn MediaStream>, slow: impl Fn(bool) + Send + 'static) -> Self {
         let (tx, rx) = mpsc::unbounded_channel();
         let room = Arc::new(Semaphore::new(FIRST_AHEAD as usize));
         let taken = room.clone();
         let reader = tokio::spawn(async move {
             let room = taken;
+            let mut rate = Rate::default();
             loop {
                 let packet = media.next().await;
                 let bytes = match &packet {
@@ -148,7 +196,20 @@ impl Ahead {
                     _ => 0,
                 };
                 let kib = u32::try_from(bytes / 1024 + 1).unwrap_or(u32::MAX).min(FIRST_AHEAD);
-                let Ok(permit) = room.clone().acquire_many_owned(kib).await else { return };
+                if let Ok(Some(MediaPacket::Video(v))) = &packet
+                    && let Some(at) = v.at.filter(|_| v.keyframe)
+                    && let Some(found) = rate.key(seconds(at), Instant::now())
+                {
+                    slow(found);
+                }
+                let permit = match room.clone().try_acquire_many_owned(kib) {
+                    Ok(permit) => permit,
+                    Err(_) => {
+                        let Ok(permit) = room.clone().acquire_many_owned(kib).await else { return };
+                        rate.held_back();
+                        permit
+                    }
+                };
                 let last = !matches!(packet, Ok(Some(_)));
                 if tx.send((packet, permit)).is_err() || last {
                     // Closes it on the device as soon as it is read.
@@ -229,9 +290,15 @@ impl Session {
     fn open(&self, part: usize, from: DateTime) -> Opening {
         let (device, channel) = (self.device.clone(), self.channel);
         let recording = self.recordings[part].clone();
+        let (shared, pace) = (self.shared.clone(), self.pace.clone());
+        let slow = move |slow| {
+            if pace.slow.swap(slow, Ordering::Relaxed) != slow {
+                (shared.changed)();
+            }
+        };
         tokio::spawn(async move {
             let recordings = device.recordings().ok_or(Error::Unsupported)?;
-            Ok(Ahead::new(recordings.play(channel, &recording, from).await?))
+            Ok(Ahead::new(recordings.play(channel, &recording, from).await?, slow))
         })
     }
 
@@ -551,7 +618,7 @@ mod tests {
     fn reads_ahead_as_much_as_there_is_room_for() {
         let rt = tokio::runtime::Runtime::new().unwrap();
         let read = Arc::new(AtomicUsize::new(0));
-        let mut ahead = rt.block_on(async { Ahead::new(Box::new(Big(read.clone()))) });
+        let mut ahead = rt.block_on(async { Ahead::new(Box::new(Big(read.clone())), |_| {}) });
         let wait = |n: usize| {
             let deadline = Instant::now() + Duration::from_secs(5);
             while read.load(Ordering::Relaxed) < n && Instant::now() < deadline {
@@ -571,6 +638,26 @@ mod tests {
         }
         assert_eq!(wait(29), 20 + 8 + 1);
         drop(ahead);
+    }
+
+    #[test]
+    fn finds_out_who_is_slow() {
+        let start = Instant::now();
+        let at = |ms| start + Duration::from_millis(ms);
+        // A key frame every 4 seconds, as they were recorded.
+        let mut rate = Rate::default();
+        let found: Vec<_> = (0..5).map(|n| rate.key(n * 4, at(n as u64 * 4000))).collect();
+        assert_eq!(found, [None, None, Some(true), None, Some(true)]);
+        // After a pause, what was on its way comes at once.
+        rate.held_back();
+        assert_eq!([rate.key(20, at(60_000)), rate.key(28, at(60_100))], [None, None]);
+        assert_eq!(rate.key(36, at(68_100)), None, "not enough to tell");
+        // Nine times faster.
+        let mut rate = Rate::default();
+        let found: Vec<_> = (0..6).map(|n| rate.key(n * 4, at(n as u64 * 444))).collect();
+        assert_eq!(found, [None, None, None, None, None, Some(false)]);
+        // Another recording, from before.
+        assert_eq!(rate.key(0, at(3000)), None);
     }
 
     #[test]
