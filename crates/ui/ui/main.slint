@@ -1,7 +1,7 @@
 import { Section } from "nav.slint";
 import { Icons, OverVideo, Shape, Theme } from "theme.slint";
-import { Button, CheckBox, LineEdit, Palette, ScrollView, VerticalBox } from "std-widgets.slint";
-import { ChoiceBox, IconButton, LongChoice, Message, Notice, PerPage } from "common.slint";
+import { Button, CheckBox, Palette, ScrollView, VerticalBox } from "std-widgets.slint";
+import { ChoiceBox, IconButton, LongChoice, Message, Notice, PerPage, TextBox } from "common.slint";
 import { Changes, DetailGroup, Schedule } from "details.slint";
 import { Copies } from "copies.slint";
 import { Raw } from "raw.slint";
@@ -530,25 +530,25 @@ component DeviceForm inherits FormPage {
             selected => { root.choose-driver(root.driver-ids[self.current-index]); }
         }
     }
-    LineEdit {
+    TextBox {
         placeholder-text: root.by-cloud ? @tr("Address on the local network (optional)") : @tr("Address, or address:port");
         enabled: !root.busy;
         text <=> root.form.host;
         accepted => { name-edit.focus(); }
     }
-    name-edit := LineEdit {
+    name-edit := TextBox {
         placeholder-text: @tr("Name (optional)");
         enabled: !root.busy;
         text <=> root.form.name;
         accepted => { username-edit.focus(); }
     }
-    username-edit := LineEdit {
+    username-edit := TextBox {
         placeholder-text: @tr("User");
         enabled: !root.busy && !root.only-account;
         text <=> root.form.username;
         accepted => { password-edit.focus(); }
     }
-    password-edit := LineEdit {
+    password-edit := TextBox {
         placeholder-text: root.form.has-password && !root.form.password-edited
             ? @tr("Password (unchanged)") : @tr("Password");
         input-type: password;
@@ -566,13 +566,13 @@ component DeviceForm inherits FormPage {
     }
     if root.by-account: VerticalLayout {
         spacing: 6px;
-        LineEdit {
+        TextBox {
             placeholder-text: @tr("Email of the account");
             enabled: !root.busy;
             text <=> root.form.cloud;
             accepted => { account-password-edit.focus(); }
         }
-        account-password-edit := LineEdit {
+        account-password-edit := TextBox {
             placeholder-text: root.form.has-account-password && !root.form.account-password-edited
                 ? @tr("Password of the account (unchanged)") : @tr("Password of the account");
             input-type: password;
@@ -581,13 +581,13 @@ component DeviceForm inherits FormPage {
             edited => { root.form.account-password-edited = true; }
             accepted => { country-edit.focus(); }
         }
-        country-edit := LineEdit {
+        country-edit := TextBox {
             placeholder-text: @tr("Country of the account, in two letters, such as BR");
             enabled: !root.busy;
             text <=> root.form.country;
             accepted => { if (root.valid) { root.save(true); } }
         }
-        if !root.only-account: LineEdit {
+        if !root.only-account: TextBox {
             placeholder-text: @tr("Name of this camera in the account, if there are others");
             enabled: !root.busy;
             text <=> root.form.camera;
@@ -604,7 +604,7 @@ component DeviceForm inherits FormPage {
     }
     if root.by-cloud && !root.wants-account: VerticalLayout {
         spacing: 6px;
-        LineEdit {
+        TextBox {
             placeholder-text: @tr("Cloud number (the serial number)");
             enabled: !root.busy;
             text <=> root.form.cloud;
@@ -631,7 +631,7 @@ component ViewForm inherits FormPage {
     save-text: @tr("Save and open");
     remove-question: @tr("Remove this view? The devices stay.");
 
-    LineEdit {
+    TextBox {
         placeholder-text: @tr("Name (optional)");
         enabled: !root.busy;
         text <=> root.form.name;

@@ -1,8 +1,8 @@
 // What the device tells about itself, and changes to it.
 
 import { Icons, Theme } from "theme.slint";
-import { Button, LineEdit } from "std-widgets.slint";
-import { ChoiceBox, IconButton, Message } from "common.slint";
+import { Button } from "std-widgets.slint";
+import { ChoiceBox, IconButton, Message, TextBox } from "common.slint";
 import { Texts } from "texts.slint";
 
 export enum EditKind { none, text, number, choice, week, clock }
@@ -218,7 +218,7 @@ component Editor inherits Rectangle {
         padding: 10px;
         spacing: 8px;
         Text { text: root.detail.label; color: Theme.text; }
-        if root.detail.edit == EditKind.text || root.numeric: LineEdit {
+        if root.detail.edit == EditKind.text || root.numeric: TextBox {
             accessible-label: root.detail.label;
             enabled: !Changes.saving;
             input-type: root.numeric ? InputType.number : InputType.text;

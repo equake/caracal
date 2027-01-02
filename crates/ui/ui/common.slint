@@ -1,5 +1,5 @@
 import { OverVideo, Shape, Theme } from "theme.slint";
-import { CheckBox, ComboBox } from "std-widgets.slint";
+import { CheckBox, ComboBox, LineEdit } from "std-widgets.slint";
 
 export component Message inherits Text {
     color: Theme.error;
@@ -123,6 +123,15 @@ export component LongChoice inherits HorizontalLayout {
             clicked => { root.chosen(!root.value); }
         }
     }
+}
+
+// A text box that the keyboard of a phone leaves alone: what goes in them are addresses and names,
+// not words to correct. It also keeps most Android keyboards from composing in the text already
+// there, which Slint 1.19 mixes up: it shows the word as selected and takes it to where the finger
+// touches. Samsung's still composes what is being typed, which then shows as selected. Fixed in
+// Slint after 1.19 (slint-ui/slint#14216).
+export component TextBox inherits LineEdit {
+    input-method-hints: { capitalization: CapitalizationMode.none, auto-correct: false, auto-complete: false };
 }
 
 export component ChoiceBox inherits ComboBox {
