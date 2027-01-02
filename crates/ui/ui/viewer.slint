@@ -1,13 +1,13 @@
 // The pictures of a connected device.
 
 import { Icons, OverVideo, Shape, Theme } from "theme.slint";
-import { Button, CheckBox, ComboBox, LineEdit, ListView, ScrollView } from "std-widgets.slint";
+import { Button, CheckBox, ComboBox, ListView, ScrollView } from "std-widgets.slint";
 import { Changes, DetailGroup, DetailList, Restart } from "details.slint";
 import { CopyPanel, Copies } from "copies.slint";
 import { OpenRaw, Raw, RawEditor } from "raw.slint";
 import { BottomBar, Dot, Rail, Section } from "nav.slint";
 import { PlaybackBar, RecordingList, Recordings } from "recordings.slint";
-import { Choice, ChoiceBox, IconButton, LongChoice, Message, PerPage } from "common.slint";
+import { Choice, ChoiceBox, IconButton, LongChoice, Message, PerPage, TextBox } from "common.slint";
 
 export struct Tile {
     name: string,
@@ -1002,7 +1002,7 @@ component MotorSettings inherits VerticalLayout {
             spacing: 6px;
             visible: root.typing;
             height: root.typing ? self.preferred-height : 0px;
-            new-model := LineEdit {
+            new-model := TextBox {
                 placeholder-text: @tr("Any name, such as Dome");
                 horizontal-stretch: 1;
                 accepted => { root.typed(); }
